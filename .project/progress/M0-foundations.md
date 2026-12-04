@@ -5,7 +5,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
-| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; awaiting QA on k11: compose stack, MySQL/SQL Server imports and account checks, PostgreSQL large-object, `postgres` and `template1` connection checks |
+| #2 Deterministic sample databases | `2-sample-databases` | #29 | Approved | Rust Architect; three approvals at `da9791a` and QA pass on k11 (comment 7420573636); branch updated with `main`, `dev/` unchanged; not merged yet, so the merge commit is recorded in the next progress update |
 | #3 Web app scaffold | `3-web-scaffold` | #30 | Done | Merged as `e7d08fd` after three approvals and QA pass on k11; review follow-ups tracked in #33 |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
@@ -59,3 +59,19 @@ runs 47249334917, 47248078925 and 47188180307, an `always()` + `needs` aggregate
 `re-actors/alls-green`) ran after the cancellation and completed with `failure`. That shows an `always()` gate runs and
 sees `cancelled` needs; here the decision is made by the `test "<result>" = success` lines in `ci.yml`, which exit 1 on
 `cancelled`.
+
+## #2 — Deterministic sample databases
+
+- `dev/make_sample.py` generates `dev/sample.db` and the PostgreSQL, MySQL and SQL Server dumps under `dev/sql/`. `dev/docker-compose.yml`
+  loads them into PostgreSQL 16.6, MySQL 8.4.4 and SQL Server 2022, with ports bound to `127.0.0.1`. `dev/check.sql` is the
+  shared data check.
+- Accounts follow the Project Owner's decisions on locking down the sample accounts and on PostgreSQL large objects and
+  maintenance-database access (`docs/DECISIONS.md`). The reader is read-only by privilege, and on a fresh
+  PostgreSQL cluster `rowtrail` is the only database it can reach. A dev-only `sample_writer` exists per server engine and is
+  not used yet. Residuals: the SQL Server reader can create `#temp` tables, and the PostgreSQL reader can persist its own
+  role settings (`dev/README.md`).
+- Reviews: all three reviewers approved `da9791a` (Codex 7418105315, Claude 7418402446, GLM 7418707208).
+- QA on k11 at `da9791a` (comment 7420573636): PASS. It covered the five hashes, determinism across hash seeds, the
+  missing-dump precondition, startup of all three engines, the SQL Server import failure and skip-on-restart paths,
+  `check.sql` on all four engines, and every README account check. No large objects were left behind.
+- Follow-up: CI check that `dev/sample_schema.sql` has not drifted from the generator, #31 (M2).
