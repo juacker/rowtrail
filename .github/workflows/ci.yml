@@ -118,7 +118,15 @@ jobs:
           VITE_API_BASE=https://ci-dev-base.invalid
           VITE_DEV_TOKEN=ci-dev-token-sentinel
           EOF
+          node --input-type=module <<'JS'
+          import { strict as assert } from 'node:assert';
+          import { resolveConfig } from 'vite';
+          const config = await resolveConfig({ mode: 'test' }, 'serve');
+          assert.equal(config.env.VITE_API_BASE, undefined, 'test mode loaded .env.local');
+          JS
           npm test
+      - name: Test with an exported mock setting
+        run: VITE_MOCK=1 npx vitest run
       # The production bundle must not contain the in-browser mock API or its fixtures.
       - run: npm run check:no-mock
 

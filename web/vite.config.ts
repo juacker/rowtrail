@@ -26,6 +26,7 @@ export default defineConfig(({ mode }) => ({
     sourcemap: false,
   },
   test: {
+    env: { VITE_MOCK: '' },
     environment: 'node',
     include: ['src/**/*.test.{ts,tsx}'],
   },
