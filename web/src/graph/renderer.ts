@@ -82,7 +82,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   });
   if (store.selected) store.focus(store.selected);
   let alive = true;
-  if (import.meta.env.VITE_MOCK === '1' && new URLSearchParams(location.search).has('graph-stress')) {
+  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1' && new URLSearchParams(location.search).has('graph-stress')) {
     void import('../mock/graph-stress').then(({ stressGraph }) => { if (alive) stressGraph(store, renderer); });
   }
   return () => {

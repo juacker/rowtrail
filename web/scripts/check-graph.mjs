@@ -10,8 +10,8 @@ process.env.VITE_MOCK = '1';
 const outDir = await mkdtemp(join(tmpdir(), 'rowtrail-graph-'));
 let server, browser;
 try {
-  await build({ build: { outDir, emptyOutDir: true }, logLevel: 'warn' });
-  server = await preview({ build: { outDir }, preview: { host: '127.0.0.1', port: 0, strictPort: false } });
+  await build({ mode: 'development', build: { outDir, emptyOutDir: true }, logLevel: 'warn' });
+  server = await preview({ mode: 'development', build: { outDir }, preview: { host: '127.0.0.1', port: 0, strictPort: false } });
   const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--disable-background-networking', '--disable-features=AutofillServerCommunication'] });
