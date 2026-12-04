@@ -1,6 +1,7 @@
 import Sigma from 'sigma';
 import { NodePointProgram } from 'sigma/rendering';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
+import { focusRatio } from './focus-ratio';
 import type { GraphStore, Point, RelationEdge, RowNode } from './store';
 
 // A constant frame keeps Sigma from rescaling existing nodes after each insertion.
@@ -78,7 +79,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
       bottom = Math.min(bottom, y); top = Math.max(top, y);
     }
     const camera = renderer.getCamera();
-    const ratio = event.nodes.length === 1 ? Math.min(3, Math.max(1, camera.ratio))
+    const ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
     void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
   });
