@@ -2,7 +2,8 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
 // The mock API is only bundled when VITE_MOCK=1 (see src/api/index.ts).
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  envDir: mode === 'test' ? false : undefined,
   plugins: [react()],
   server: {
     host: '127.0.0.1',
@@ -17,4 +18,4 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.{ts,tsx}'],
   },
-});
+}));

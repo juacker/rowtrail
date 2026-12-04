@@ -84,8 +84,27 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run lint
-      - run: npm run build
-      - run: npm test
+      - name: Build and check for development values
+        env:
+          VITE_API_BASE: https://ci-dev-base.invalid
+          VITE_DEV_TOKEN: ci-dev-token-sentinel
+        run: |
+          npm run build
+          if grep -raFl -e "$VITE_API_BASE" -e "$VITE_DEV_TOKEN" dist/; then
+            echo 'Development API base or token found in the production bundle' >&2
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+      - name: Test with local development settings
+        run: |
+          trap 'rm -f .env.local' EXIT
+          cat > .env.local <<'EOF'
+          VITE_MOCK=1
+          VITE_API_BASE=https://ci-dev-base.invalid
+          VITE_DEV_TOKEN=ci-dev-token-sentinel
+          EOF
+          npm test
       # The production bundle must not contain the in-browser mock API or its fixtures.
       - run: npm run check:no-mock
 

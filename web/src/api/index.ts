@@ -7,6 +7,8 @@ export type * from './types';
 
 /** True when the bundle was built with VITE_MOCK=1. */
 export const MOCK_MODE = import.meta.env.VITE_MOCK === '1';
+// `vite build --mode development` includes the dev values. A production-mode build excludes
+// them even with NODE_ENV=development because Vite mode controls this switch.
 const developmentMode = import.meta.env.MODE === 'development';
 
 /**
