@@ -6,7 +6,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
 | #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; compose stack and MySQL/SQL Server imports need QA |
-| #3 Web app scaffold | `3-web-scaffold` | — | In progress | Frontend Architect |
+| #3 Web app scaffold | `3-web-scaffold` | #30 | In review | Frontend Architect; stacked on #28; CI web job now unconditional with a no-mock bundle gate |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
 
