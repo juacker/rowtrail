@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR runs share a group per PR and superseded ones are cancelled; every other run (push to main,
+  # manual) gets its own group, so no commit on main loses its run to a newer one.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+# Actions are pinned to full commit SHAs (version in the trailing comment); Dependabot updates them.
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        # With no argument, installs the toolchain and components from rust-toolchain.toml.
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  deps:
+    name: Rust dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-deny@0.22.3
+      - name: cargo deny
+        # Advisories, licenses, bans (incl. duplicate versions) and sources; policy in deny.toml.
+        run: cargo deny --locked check
+
+  web:
+    name: Web (lint, build, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Temporary until the web app lands (#3), whose PR removes this skip and `--if-present`.
+      - name: Detect web app
+        id: detect
+        working-directory: .
+        run: |
+          if [ -f web/package.json ] && [ -f web/package-lock.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ -e web ]; then
+            echo "::error::web/ exists without package.json and package-lock.json."
+            exit 1
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::web/ not found; skipping web checks."
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.detect.outputs.present == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: npm ci
+        if: steps.detect.outputs.present == 'true'
+        run: npm ci
+      - name: npm run lint
+        if: steps.detect.outputs.present == 'true'
+        run: npm run lint
+      - name: npm run build
+        if: steps.detect.outputs.present == 'true'
+        run: npm run build
+      - name: npm test
+        if: steps.detect.outputs.present == 'true'
+        run: npm test --if-present
+
+  ci-ok:
+    # The single required check on `main` (ruleset "Protect main"); keep this name stable.
+    name: CI result
+    # always(), not !cancelled(): a skipped required check counts as passing, so this job must run
+    # and fail whenever any needed job did not succeed (failure, cancelled or skipped).
+    if: ${{ always() }}
+    needs: [rust, deps, web]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs succeeded
+        run: |
+          echo "rust=${{ needs.rust.result }} deps=${{ needs.deps.result }} web=${{ needs.web.result }}"
+          test "${{ needs.rust.result }}" = success
+          test "${{ needs.deps.result }}" = success
+          test "${{ needs.web.result }}" = success

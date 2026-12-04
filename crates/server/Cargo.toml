@@ -1,0 +1,19 @@
+[package]
+name = "rowtrail-server"
+description = "Rowtrail: a read-only visual explorer for relational databases (local web server + embedded UI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "rowtrail"
+path = "src/main.rs"
+
+[dependencies]
+rowtrail-core.workspace = true
+
+[lints]
+workspace = true

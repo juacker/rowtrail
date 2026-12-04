@@ -1,0 +1,47 @@
+# M0 Foundations — status and evidence
+
+Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel on separate branches).
+
+| Issue | Branch | PR | Status | Notes |
+|---|---|---|---|---|
+| #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | In review | Review round 1 addressed (see below) |
+| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; compose stack and MySQL/SQL Server imports need QA |
+| #3 Web app scaffold | `3-web-scaffold` | — | In progress | Frontend Architect |
+
+## #1 — Cargo workspace, pinned toolchain and CI
+
+Delivered:
+- `Cargo.toml` workspace (resolver 3, edition 2024, `rust-version = 1.100.0`, shared package metadata,
+  `unsafe_code = "forbid"`), `Cargo.lock` committed (binary project; CI uses `--locked`).
+- `crates/core` (lib `rowtrail-core`) and `crates/server` (package `rowtrail-server`, bin `rowtrail`):
+  compiling skeletons with one unit test each; `rowtrail --version` works. Real logic lands in M1.
+- `rust-toolchain.toml` pinned to `1.100.1` (latest patch; fixes a library `Iterator` inference regression) with `rustfmt` + `clippy`; MSRV `rust-version = 1.100.1` (the toolchain CI tests; 1.100.0 has rust-lang/rust#166229). Both crates `publish = false`
+  (Project Owner: no crates.io publishing, binaries only).
+- `.github/workflows/ci.yml`: jobs `Rust (fmt, clippy, test)`, `Rust dependencies (cargo-deny)`, `Web (lint, build, test)`
+  and the aggregate `CI result` (the required check on `main`). Actions pinned to commit SHAs, `persist-credentials: false`,
+  rust-cache saved only on `main`, `cancel-in-progress` only for PRs (push runs get their own group), explicit
+  `rustup toolchain install`. `CI result` uses `always()` and fails unless every needed job succeeded.
+  The web job skips while `web/` is absent and fails if `web/` exists without `package.json` + `package-lock.json`.
+- `deny.toml` (cargo-deny 0.22.3): advisories denied, unmaintained/unsound at any depth, yanked denied; permissive license allow-list; duplicate versions,
+  wildcards, unknown registries and git sources denied.
+- `.github/dependabot.yml`: weekly updates for GitHub Actions, cargo and npm (`/web`); minor/patch grouped.
+
+Local evidence, round 1 (toolchain 1.100.0): fmt clean, clippy no warnings, 2 tests passed, `rowtrail --version` → `rowtrail 0.1.0`,
+`actionlint` v1.7.12 no findings.
+
+Local evidence, review round 2 (toolchain 1.100.0 via `RUSTUP_TOOLCHAIN`; 1.100.1 could not be installed locally because the
+host disk is full — CI runs 1.100.1):
+- `cargo fmt --all -- --check` → clean; `cargo clippy --workspace --all-targets --locked -- -D warnings` → no warnings;
+  `cargo test --workspace --locked` → 2 passed, 0 failed
+- `cargo deny --locked --all-features check` (0.22.3) → `advisories ok, bans ok, licenses ok, sources ok`, no warnings
+- Not run locally: actionlint (not installed); CI on #28 is the evidence for the workflow.
+- After disk space was freed, 1.100.1 was installed locally: clippy clean, 2 tests passed.
+
+Review round 2 (Codex, Claude: changes requested; GLM: approve): `CI result` gate `always()`; unmaintained/unsound
+scope `all`; MSRV raised to 1.100.1; per-run concurrency group for push runs; cargo Dependabot updates grouped;
+`all-features` kept only in `deny.toml`; README installs the toolchain explicitly; no-publishing decision recorded.
+Expect `multiple-versions = "deny"` to need `skip` entries (with reasons) once M1 adds sqlx/tiberius/axum.
+
+Required check: done by the Project Owner — ruleset "Protect main" (id 28745454) requires `CI result`, PR-only, no force-push/deletion, no bypass (`docs/DECISIONS.md`).
+
+Follow-ups for #3's PR: remove the web skip step and `--if-present`; take the Node version from `web/` (`node-version-file`).
