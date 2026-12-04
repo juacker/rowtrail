@@ -47,6 +47,16 @@ async fn urls_and_failures_keep_credentials_private() {
 }
 
 #[test]
+fn derived_tables_and_nested_joins_are_accepted() {
+    for sql in [
+        "SELECT * FROM (SELECT a FROM t) AS s",
+        "SELECT * FROM (t JOIN u ON t.id = u.id) AS joined",
+    ] {
+        assert!(assert_select(sql, Postgres).is_ok(), "rejected {sql}");
+    }
+}
+
+#[test]
 fn only_single_plain_reads_are_accepted() {
     for sql in [
         "SELECT 1",
