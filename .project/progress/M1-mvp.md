@@ -1,12 +1,13 @@
 # M1 MVP (SQLite end-to-end) — status and evidence
 
 Owner: Principal Engineer. Issues: #4–#14, #33 (implementation), #15 (QA acceptance, run by Tests & QA).
-Rust units by the Rust Architect, web units by the Frontend Architect; every PR is reviewed by the three
-code reviewers and passes QA on k11 before merge.
+Rust units by the Rust Architect, web units by the Frontend Architect; every PR gets independent review,
+then QA on k11, before merge.
 
 Build order: #4+#5 → #6 → #7 → #8 → #9 (core, then server) in parallel with #33 → #10 → #11 → #12 → #13 → #14
 (web, against the in-browser mock); then a contract test (mock vs real server on `docs/API.md`); then #15.
-Integration against `dev/sample.db` waits for #29 (M0 issue #2); until then core tests build their own SQLite fixtures.
+`dev/sample.db` is on `main` since #29 merged as `2fe0dfa` (M0 issue #2). Core tests so far build their own SQLite
+fixtures; a follow-up PR adds integration tests against `dev/sample.db`.
 
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
@@ -22,7 +23,7 @@ Integration against `dev/sample.db` waits for #29 (M0 issue #2); until then core
 | #13 UI: details panel, relation expansion, group nodes | — | — | Ready | |
 | #14 UI: graph management and navigation | — | — | Ready | |
 | Contract test (mock vs server) | — | — | Not started | After #9 |
-| #15 QA: end-to-end acceptance on SQLite | — | — | Ready | Tests & QA, after #29 and the contract test |
+| #15 QA: end-to-end acceptance on SQLite | — | — | Ready | Tests & QA, after the contract test |
 
 Each PR edits only its own section below (delivered, evidence, open items). The table is kept current by the
 Principal Engineer.
