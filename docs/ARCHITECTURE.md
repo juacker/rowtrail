@@ -1,13 +1,15 @@
 # Rowtrail — Architecture
 
 Rowtrail is a **read-only** visual database explorer. A single Rust binary starts a local web server
-and opens the user's browser; the web UI renders the entity graph on the GPU (WebGL).
+and opens the user's browser; the web UI shows rows as cards on a canvas, with a GPU-rendered (WebGL)
+overview when zoomed out.
 
 ## Key requirements
 - **READ-ONLY (critical).** It must be impossible to modify data, enforced by several independent layers.
 - Engines: PostgreSQL, MySQL/MariaDB, SQLite, SQL Server.
 - Multiple simultaneous connections; value search across all of them.
-- Incremental exploration: search → entity → click a relation → new entities appear, with smooth transitions.
+- Incremental exploration: search → a row opens as a card → open a relation → the related rows open as cards,
+  with smooth transitions.
 - Scale: millions of visual elements (GPU rendering); every query is bounded (LIMIT, timeout).
 
 ## Repository layout
@@ -50,7 +52,8 @@ rowtrail/
   The frontend stores it in `sessionStorage` and sends it as `Authorization: Bearer <token>`.
 - Any request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` is rejected (anti DNS-rebinding),
   as is any request with an `Origin` other than our own.
-- Credentials: in memory only for the MVP (OS keychain persistence in a later phase).
+- Connections: in memory only for the MVP. Later, connections and their sections are saved in a local settings
+  file that never contains passwords; passwords are asked for when connecting or kept in the OS keychain.
 - Connection strings are never returned to the frontend nor written to logs (passwords masked).
 
 ## Intelligence (MVP)
@@ -58,19 +61,27 @@ rowtrail/
   (`user_id` / `userId` / `UserID` → `users.id`, singular/plural) with compatible types (`kind: "inferred"`, `confidence`).
 - **Semantic column types:** by name + SQL type: `email`, `url`, `uuid`, `datetime`, `money`,
   `latitude`, `longitude`, `phone`, `boolean`, `status`, `name`, `id`, `text`, `number`, `json`.
-- **Label column:** the column that best represents a row (name/title/email/username/code…), so a node
-  shows "juan@…" rather than "id=4821".
+- **Label column:** the column that best represents a row (name/title/email/username/code…), so a card's
+  title shows "juan@…" rather than "id=4821".
 - **Search:** the value is classified (email, uuid, integer, date, text) and only compatible columns are
   queried, in parallel (bounded concurrency), exact equality first (index-friendly).
-- **Grouping:** when a relation has many rows, the UI shows a group node ("1,243 orders") instead of 1,243 nodes.
+- **Grouping:** when a relation has more than 25 rows, the UI shows a group card ("1,243 orders") that pages
+  through them 25 at a time, instead of 1,243 cards.
+- **Link tables:** a table whose primary key is exactly its two foreign keys is a link table. The UI can hop
+  through it in one step (accounts → space members → spaces) using the existing endpoints, and shows the link
+  row's other fields on the connector.
 
 ## Frontend
-- React + TypeScript + Vite. Graph: **sigma.js v3 (WebGL) + graphology**; incremental layout (new nodes
-  spawn at the parent's position and animate outward; the camera eases to the selection). Later:
-  cosmos.gl for million-node graphs, Glide Data Grid for tables, deck.gl for maps/charts.
+- React + TypeScript + Vite. Canvas: **sigma.js v3 (WebGL) + graphology** hold the graph state and the
+  layout. Zoomed in, each row is an HTML card positioned over the canvas (a title from the label column and
+  2–3 key fields, at most 5); at middle zoom levels cards become title chips; zoomed out, rows are WebGL dots
+  and relations are edges. Incremental layout: new rows spawn at the parent's position and animate outward;
+  the camera eases to the selection. Later: cosmos.gl for million-node graphs, Glide Data Grid for tables,
+  deck.gl for maps/charts.
 - UI language: English; all strings in a single module so other languages can be added.
-- Screen layout: search bar on top · left panel (connections and schema) · graph canvas ·
-  right panel (selected row details, values formatted by semantic type, plus relations with counts; click = expand).
+- Screen layout: search bar on top · left panel (collapsible connections and their schema) · canvas.
+  A card expands in place to show all of the row's fields, formatted by semantic type, and its relations
+  with counts; click = open.
 
 ## Transport
 - MVP: JSON over HTTP (see `docs/API.md`). Next phase: WebSocket with binary Apache Arrow for large results.
