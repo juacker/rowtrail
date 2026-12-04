@@ -28,3 +28,20 @@ Every change — including small fixes — follows this flow.
 - Rust: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test` must pass.
 - Web: `npm run lint`, `npm run build` (strict TypeScript) and tests must pass.
 - Read-only guarantees are never weakened; any change touching them requires explicit Project Owner approval.
+
+## Web development
+
+Use Node.js 22.12 or newer. From `web/`, run `npm ci` to install the locked dependencies,
+then `npm run dev`. To work without a backend, put `VITE_MOCK=1` in `web/.env.local`.
+For a local backend, omit `VITE_MOCK`, set `VITE_API_BASE` to the server's loopback URL,
+and set `VITE_DEV_TOKEN` in `web/.env.local` to match the server's `ROWTRAIL_DEV_TOKEN`.
+Start the backend with `--dev-cors`. The Vite dev server restarts automatically when you edit `web/.env.local`.
+
+The Project Owner decision “No hosted mock demo” is recorded in [the decision log](docs/DECISIONS.md).
+With `VITE_MOCK=1`, the Vite dev server
+works in any mode. To bundle the mock locally, run `npm run build -- --mode development`.
+Every other build mode rejects the mock, including the default production mode and custom modes.
+Use `VITE_MOCK=0 npm run build` to build the real client while a local env file enables the mock.
+
+Use npm 11 or newer when updating `web/package-lock.json`. npm 10 strips the `libc` fields
+that select native packages for glibc or musl when it rewrites the lockfile.
