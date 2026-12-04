@@ -5,7 +5,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
-| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; awaiting QA on k11: compose stack, MySQL/SQL Server imports and account checks, PostgreSQL large-object, `postgres` and `template1` connection checks |
+| #2 Deterministic sample databases | `2-sample-databases` | #29 | Done | Rust Architect; three approvals at `da9791a` and QA pass on k11 (comment 7420573636); merged after `main` was merged in, with `dev/` unchanged |
 | #3 Web app scaffold | `3-web-scaffold` | #30 | Done | Merged as `e7d08fd` after three approvals and QA pass on k11; review follow-ups tracked in #33 |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
@@ -59,3 +59,18 @@ runs 47249334917, 47248078925 and 47188180307, an `always()` + `needs` aggregate
 `re-actors/alls-green`) ran after the cancellation and completed with `failure`. That shows an `always()` gate runs and
 sees `cancelled` needs; here the decision is made by the `test "<result>" = success` lines in `ci.yml`, which exit 1 on
 `cancelled`.
+
+## #2 — Deterministic sample databases
+
+- `dev/make_sample.py` generates `dev/sample.db` and the PostgreSQL, MySQL and SQL Server dumps under `dev/sql/`. `dev/docker-compose.yml`
+  loads them into PostgreSQL 16.6, MySQL 8.4.4 and SQL Server 2022, with ports bound to `127.0.0.1`. `dev/check.sql` is the
+  shared data check.
+- Accounts follow Project Owner decisions 4 and 6 (`docs/DECISIONS.md`). The reader is read-only by privilege, and on a fresh
+  PostgreSQL cluster `rowtrail` is the only database it can reach. A dev-only `sample_writer` exists per server engine and is
+  not used yet. Residuals: the SQL Server reader can create `#temp` tables, and the PostgreSQL reader can persist its own
+  role settings (`dev/README.md`).
+- Reviews: three rounds after the lockdown; all three reviewers approved `da9791a`.
+- QA on k11 at `da9791a` (comment 7420573636): PASS. It covered the five hashes, determinism across hash seeds, the
+  missing-dump precondition, startup of all three engines, the SQL Server import failure and skip-on-restart paths,
+  `check.sql` on all four engines, and every README account check. No large objects were left behind.
+- Follow-up: CI check for dump drift, #31 (M2).
