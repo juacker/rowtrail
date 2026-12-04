@@ -1,0 +1,92 @@
+# M1 MVP (SQLite end-to-end) — status and evidence
+
+Owner: Principal Engineer. Issues: #4–#14, #33 (implementation), #15 (QA acceptance, run by Tests & QA).
+Rust units by the Rust Architect, web units by the Frontend Architect; every PR is reviewed by the three
+code reviewers and passes QA on k11 before merge.
+
+Build order: #4+#5 → #6 → #7 → #8 → #9 (core, then server) in parallel with #33 → #10 → #11 → #12 → #13 → #14
+(web, against the in-browser mock); then a contract test (mock vs real server on `docs/API.md`); then #15.
+Integration against `dev/sample.db` waits for #29 (M0 issue #2); until then core tests build their own SQLite fixtures.
+
+| Issue | Branch | PR | Status | Notes |
+|---|---|---|---|---|
+| #4 + #5 Source abstraction, SQLite read-only session, SQL guard, query builder | `4-source-sqlite-guard` | — | In progress | Rust Architect |
+| #6 Schema introspection and inference | `6-schema-inference` | — | In progress | Rust Architect; PR opens after #4+#5 merge |
+| #7 Value search | — | — | Ready | |
+| #8 Row, neighbors, related rows | — | — | Ready | |
+| #9 Server: HTTP API, local security, embedded UI, CLI | — | — | Ready | |
+| #33 Web scaffold review follow-ups | `33-web-scaffold-followups` | [#34](https://github.com/juacker/rowtrail/pull/34) | In progress | Frontend Architect |
+| #10 UI: connections and read-only status | — | — | Ready | |
+| #11 UI: search bar and results | — | — | Ready | |
+| #12 UI: WebGL graph canvas | `12-graph-canvas` | — | In progress | Frontend Architect |
+| #13 UI: details panel, relation expansion, group nodes | — | — | Ready | |
+| #14 UI: graph management and navigation | — | — | Ready | |
+| Contract test (mock vs server) | — | — | Not started | After #9 |
+| #15 QA: end-to-end acceptance on SQLite | — | — | Ready | Tests & QA, after #29 and the contract test |
+
+Each PR edits only its own section below (delivered, evidence, open items). The table is kept current by the
+Principal Engineer.
+
+## #4 + #5 — Source abstraction, SQLite read-only session, SQL guard, query builder
+
+Pending.
+
+## #6 — Schema introspection and inference
+
+Pending.
+
+## #7 — Value search
+
+Pending.
+
+## #8 — Row, neighbors, related rows
+
+Pending.
+
+## #9 — Server: HTTP API, local security, embedded UI, CLI
+
+Pending.
+
+## #33 — Web scaffold review follow-ups
+
+Vitest ignores local env files in test mode. CI runs the suite with mock and development API settings,
+and checks the production bundle built with a dummy API base and token for either value. The contributor
+guide documents the local web workflow and the npm version needed to preserve lockfile `libc` fields.
+
+All 39 web tests passed with `web/.env.local` present. The same fixture failed eight App tests before
+isolation. Comparing row identity instead of request identity failed the two reselect cases (late success
+and failure). Removing the abort during unmount failed the pending-search test. Forcing development mode
+made the bundle check fail. [Verification commands and results](https://github.com/juacker/rowtrail/pull/34).
+
+## #10 — UI: connections and read-only status
+
+Pending.
+
+## #11 — UI: search bar and results
+
+Pending.
+
+## #12 — UI: WebGL graph canvas
+
+Pending.
+
+## #13 — UI: details panel, relation expansion, group nodes
+
+Pending.
+
+## #14 — UI: graph management and navigation
+
+Pending.
+
+## Contract test (mock vs server)
+
+Pending.
+
+## Open items and decisions
+
+- Owner decisions pending that M1 must not build on: (3) `VITE_MOCK=1` production build gate, (5) delete stored
+  token on 401, (1, 2) ruleset changes, (4) sample DB reader-account lockdown (#29 only).
+
+## Temporary resources
+
+None yet.
