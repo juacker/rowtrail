@@ -15,6 +15,13 @@ an id, a name — and then explore outward, click by click, through related reco
 - **Fast at scale.** Rust backend; WebGL rendering designed for very large graphs.
 - **Smart by default.** Real and inferred relations, semantic column types, sensible labels and views.
 
+## Building from source
+The Rust toolchain is pinned in `rust-toolchain.toml` (rustup installs it automatically).
+```sh
+cargo build            # builds the `rowtrail` binary (crates/server) and rowtrail-core
+cargo test --workspace
+```
+
 ## Documentation
 - [Architecture](docs/ARCHITECTURE.md)
 - [API contract](docs/API.md)

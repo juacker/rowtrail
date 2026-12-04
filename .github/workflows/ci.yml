@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # rustup is preinstalled on the runner; rust-toolchain.toml selects and installs
+      # the pinned toolchain (with rustfmt and clippy) on first use.
+      - name: Show toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  web:
+    name: Web (lint, build, test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      # The web app (web/) is scaffolded in issue #3. Until it exists this job succeeds
+      # without running anything, so it can already be a required check.
+      - name: Detect web app
+        id: detect
+        working-directory: .
+        run: |
+          if [ -f web/package.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::web/package.json not found; skipping web checks."
+          fi
+      - uses: actions/setup-node@v7
+        if: steps.detect.outputs.present == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: npm ci
+        if: steps.detect.outputs.present == 'true'
+        run: npm ci
+      - name: npm run lint
+        if: steps.detect.outputs.present == 'true'
+        run: npm run lint
+      - name: npm run build
+        if: steps.detect.outputs.present == 'true'
+        run: npm run build
+      - name: npm test
+        if: steps.detect.outputs.present == 'true'
+        run: npm test --if-present
+
+  ci-ok:
+    # Single, stable check to mark as required on `main`.
+    name: CI result
+    if: always()
+    needs: [rust, web]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs succeeded
+        run: |
+          echo "rust=${{ needs.rust.result }} web=${{ needs.web.result }}"
+          test "${{ needs.rust.result }}" = success
+          test "${{ needs.web.result }}" = success
