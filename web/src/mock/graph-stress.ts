@@ -17,6 +17,14 @@ export function populateStressGraph(store: GraphStore) {
 }
 
 export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>) {
+  const cardCount = new URLSearchParams(location.search).get('cards');
+  if (cardCount !== null) {
+    let alive = true;
+    void import('./card-probe').then(({ probeCards }) => {
+      if (alive) void probeCards(store, renderer, Number(cardCount));
+    });
+    return () => { alive = false; };
+  }
   const start = performance.now();
   const root = populateStressGraph(store);
   store.fit();
