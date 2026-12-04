@@ -25,7 +25,7 @@ const en = {
 
   canvas: {
     title: 'Graph',
-    placeholder: 'The graph view arrives in the next milestone.',
+    unavailable: 'WebGL is unavailable. You can still search and inspect rows.',
     hint: 'Search a value and pick a result to explore related records.',
   },
 

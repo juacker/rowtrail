@@ -80,6 +80,17 @@ it('aborts the first search when a second search starts', async () => {
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
+it('aborts the in-flight search on unmount', async () => {
+  const pending = pendingResponse();
+  const search = vi.fn<(path: string, init: RequestInit) => Promise<Response>>().mockReturnValue(pending.promise);
+  const user = await openApp(search);
+  await user.type(screen.getByRole('searchbox'), 'people{Enter}');
+  const signal = search.mock.calls[0]?.[1].signal;
+  expect(signal?.aborted).toBe(false);
+  cleanup();
+  expect(signal?.aborted).toBe(true);
+});
+
 it('ignores a stale search failure while the second search is pending', async () => {
   const first = pendingResponse();
   const second = pendingResponse();
@@ -114,6 +125,19 @@ it.each([200, 500])('keeps Beta selected after a late Alpha neighbors response (
   expect(screen.getByText('Beta target')).toBeDefined();
   expect(screen.queryByText('Alpha target')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it.each([200, 500])('keeps the latest relations when the same row is reselected (%i)', async (status) => {
+  const first = pendingResponse();
+  const neighbors = vi.fn<() => Promise<Response>>().mockReturnValueOnce(first.promise).mockResolvedValueOnce(neighbor('Current target'));
+  const user = await openApp((path) => path === '/api/search' ? Promise.resolve(Response.json(results('Alpha'))) : neighbors());
+  await user.type(screen.getByRole('searchbox'), 'people{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Alpha/ }));
+  await user.click(screen.getByRole('button', { name: '← Results' }));
+  await user.click(screen.getByRole('button', { name: /Alpha/ }));
+  await screen.findByText('Current target');
+  await act(() => first.finish(status === 200 ? neighbor('Old target') : new Response(null, { status })));
+  expect(screen.getByText('Current target')).toBeDefined();
 });
 
 it('replaces the relations loading state with the request error', async () => {
