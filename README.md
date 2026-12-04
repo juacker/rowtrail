@@ -26,8 +26,7 @@ cargo test --workspace
 ## Documentation
 - [Architecture](docs/ARCHITECTURE.md)
 - [API contract](docs/API.md)
-- [Decision log](docs/DECISIONS.md)
-- [How we work](CONTRIBUTING.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
