@@ -61,7 +61,11 @@ Wait for `postgres` and `mysql` to become healthy and `mssql-init` to exit with 
 | MySQL | `mysql://sample_reader:SampleReader2026@127.0.0.1:13306/rowtrail` |
 | SQL Server | `mssql://sample_reader:SampleReader2026@127.0.0.1:11433/rowtrail` |
 
-The three server URLs use SELECT-only fixture accounts. The corresponding bootstrap administrators (`postgres`, `root`, `sa`) use `SampleAdmin2026`.
+All three URLs use `sample_reader`, which can select from the fixture tables. Each server also provisions `sample_writer` with password `SampleWriter2026` for local development only. It can select, insert, update and delete fixture rows. It exists for future “this account can write” warning tests and is currently unused by Rowtrail. The bootstrap administrators (`postgres`, `root`, `sa`) use `SampleAdmin2026`.
+
+- PostgreSQL revokes the database’s `TEMPORARY` privilege from `PUBLIC` and the reader. A fresh PostgreSQL 16 database already withholds `CREATE` on schema `public` from `PUBLIC`. Reader sessions start with `default_transaction_read_only = on`. Clients can override this default, so Rowtrail enforces its own read-only guard. [PostgreSQL 16 schema privileges](https://www.postgresql.org/docs/16/ddl-schemas.html#DDL-SCHEMAS-PRIV) · [Database privileges](https://www.postgresql.org/docs/16/ddl-priv.html)
+- MySQL grants the reader only `SELECT`. Creating temporary tables requires the separate `CREATE TEMPORARY TABLES` privilege. [MySQL 8.4 privileges](https://dev.mysql.com/doc/refman/8.4/en/privileges-provided.html#priv_create-temporary-tables)
+- SQL Server lets every login create local `#temp` tables in `tempdb`. There is no per-login permission to revoke for that operation. [Microsoft’s tempdb permissions](https://learn.microsoft.com/en-us/sql/relational-databases/databases/tempdb-database#permissions)
 
 ### Check each engine
 
@@ -75,6 +79,33 @@ sample exec -T -e SQLCMDPASSWORD=SampleReader2026 mssql /opt/mssql-tools18/bin/s
 ```
 
 Each engine should report the 16 table counts above (404,506 rows in total), followed by the account UUID, three ticket IDs, 300 orders and the order details listed under **Known values**. The SQLite CLI prints the order total as `118.1`. SQL Server displays UUIDs in uppercase.
+
+### Account checks
+
+Use the `sample` alias above with freshly initialized volumes. These helpers connect as the specified fixture account using its local password.
+
+```sh
+pg() { sample exec -T -e PGPASSWORD="$2" postgres psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$1" -d rowtrail -c "$3"; }
+my() { sample exec -T -e MYSQL_PWD="$2" mysql mysql -h 127.0.0.1 -u "$1" rowtrail -e "$3"; }
+ms() { sample exec -T -e SQLCMDPASSWORD="$2" mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U "$1" -d rowtrail -b -Q "$3"; }
+
+pg sample_reader SampleReader2026 'SHOW default_transaction_read_only'  # on
+pg sample_reader SampleReader2026 'BEGIN READ WRITE; CREATE TEMP TABLE probe (id int)'  # permission denied
+my sample_reader SampleReader2026 'CREATE TEMPORARY TABLE probe (id int)'  # access denied
+ms sample_reader SampleReader2026 'CREATE TABLE #probe (id int); SELECT COUNT(*) FROM #probe'  # 0
+
+# Each reader command must fail with a permission error, even with no matching rows.
+probe='DELETE FROM categories WHERE id = -1'
+pg sample_reader SampleReader2026 "BEGIN READ WRITE; $probe"
+my sample_reader SampleReader2026 "$probe"
+ms sample_reader SampleReader2026 "$probe"
+
+# Each writer command must return 2 for sort_order and complete the delete and rollback.
+probe="INSERT INTO categories (id,name,slug,sort_order) VALUES (-1,'probe','account-check',1); UPDATE categories SET sort_order=2 WHERE id=-1; SELECT sort_order FROM categories WHERE id=-1; DELETE FROM categories WHERE id=-1; ROLLBACK;"
+pg sample_writer SampleWriter2026 "BEGIN; $probe"
+my sample_writer SampleWriter2026 "START TRANSACTION; $probe"
+ms sample_writer SampleWriter2026 "BEGIN TRANSACTION; $probe"
+```
 
 ### Teardown or reload
 
