@@ -28,7 +28,7 @@ export function DetailsPanel({ results, selection, error, entityNames, relationN
         <section data-testid="search-results">
           <h2 className="panel-title">{s.results(results.hits.length, results.truncated)}</h2>
           <p className="muted small">
-            {s.queryKind(results.query_kind)} · {s.searchedColumns(results.searched, results.elapsed_ms)}
+            {s.searchSummary(results.query_kind, results.searched, results.elapsed_ms)}
           </p>
           {results.errors.length > 0 ? (
             <p className="flag flag-warn" title={results.errors.map((e) => `${e.entity}.${e.column}: ${e.message}`).join('\n')}>
@@ -42,7 +42,7 @@ export function DetailsPanel({ results, selection, error, entityNames, relationN
                 <button type="button" className="hit" onClick={() => onSelect(h.row)}>
                   <span className="hit-label">{h.row.label}</span>
                   <span className="muted small">
-                    {entityNames.get(h.entity) ?? h.entity} · {s.matchedIn(h.column)}
+                    {s.match(entityNames.get(h.entity) ?? h.entity, h.column)}
                   </span>
                 </button>
               </li>
@@ -71,7 +71,7 @@ function RowDetails({
   onBack: (() => void) | null;
 }) {
   const s = strings.details;
-  const { row, groups } = selection;
+  const { row } = selection;
   return (
     <section data-testid="row-details">
       {onBack ? (
@@ -91,13 +91,15 @@ function RowDetails({
         ))}
       </dl>
       <h3 className="section-title">{s.relations}</h3>
-      {groups === null ? <p className="muted" role="status">{s.loading}</p> : groups.length === 0 ? <p className="muted">{s.noRelations}</p> : null}
+      {selection.status === 'loading' && <p className="muted" role="status">{s.loading}</p>}
+      {selection.status === 'error' && <p className="banner banner-error" role="alert">{s.loadFailed(selection.message)}</p>}
+      {selection.status === 'ready' && selection.groups.length === 0 && <p className="muted">{s.noRelations}</p>}
       <ul className="relation-list" data-testid="relation-list">
-        {(groups ?? []).map((g) => (
+        {selection.status === 'ready' && selection.groups.map((g) => (
           <li key={`${g.relation}|${g.direction}`} className="relation" title={relationNames.get(g.relation) ?? g.relation}>
             <span className="rel-dir">{g.direction === 'outgoing' ? s.outgoing : s.incoming}</span>
             <span className="rel-target">{entityNames.get(g.target_entity) ?? g.target_entity}</span>
-            <span className="rel-count">{g.count < 0 ? s.countUnknown : g.count.toLocaleString('en-US')}</span>
+            <span className="rel-count">{s.count(g.count)}</span>
           </li>
         ))}
       </ul>

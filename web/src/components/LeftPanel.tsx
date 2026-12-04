@@ -28,9 +28,9 @@ export function LeftPanel({ connections, schema }: Props) {
                 </span>
                 {c.readonly.user_can_write ? <span className="flag flag-warn">{s.userCanWrite}</span> : null}
               </div>
-              {c.readonly.notes.map((n) => (
-                <p key={n} className="conn-note">
-                  {n}
+              {c.readonly.notes.map((note, index) => (
+                <p key={`${index}-${note}`} className="conn-note">
+                  {note}
                 </p>
               ))}
               <div className="muted small">{s.tables(c.entity_count)}</div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, createApi, MOCK_MODE, type ApiClient, type ConnectionInfo, type NeighborGroup, type RowRef, type Schema, type SearchResponse } from './api';
 import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
@@ -8,13 +8,17 @@ import { strings } from './i18n/strings';
 
 type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
 
-export interface Selection {
-  row: RowRef;
-  groups: NeighborGroup[] | null;
-}
+export type Selection = { row: RowRef } & (
+  | { status: 'loading' }
+  | { status: 'ready'; groups: NeighborGroup[] }
+  | { status: 'error'; message: string }
+);
 
 function errorMessage(e: unknown): string {
-  if (e instanceof ApiError) return e.status === 401 ? strings.errors.noToken : `${e.message} (${e.code})`;
+  if (e instanceof ApiError) {
+    if (e.status === 401) return e.tokenSent ? strings.errors.rejectedToken : strings.errors.noToken;
+    return `${e.message} (${e.code})`;
+  }
   return e instanceof Error ? e.message : String(e);
 }
 
@@ -24,6 +28,7 @@ export function App() {
   const [version, setVersion] = useState<string | null>(null);
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [schema, setSchema] = useState<Schema>({ entities: [], relations: [] });
+  const searchGeneration = useRef(0);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -56,16 +61,18 @@ export function App() {
   const runSearch = useCallback(
     async (q: string) => {
       if (!api || q.trim() === '') return;
+      const generation = ++searchGeneration.current;
       setSearching(true);
       setResults(null);
       setActionError(null);
       setSelection(null);
       try {
-        setResults(await api.search({ q }));
+        const response = await api.search({ q });
+        if (generation === searchGeneration.current) setResults(response);
       } catch (e) {
-        setActionError(errorMessage(e));
+        if (generation === searchGeneration.current) setActionError(errorMessage(e));
       } finally {
-        setSearching(false);
+        if (generation === searchGeneration.current) setSearching(false);
       }
     },
     [api],
@@ -73,17 +80,18 @@ export function App() {
 
   const select = useCallback(
     async (row: RowRef) => {
-      setSelection({ row, groups: null });
+      const pending: Selection = { row, status: 'loading' };
+      setSelection(pending);
       setActionError(null);
       if (!api || !row.key) {
-        setSelection({ row, groups: [] });
+        setSelection({ row, status: 'ready', groups: [] });
         return;
       }
       try {
         const { groups } = await api.neighbors({ entity: row.entity, key: row.key });
-        setSelection((current) => current?.row === row ? { row, groups } : current);
+        setSelection((current) => current === pending ? { row, status: 'ready', groups } : current);
       } catch (e) {
-        setActionError(errorMessage(e));
+        setSelection((current) => current === pending ? { row, status: 'error', message: errorMessage(e) } : current);
       }
     },
     [api],

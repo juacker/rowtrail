@@ -70,8 +70,9 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     }
 
     if (!res.ok) {
-      if (isErrorBody(parsed)) throw new ApiError(res.status, parsed.error.code, parsed.error.message);
-      throw new ApiError(res.status, CLIENT_ERROR_CODES.badResponse, `HTTP ${res.status} ${res.statusText}`.trim());
+      const tokenSent = headers.Authorization !== undefined;
+      if (isErrorBody(parsed)) throw new ApiError(res.status, parsed.error.code, parsed.error.message, tokenSent);
+      throw new ApiError(res.status, CLIENT_ERROR_CODES.badResponse, `HTTP ${res.status} ${res.statusText}`.trim(), tokenSent);
     }
     if (parsed === undefined) {
       throw new ApiError(res.status, CLIENT_ERROR_CODES.badResponse, 'Expected a JSON response body');

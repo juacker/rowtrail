@@ -1,5 +1,6 @@
 /target
 node_modules/
+/web/.env*.local
 /web/dist/
 /web/screenshots/
 /dev/*.db

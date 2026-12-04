@@ -18,14 +18,14 @@ export async function createApi(): Promise<ApiClient> {
   const token = initToken({ location: window.location, history: window.history, storage: window.sessionStorage }, devToken);
   const getToken = () => token;
 
-  if (import.meta.env.VITE_MOCK === '1') {
+  if (MOCK_MODE) {
     const { createMockFetch, MOCK_TOKEN } = await import('../mock/server');
     const mockToken = token ?? MOCK_TOKEN;
     return createApiClient({ baseUrl: '', getToken: () => mockToken, fetchFn: createMockFetch({ token: mockToken }) });
   }
 
   return createApiClient({
-    baseUrl: import.meta.env.VITE_API_BASE ?? '',
+    baseUrl: import.meta.env.DEV ? (import.meta.env.VITE_API_BASE ?? '') : '',
     getToken,
     fetchFn: (input, init) => window.fetch(input, init),
   });

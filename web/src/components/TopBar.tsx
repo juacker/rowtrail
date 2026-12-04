@@ -30,7 +30,7 @@ export function TopBar({ mock, version, searching, disabled, onSearch }: Props) 
           autoComplete="off"
           spellCheck={false}
         />
-        <button type="submit" disabled={disabled || searching || q.trim() === ''}>
+        <button type="submit" disabled={disabled || q.trim() === ''}>
           {searching ? strings.search.running : strings.search.submit}
         </button>
       </form>

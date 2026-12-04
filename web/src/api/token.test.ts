@@ -30,6 +30,13 @@ describe('initToken', () => {
     expect(replaceState).toHaveBeenCalledWith(null, '', '/?x=1');
   });
 
+  it('preserves the fragment when storage rejects the token', () => {
+    const { env, replaceState } = makeEnv('#token=new');
+    env.storage.setItem = () => { throw new Error('Storage unavailable'); };
+    expect(() => initToken(env)).toThrow('Storage unavailable');
+    expect(replaceState).not.toHaveBeenCalled();
+  });
+
   it('prefers a fresh fragment token over a stored one', () => {
     const { env, store } = makeEnv('#token=new', 'old');
     expect(initToken(env)).toBe('new');

@@ -9,12 +9,14 @@ export const CLIENT_ERROR_CODES = {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly tokenSent: boolean;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, tokenSent = false) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.tokenSent = tokenSent;
   }
 }
 
