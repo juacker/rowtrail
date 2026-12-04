@@ -1,24 +1,87 @@
 use rowtrail_core::{
     infer::infer_schema,
-    schema::{RawTable, RelationKind},
-    source::Source,
+    schema::RawTable,
+    source::{DatabaseErrorKind, Source, SourceError},
 };
 use sqlx::{ConnectOptions, Connection, Executor, sqlite::SqliteConnectOptions};
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
 
-async fn read(path: &Path) -> Vec<RawTable> {
+async fn try_read(path: &Path) -> Result<Vec<RawTable>, SourceError> {
     let spec = format!("sqlite://{}", path.display()).parse().unwrap();
-    Source::connect(&spec)
-        .await
-        .unwrap()
-        .introspect()
-        .await
-        .unwrap()
+    Source::connect(&spec).await.unwrap().introspect().await
+}
+
+async fn read(path: &Path) -> Vec<RawTable> {
+    try_read(path).await.unwrap()
 }
 
 fn find<'a>(tables: &'a [RawTable], name: &str) -> &'a RawTable {
     tables.iter().find(|t| t.name == name).unwrap()
+}
+
+async fn fixture(path: &Path, sql: &'static str) {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn unavailable_virtual_table_preserves_later_tables_and_their_statistics() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("virtual.db");
+    fixture(
+        &path,
+        "CREATE TABLE users (id INTEGER PRIMARY KEY);
+        INSERT INTO users VALUES (1);
+        ANALYZE;
+        PRAGMA writable_schema = ON;
+        INSERT INTO sqlite_schema VALUES ('table', 'embeddings', 'embeddings', 0,
+            'CREATE VIRTUAL TABLE embeddings USING vec0(vector float[4])');",
+    )
+    .await;
+    let tables = read(&path).await;
+    assert_eq!(tables.len(), 1);
+    let users = find(&tables, "users");
+    assert_eq!(users.primary_key, ["id"]);
+    assert_eq!(users.row_estimate, Some(1));
+}
+
+#[tokio::test]
+async fn unreadable_ordinary_table_metadata_fails_introspection() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("invalid-index.db");
+    fixture(
+        &path,
+        "CREATE TABLE users (id INT);
+        CREATE INDEX ix ON users(id);
+        PRAGMA writable_schema = ON;
+        UPDATE sqlite_schema SET name = CAST(x'ff' AS TEXT),
+            sql = 'CREATE INDEX ' || CAST(x'ff' AS TEXT) || ' ON users(id)' WHERE name = 'ix';",
+    )
+    .await;
+    assert_eq!(
+        try_read(&path).await.unwrap_err(),
+        SourceError::Query(DatabaseErrorKind::Other)
+    );
+}
+
+#[tokio::test]
+async fn malformed_statistics_do_not_hide_valid_estimates() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("stats.db");
+    fixture(
+        &path,
+        "CREATE TABLE users (id INT);
+        ANALYZE;
+        INSERT INTO sqlite_stat1 VALUES (NULL, NULL, '2'), ('users', x'01', '3'), ('users', NULL, '7');",
+    ).await;
+    assert_eq!(find(&read(&path).await, "users").row_estimate, Some(7));
 }
 
 #[tokio::test]
@@ -131,17 +194,23 @@ async fn sample_database_matches_relation_ground_truth_and_preserves_every_byte(
     let schema = infer_schema("c1", &read(&path).await);
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(schema.entities.len(), 16);
-    assert_eq!(schema.relations.len(), 21);
-    let mut inferred: Vec<_> = schema
-        .relations
-        .iter()
-        .filter(|r| r.kind == RelationKind::Inferred)
-        .map(|r| r.id.as_str())
-        .collect();
-    inferred.sort_unstable();
+    let mut ids: Vec<_> = schema.relations.iter().map(|r| r.id.as_str()).collect();
+    ids.sort_unstable();
     assert_eq!(
-        inferred,
+        ids,
         [
+            "c1:fk:categories.parent_id->categories.id",
+            "c1:fk:order_items.order_id->orders.id",
+            "c1:fk:orders.shipping_address_id->addresses.id",
+            "c1:fk:orders.user_id->users.id",
+            "c1:fk:payments.order_id->orders.id",
+            "c1:fk:product_categories.category_id->categories.id",
+            "c1:fk:product_categories.product_id->products.id",
+            "c1:fk:products.category_id->categories.id",
+            "c1:fk:reviews.user_id->users.id",
+            "c1:fk:stock.product_id->products.id",
+            "c1:fk:support_tickets.user_id->users.id",
+            "c1:fk:users.account_id->accounts.id",
             "c1:inferred:addresses.user_id->users.id",
             "c1:inferred:order_items.product_id->products.id",
             "c1:inferred:order_status_history.order_id->orders.id",

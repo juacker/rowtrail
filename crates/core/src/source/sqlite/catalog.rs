@@ -23,6 +23,13 @@ fn integer(value: &Value) -> Result<i64, SourceError> {
     }
 }
 
+fn is_virtual_table(sql: &str) -> bool {
+    const PREFIX: &str = "CREATE VIRTUAL TABLE";
+    sql.trim_start()
+        .get(..PREFIX.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(PREFIX))
+}
+
 struct Snapshot<'a> {
     conn: &'a mut SqliteConnection,
     start: Instant,
@@ -52,33 +59,44 @@ impl Snapshot<'_> {
     }
     async fn read(&mut self) -> Result<Vec<RawTable>, SourceError> {
         let mut tables = Vec::new();
-        let names = self
+        let entries = self
             .pages(|offset| {
                 CheckedRead::rows(
-                    &ReadQuery::rows("main", "sqlite_schema", vec!["name".into()], MAX_ROWS)
-                        .filter(Predicate::Equal("type".into(), Value::Text("table".into())))
-                        .order_by("name", Direction::Asc)
-                        .offset(offset),
+                    &ReadQuery::rows(
+                        "main",
+                        "sqlite_schema",
+                        vec!["name".into(), "sql".into()],
+                        MAX_ROWS,
+                    )
+                    .filter(Predicate::Equal("type".into(), Value::Text("table".into())))
+                    .order_by("name", Direction::Asc)
+                    .offset(offset),
                 )
             })
             .await?;
-        let names = names
+        let entries = entries
             .iter()
-            .map(|row| text(&row[0].1))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut stats = if names.contains(&"sqlite_stat1") {
+            .map(|row| Ok((text(&row[0].1)?, text(&row[1].1)?)))
+            .collect::<Result<Vec<_>, SourceError>>()?;
+        let mut stats = if entries.iter().any(|(name, _)| *name == "sqlite_stat1") {
             self.statistics().await?
         } else {
             HashMap::new()
         };
-        for name in names {
+        for (name, sql) in entries {
             if name.to_ascii_lowercase().starts_with("sqlite_") {
                 continue;
             }
-            tables.push(
-                self.table(name, stats.remove(name).unwrap_or_default())
-                    .await?,
-            );
+            match self
+                .table(name, stats.remove(name).unwrap_or_default())
+                .await
+            {
+                Ok(table) => tables.push(table),
+                Err(SourceError::Query(DatabaseErrorKind::Other)) if is_virtual_table(sql) => {
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
         }
         resolve_foreign_keys(&mut tables);
         Ok(tables)
@@ -112,10 +130,14 @@ impl Snapshot<'_> {
             };
             let index = match &r[1].1 {
                 Value::Null => None,
-                idx => Some(text(idx)?.to_owned()),
+                Value::Text(idx) => Some(idx.clone()),
+                _ => continue,
+            };
+            let Value::Text(table) = &r[0].1 else {
+                continue;
             };
             stats
-                .entry(text(&r[0].1)?.to_owned())
+                .entry(table.clone())
                 .or_insert_with(HashMap::new)
                 .insert(index, count);
         }
