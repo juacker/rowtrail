@@ -31,7 +31,7 @@ export interface ApiClient {
   deleteConnection(id: string): Promise<void>;
   refreshConnection(id: string): Promise<ConnectionInfo>;
   schema(): Promise<Schema>;
-  search(body: SearchRequest): Promise<SearchResponse>;
+  search(body: SearchRequest, signal?: AbortSignal): Promise<SearchResponse>;
   row(body: RowRequest): Promise<RowRef>;
   neighbors(body: NeighborsRequest): Promise<NeighborsResponse>;
   related(body: RelatedRequest): Promise<RelatedResponse>;
@@ -42,14 +42,14 @@ type Method = 'GET' | 'POST' | 'DELETE';
 export function createApiClient(opts: ApiClientOptions): ApiClient {
   const base = opts.baseUrl.replace(/\/+$/, '');
 
-  async function request<T>(method: Method, path: string, body?: unknown, auth = true): Promise<T> {
+  async function request<T>(method: Method, path: string, body?: unknown, { auth = true, signal }: { auth?: boolean; signal?: AbortSignal } = {}): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (auth) {
       const token = opts.getToken();
       if (token) headers.Authorization = `Bearer ${token}`;
     }
-    const init: RequestInit = { method, headers };
+    const init: RequestInit = { method, headers, signal };
     if (body !== undefined) init.body = JSON.stringify(body);
 
     let res: Response;
@@ -83,13 +83,13 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
   const conn = (id: string) => `/api/connections/${encodeURIComponent(id)}`;
 
   return {
-    health: () => request<HealthResponse>('GET', '/api/health', undefined, false),
+    health: () => request<HealthResponse>('GET', '/api/health', undefined, { auth: false }),
     listConnections: () => request<ConnectionInfo[]>('GET', '/api/connections'),
     addConnection: (body) => request<ConnectionInfo>('POST', '/api/connections', body),
     deleteConnection: (id) => request<void>('DELETE', conn(id)),
     refreshConnection: (id) => request<ConnectionInfo>('POST', `${conn(id)}/refresh`),
     schema: () => request<Schema>('GET', '/api/schema'),
-    search: (body) => request<SearchResponse>('POST', '/api/search', body),
+    search: (body, signal) => request<SearchResponse>('POST', '/api/search', body, { signal }),
     row: (body) => request<RowRef>('POST', '/api/row', body),
     neighbors: (body) => request<NeighborsResponse>('POST', '/api/neighbors', body),
     related: (body) => request<RelatedResponse>('POST', '/api/related', body),

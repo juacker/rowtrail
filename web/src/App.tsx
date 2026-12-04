@@ -28,6 +28,7 @@ export function App() {
   const [version, setVersion] = useState<string | null>(null);
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [schema, setSchema] = useState<Schema>({ entities: [], relations: [] });
+  const activeSearch = useRef<AbortController | null>(null);
   const searchGeneration = useRef(0);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResponse | null>(null);
@@ -52,6 +53,7 @@ export function App() {
     })();
     return () => {
       cancelled = true;
+      activeSearch.current?.abort();
     };
   }, []);
 
@@ -62,17 +64,23 @@ export function App() {
     async (q: string) => {
       if (!api || q.trim() === '') return;
       const generation = ++searchGeneration.current;
+      activeSearch.current?.abort();
+      const controller = new AbortController();
+      activeSearch.current = controller;
       setSearching(true);
       setResults(null);
       setActionError(null);
       setSelection(null);
       try {
-        const response = await api.search({ q });
+        const response = await api.search({ q }, controller.signal);
         if (generation === searchGeneration.current) setResults(response);
       } catch (e) {
         if (generation === searchGeneration.current) setActionError(errorMessage(e));
       } finally {
-        if (generation === searchGeneration.current) setSearching(false);
+        if (generation === searchGeneration.current) {
+          activeSearch.current = null;
+          setSearching(false);
+        }
       }
     },
     [api],

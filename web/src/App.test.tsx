@@ -15,8 +15,12 @@ function results(...labels: string[]): SearchResponse {
 }
 
 function pendingResponse() {
-  let finish!: (response: Response) => void;
-  const promise = new Promise<Response>((resolve) => { finish = resolve; });
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  function finish(response: Response) {
+    resolve(response);
+    return promise;
+  }
   return { promise, finish };
 }
 
@@ -53,9 +57,27 @@ it('keeps the second search result when the first response arrives last', async 
   await user.clear(input);
   await user.type(input, 'second{Enter}');
   await screen.findByRole('button', { name: /New match/ });
-  await act(async () => { first.finish(Response.json(results('Old match'))); });
+  await act(() => first.finish(Response.json(results('Old match'))));
   expect(screen.getByRole('button', { name: /New match/ })).toBeDefined();
   expect(screen.queryByText('Old match')).toBeNull();
+});
+
+it('aborts the first search when a second search starts', async () => {
+  const search = vi.fn<(path: string, init: RequestInit) => Promise<Response>>()
+    .mockImplementationOnce((_path, init) => new Promise((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }))
+    .mockResolvedValueOnce(Response.json(results('Second match')));
+  const user = await openApp(search);
+  const input = screen.getByRole('searchbox');
+  await user.type(input, 'first{Enter}');
+  const signal = search.mock.calls[0]?.[1].signal;
+  expect(signal?.aborted).toBe(false);
+  await user.clear(input);
+  await user.type(input, 'second{Enter}');
+  expect(signal?.aborted).toBe(true);
+  await screen.findByRole('button', { name: /Second match/ });
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('ignores a stale search failure while the second search is pending', async () => {
@@ -67,10 +89,10 @@ it('ignores a stale search failure while the second search is pending', async ()
   await user.type(input, 'first{Enter}');
   await user.clear(input);
   await user.type(input, 'second{Enter}');
-  await act(async () => { first.finish(new Response(null, { status: 500 })); });
+  await act(() => first.finish(new Response(null, { status: 500 })));
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'Searching…' })).toBeDefined();
-  await act(async () => { second.finish(Response.json(results('Second match'))); });
+  await act(() => second.finish(Response.json(results('Second match'))));
   expect(screen.getByRole('button', { name: /Second match/ })).toBeDefined();
 });
 
@@ -79,7 +101,7 @@ it.each([200, 500])('keeps Beta selected after a late Alpha neighbors response (
   const user = await openApp(async (path, init) => {
     if (path === '/api/search') return Response.json(results('Alpha', 'Beta'));
     if (path === '/api/neighbors') {
-      return JSON.parse(String(init.body)).key.id === 1 ? alpha.promise : neighbor('Beta target');
+      return init.body === JSON.stringify({ entity: 'people', key: { id: 1 } }) ? alpha.promise : neighbor('Beta target');
     }
     throw new Error(`Unexpected request ${path}`);
   });
@@ -88,7 +110,7 @@ it.each([200, 500])('keeps Beta selected after a late Alpha neighbors response (
   await user.click(screen.getByRole('button', { name: '← Results' }));
   await user.click(screen.getByRole('button', { name: /Beta/ }));
   await screen.findByText('Beta target');
-  await act(async () => { alpha.finish(status === 200 ? neighbor('Alpha target') : new Response(null, { status })); });
+  await act(() => alpha.finish(status === 200 ? neighbor('Alpha target') : new Response(null, { status })));
   expect(screen.getByText('Beta target')).toBeDefined();
   expect(screen.queryByText('Alpha target')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
