@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, isInaccessible, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -121,6 +121,29 @@ it('shows each session guarantee, privilege check, and server note per connectio
   const unknown = within(screen.getByTestId('connection-c3'));
   expect(unknown.getByText('Not read-only').className).toContain('flag-error');
   expect(unknown.getByText('Could not verify the user’s write access').className).toContain('flag-warn');
+});
+
+it.each([
+  [true, false, ['Read-only session']],
+  [true, true, ['Read-only session', 'This user could write']],
+  [false, null, ['Not read-only', 'Could not verify the user’s write access']],
+] as const)('keeps status visible while toggling a connection from the keyboard (%s, %s)', async (session_enforced, user_can_write, labels) => {
+  const connections = [{ ...info, readonly: { ...info.readonly, session_enforced, user_can_write } }, { ...info, id: 'c2', name: 'Movies' }];
+  const entities = [{ id: 'c1:main.people', connection_id: 'c1', display_name: 'People', row_estimate: null }];
+  const { user } = open((path) => Response.json(path === '/api/schema' ? { ...schema, entities } : connections));
+  const row = within(await screen.findByTestId('connection-c1'));
+  const toggle = row.getByRole('button', { name: 'Books', expanded: true });
+  screen.getByRole('button', { name: 'Add connection' }).focus();
+  await user.tab();
+  expect(document.activeElement).toBe(toggle);
+  await user.keyboard('{Enter}');
+  expect(row.getByRole('button', { name: 'Books', expanded: false })).toBe(toggle);
+  expect(isInaccessible(row.getByText('People'))).toBe(true);
+  for (const label of ['sqlite', ...labels]) expect(isInaccessible(row.getByText(label))).toBe(false);
+  expect(screen.getByRole('button', { name: 'Movies', expanded: true })).toBeDefined();
+  await user.keyboard(' ');
+  expect(row.getByRole('button', { name: 'Books', expanded: true })).toBe(toggle);
+  expect(isInaccessible(row.getByText('People'))).toBe(false);
 });
 
 it('confirms removal, drops only matching graph nodes, and refreshes both catalog endpoints', async () => {

@@ -66,9 +66,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .conn-list, .entity-list, .hit-list, .relation-list { list-style: none; margin: 0; padding: 0; }
 .conn { padding: 10px 0; border-bottom: 1px solid var(--border); }
-.conn-head { display: flex; gap: 8px; align-items: baseline; }
-.conn-name { font-weight: 600; }
-.conn-db { margin-left: auto; font-size: 12px; }
+.conn-toggle { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 4px 0; border: 0; background: transparent; color: var(--text); font-weight: 600; text-align: start; overflow-wrap: anywhere; }
+.conn-toggle:focus-visible { outline: 2px solid var(--accent); }
+.conn-db { font-size: 12px; overflow-wrap: anywhere; }
 .engine { font-size: 11px; text-transform: uppercase; padding: 1px 6px; border-radius: 4px; background: var(--panel-2); color: var(--accent); }
 .conn-flags { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 4px; }
 .flag { font-size: 11px; padding: 1px 6px; border-radius: 4px; }
@@ -122,7 +122,6 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 .flag-error { color: #ffd7d5; background: #3a1717; }
-.conn-head { flex-wrap: wrap; overflow-wrap: anywhere; }
 .connection-editor { overflow: auto; padding: 1.5rem; width: min(100%, 42rem); margin-inline: auto; }
 .connection-editor h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
 .connection-editor form { display: grid; gap: .75rem; margin-block: 1rem 1.5rem; }
