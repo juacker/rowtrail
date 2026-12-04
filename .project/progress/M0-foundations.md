@@ -24,8 +24,8 @@ Delivered:
   The web job skips while `web/` is absent and fails if `web/` exists without `package.json` + `package-lock.json`.
 - `deny.toml` (cargo-deny 0.22.3): advisories denied, unmaintained/unsound at any depth, yanked denied; permissive license allow-list; duplicate versions,
   wildcards, unknown registries and git sources denied.
-- `.github/dependabot.yml`: weekly updates for GitHub Actions, cargo and npm (`/web`); cargo groups patch updates only
-  (0.x minor bumps are breaking under Cargo semver and arrive as separate PRs); npm groups minor/patch.
+- `.github/dependabot.yml`: weekly updates for GitHub Actions, cargo and npm (`/web`); cargo and npm group minor/patch
+  (Dependabot classifies Cargo `0.y -> 0.(y+1)` bumps as major, so they arrive as separate PRs).
   The `cargo-deny` version in `ci.yml` is not covered by Dependabot and is bumped by hand.
 
 Local evidence, round 1 (toolchain 1.100.0): fmt clean, clippy no warnings, 2 tests passed, `rowtrail --version` → `rowtrail 0.1.0`,
@@ -48,7 +48,11 @@ Required check: done by the Project Owner — ruleset "Protect main" (id 2874545
 
 Follow-ups for #3's PR: remove the web skip step and `--if-present`; take the Node version from `web/` (`node-version-file`).
 
-Post-merge follow-ups (round 3, non-blocking): cargo Dependabot group narrowed to patch; manual-bump note on the
-`cargo-deny` pin; this file's MSRV line and #1 row corrected. Cancellation path of the `CI result` gate: not reproduced on
-this repo; an equivalent `always()` + `needs` + `cancel-in-progress` gate fails its aggregate job on concurrency-cancelled
-PR runs in aio-libs/aiohttp (runs 47249334917, 47248078925, 47188180307: `check` completed with `failure`).
+Post-merge follow-ups (round 3, non-blocking): manual-bump note on the `cargo-deny` pin; this file's MSRV line,
+Dependabot line and #1 row corrected.
+
+Cancellation path of the `CI result` gate: not reproduced on this repo. In aio-libs/aiohttp's concurrency-cancelled PR
+runs 47249334917, 47248078925 and 47188180307, an `always()` + `needs` aggregate job (`check`, decision step
+`re-actors/alls-green`) ran after the cancellation and completed with `failure`. That shows an `always()` gate runs and
+sees `cancelled` needs; here the decision is made by the `test "<result>" = success` lines in `ci.yml`, which exit 1 on
+`cancelled`.

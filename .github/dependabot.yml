@@ -14,11 +14,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    # Patch only: Dependabot labels a 0.x -> 0.(x+1) bump "minor", but Cargo treats it as breaking,
-    # so those arrive as individual PRs instead of stalling the group.
+    # Dependabot classifies Cargo 0.y -> 0.(y+1) as major (Cargo semver), so breaking 0.x bumps
+    # stay out of this group and arrive as individual PRs.
     groups:
-      cargo-patch:
-        update-types: [patch]
+      cargo-minor-patch:
+        update-types: [minor, patch]
     commit-message:
       prefix: chore(deps)
 
