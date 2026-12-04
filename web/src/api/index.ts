@@ -7,6 +7,7 @@ export type * from './types';
 
 /** True when the bundle was built with VITE_MOCK=1. */
 export const MOCK_MODE = import.meta.env.VITE_MOCK === '1';
+const developmentMode = import.meta.env.MODE === 'development';
 
 /**
  * Creates the API client for the running app. With VITE_MOCK=1 requests are answered by the
@@ -14,7 +15,7 @@ export const MOCK_MODE = import.meta.env.VITE_MOCK === '1';
  * contain no mock code or data.
  */
 export async function createApi(): Promise<ApiClient> {
-  const devToken = import.meta.env.DEV ? import.meta.env.VITE_DEV_TOKEN : undefined;
+  const devToken = developmentMode ? import.meta.env.VITE_DEV_TOKEN : undefined;
   const token = initToken({ location: window.location, history: window.history, storage: window.sessionStorage }, devToken);
   const getToken = () => token;
 
@@ -25,7 +26,7 @@ export async function createApi(): Promise<ApiClient> {
   }
 
   return createApiClient({
-    baseUrl: import.meta.env.DEV ? (import.meta.env.VITE_API_BASE ?? '') : '',
+    baseUrl: developmentMode ? (import.meta.env.VITE_API_BASE ?? '') : '',
     getToken,
     fetchFn: (input, init) => window.fetch(input, init),
   });
