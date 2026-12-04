@@ -82,11 +82,13 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   });
   if (store.selected) store.focus(store.selected);
   let alive = true;
+  let stopStress: (() => void) | undefined;
   if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1' && new URLSearchParams(location.search).has('graph-stress')) {
-    void import('../mock/graph-stress').then(({ stressGraph }) => { if (alive) stressGraph(store, renderer); });
+    void import('../mock/graph-stress').then(({ stressGraph }) => { if (alive) stopStress = stressGraph(store, renderer); });
   }
   return () => {
     alive = false;
+    stopStress?.();
     unsubscribe();
     cancelAnimationFrame(tick);
     graph.off('nodeAdded', move);

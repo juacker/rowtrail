@@ -17,16 +17,28 @@ export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, Relation
   store.fit();
   const addMs = performance.now() - start;
   // Measure completed renders during a camera pan, after the initial layout settles.
-  setTimeout(() => {
-    const times: number[] = [];
-    const frame = () => { times.push(performance.now()); };
+  let disposed = false;
+  const times: number[] = [];
+  const frame = () => { times.push(performance.now()); };
+  const camera = renderer.getCamera();
+  const timer = setTimeout(async () => {
+    // Sample the final two seconds of a continuous three-second pan.
+    const startPan = performance.now() + 1000;
     renderer.on('afterRender', frame);
-    const camera = renderer.getCamera();
-    void camera.animate({ x: camera.x + camera.ratio / 4 }, { duration: 2000 }).then(() => {
-      renderer.off('afterRender', frame);
-      const intervals = times.slice(1).map((t, i) => t - times[i]!).sort((a, b) => a - b);
-      renderer.getContainer().dataset.stressResult = JSON.stringify({ nodes: store.graph.order, edges: store.graph.size, addMs,
-        frames: times.length, medianFrameMs: intervals[Math.floor(intervals.length / 2)], p95FrameMs: intervals[Math.floor(intervals.length * 0.95)] });
-    });
+    await camera.animate({ x: camera.x + camera.ratio / 2 }, { duration: 3000, easing: 'linear' });
+    if (disposed) return;
+    renderer.off('afterRender', frame);
+    const endPan = startPan + 2000;
+    const inWindow = times.filter(t => t >= startPan && t <= endPan);
+    const boundaries = [startPan, ...inWindow, endPan];
+    const intervals = boundaries.slice(1).map((t, i) => t - boundaries[i]!).sort((a, b) => a - b);
+    renderer.getContainer().dataset.stressResult = JSON.stringify({ nodes: store.graph.order, edges: store.graph.size, addMs,
+      frames: inWindow.length, medianFrameMs: intervals[Math.floor(intervals.length / 2)], p95FrameMs: intervals[Math.floor(intervals.length * 0.95)] });
+
   }, 1000);
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    renderer.off('afterRender', frame);
+  };
 }

@@ -58,14 +58,17 @@ try {
     await page.screenshot({ path });
   }
   console.log(`Chromium ${browser.version()}, ${gpu}, empty 0 pixels, selected ${pixels} pixels`);
+  await page.setViewportSize({ width: 800, height: 600 });
   for (let run = 1; run <= 3; run++) {
     await page.goto(`${url}?graph-stress`);
     const result = await page.locator('[data-stress-result]').getAttribute('data-stress-result', { timeout: 60000 });
     const sample = JSON.parse(result);
     assert.equal(sample.nodes, 10000);
     assert.equal(sample.edges, 9999);
-    assert.ok(sample.frames >= 2 && sample.medianFrameMs > 0);
     console.log(`Stress run ${run}: ${result}`);
+    assert.ok(sample.frames >= 10, 'Expected at least 10 frames in the two-second pan');
+    assert.ok(sample.medianFrameMs <= 150, 'Median frame interval exceeded 150 ms');
+    assert.ok(sample.p95FrameMs <= 350, 'p95 frame interval exceeded 350 ms');
   }
   assert.deepEqual(errors, []);
 } finally {
