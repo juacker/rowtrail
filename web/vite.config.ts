@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => ({
       name: 'rowtrail-mock-build-policy',
       apply: 'build',
       configResolved(config) {
-        // Project Owner decision 3 permits mock bundles only in development mode.
+        // See “No hosted mock demo” in docs/DECISIONS.md.
         if (config.mode !== 'development' && config.env.VITE_MOCK === '1') {
           throw new Error('VITE_MOCK=1 is for development and tests only; production builds must not include the mock API');
         }
