@@ -4,13 +4,17 @@ import { strings } from '../i18n/strings';
 interface Props {
   connections: ConnectionInfo[];
   schema: Schema;
+  busy: boolean;
+  onAdd: () => void;
+  onRemove: (id: string) => void;
 }
 
-export function LeftPanel({ connections, schema }: Props) {
+export function LeftPanel({ connections, schema, busy, onAdd, onRemove }: Props) {
   const s = strings.connections;
   return (
     <aside className="panel panel-left" aria-label={s.title}>
       <h2 className="panel-title">{s.title}</h2>
+      {connections.length > 0 && <button className="link" disabled={busy} onClick={onAdd}>{s.add}</button>}
       {connections.length === 0 ? <p className="muted">{s.empty}</p> : null}
       <ul className="conn-list">
         {connections.map((c) => {
@@ -23,10 +27,11 @@ export function LeftPanel({ connections, schema }: Props) {
                 <span className="muted conn-db">{c.database}</span>
               </div>
               <div className="conn-flags">
-                <span className={c.readonly.session_enforced ? 'flag flag-ok' : 'flag flag-warn'}>
+                <span className={c.readonly.session_enforced ? 'flag flag-ok' : 'flag flag-error'}>
                   {c.readonly.session_enforced ? s.readOnlyEnforced : s.readOnlyNotEnforced}
                 </span>
-                {c.readonly.user_can_write ? <span className="flag flag-warn">{s.userCanWrite}</span> : null}
+                {c.readonly.user_can_write === null && <span className="flag flag-warn">{s.unknownWriteAccess}</span>}
+                {c.readonly.user_can_write === true ? <span className="flag flag-warn">{s.userCanWrite}</span> : null}
               </div>
               {c.readonly.notes.map((note, index) => (
                 <p key={`${index}-${note}`} className="conn-note">
@@ -42,6 +47,9 @@ export function LeftPanel({ connections, schema }: Props) {
                   </li>
                 ))}
               </ul>
+              <button className="link small" disabled={busy} aria-label={s.removeNamed(c.name)} onClick={() => {
+                if (window.confirm(s.confirmRemove(c.name))) onRemove(c.id);
+              }}>{s.remove}</button>
             </li>
           );
         })}

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, createApi, MOCK_MODE, type ApiClient, type ConnectionInfo, type NeighborGroup, type RowRef, type Schema, type SearchResponse } from './api';
+import { ApiError, createApi, MOCK_MODE, type AddConnectionRequest, type ApiClient, type ConnectionInfo, type NeighborGroup, type RowRef, type Schema, type SearchResponse } from './api';
+import { consumeTokenFragment } from './api/token';
+import { ConnectionForm } from './components/ConnectionForm';
 import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
@@ -24,12 +26,27 @@ function errorMessage(e: unknown): string {
 }
 
 export function App() {
+  const [session, setSession] = useState(0);
+  useEffect(() => {
+    function changeSession() {
+      if (consumeTokenFragment({ location, history, storage: sessionStorage })) setSession((current) => current + 1);
+    }
+    window.addEventListener('hashchange', changeSession);
+    return () => window.removeEventListener('hashchange', changeSession);
+  }, []);
+  return <Explorer key={session} />;
+}
+
+function Explorer() {
   const [graph] = useState(() => new GraphStore());
   const [api, setApi] = useState<ApiClient | null>(null);
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
   const [version, setVersion] = useState<string | null>(null);
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [schema, setSchema] = useState<Schema>({ entities: [], relations: [] });
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
   const activeSearch = useRef<AbortController | null>(null);
   const searchGeneration = useRef(0);
   const [searching, setSearching] = useState(false);
@@ -58,6 +75,52 @@ export function App() {
       activeSearch.current?.abort();
     };
   }, []);
+
+  async function refreshCatalog() {
+    if (!api) return;
+    try {
+      const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
+      setConnections(conns);
+      setSchema(sch);
+    } catch (e) {
+      setLoad({ status: 'error', message: errorMessage(e) });
+    }
+  }
+
+  async function addConnection(body: AddConnectionRequest) {
+    if (!api || saving) return;
+    setSaving(true);
+    setConnectionError(null);
+    try {
+      await api.addConnection(body);
+      await refreshCatalog();
+      setEditing(false);
+    } catch (e) {
+      const message = e instanceof ApiError && (e.code === 'unsupported_url' || e.code === 'connect_failed') ? e.message : errorMessage(e);
+      setConnectionError(message.replaceAll(body.url, '•••'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeConnection(id: string) {
+    if (!api || saving) return;
+    setSaving(true);
+    setActionError(null);
+    try {
+      await api.deleteConnection(id);
+      for (const node of graph.graph.filterNodes((_, { row }) => row.entity.startsWith(`${id}:`))) graph.remove(node);
+      ++searchGeneration.current;
+      activeSearch.current?.abort();
+      setSearching(false);
+      setResults(null);
+      await refreshCatalog();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const entityNames = useMemo(() => new Map(schema.entities.map((e) => [e.id, e.display_name])), [schema]);
   const relationNames = useMemo(() => new Map(schema.relations.map((r) => [r.id, r.name])), [schema]);
@@ -117,7 +180,8 @@ export function App() {
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
       <title>{strings.appName}</title>
       <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
-      <LeftPanel connections={connections} schema={schema} />
+      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready' || editing}
+        onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">
         {load.status === 'error' ? (
           <div className="banner banner-error" role="alert">
@@ -125,7 +189,10 @@ export function App() {
             <div>{load.message}</div>
           </div>
         ) : null}
-        <GraphCanvas store={graph} />
+        {load.status === 'ready' && (editing || connections.length === 0) ? (
+          <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
+            onSubmit={(body) => void addConnection(body)} onCancel={() => setEditing(false)} />
+        ) : <GraphCanvas store={graph} />}
       </main>
       <DetailsPanel
         results={results}

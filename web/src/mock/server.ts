@@ -370,3 +370,6 @@ export function createMockFetch(opts: MockOptions = {}): FetchFn {
     return server.handle(method, url.pathname, body);
   };
 }
+
+// Keep connections for the lifetime of the tab, including token changes.
+export const mockFetch = createMockFetch();
