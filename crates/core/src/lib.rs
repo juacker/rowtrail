@@ -1,7 +1,9 @@
 //! Rowtrail core: pure logic with no HTTP.
-
 pub mod infer;
+pub mod query;
+pub mod readonly;
 pub mod schema;
+pub mod source;
 
 /// Version of the Rowtrail core library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
