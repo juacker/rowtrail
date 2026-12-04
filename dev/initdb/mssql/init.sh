@@ -10,7 +10,8 @@ loaded=$(sqlcmd -d rowtrail -h -1 -W -Q "SET NOCOUNT ON; SELECT CASE WHEN OBJECT
 if [ "$(echo "$loaded" | tr -d '[:space:]')" = 0 ]; then
     sqlcmd -d rowtrail -i /seed/mssql.sql
 fi
-# Any login can create #temp tables in tempdb. SQL Server has no per-login permission to revoke for this.
+# Any login can create #temp tables in tempdb. Revoking CONNECT on tempdb would prevent it,
+# but Microsoft advises against that because many operations need tempdb.
 # https://learn.microsoft.com/en-us/sql/relational-databases/databases/tempdb-database#permissions
 sqlcmd -d rowtrail -Q "IF SUSER_ID('sample_reader') IS NULL CREATE LOGIN sample_reader WITH PASSWORD = 'SampleReader2026';
 IF USER_ID('sample_reader') IS NULL CREATE USER sample_reader FOR LOGIN sample_reader;

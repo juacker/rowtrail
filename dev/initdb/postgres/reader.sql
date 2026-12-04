@@ -4,7 +4,12 @@ GRANT CONNECT ON DATABASE rowtrail TO sample_reader;
 GRANT USAGE ON SCHEMA public TO sample_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO sample_reader;
 REVOKE TEMPORARY ON DATABASE rowtrail FROM PUBLIC, sample_reader;
--- Clients can override this session default. Rowtrail enforces its own read-only guard.
+REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+-- Large-object creation has no privilege of its own.
+REVOKE EXECUTE ON FUNCTION pg_catalog.lo_create(oid), pg_catalog.lo_creat(integer),
+    pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;
+-- Clients can override the default per session, or persist it with ALTER ROLE ... SET.
+-- Database privileges enforce the account restrictions.
 ALTER ROLE sample_reader SET default_transaction_read_only = on;
 
 -- Dev-only account for future writable-account warning tests. Currently unused.
