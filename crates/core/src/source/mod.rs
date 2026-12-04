@@ -1,0 +1,118 @@
+//! Connection specifications and the engine-neutral read interface.
+mod sqlite;
+
+use crate::query::{ReadQuery, Value};
+use percent_encoding::percent_decode_str;
+use std::{fmt, path::PathBuf, str::FromStr, time::Duration};
+use thiserror::Error;
+use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Sqlite,
+    Postgres,
+    Mysql,
+    Mssql,
+}
+
+pub struct ConnectionSpec(Target);
+enum Target {
+    File(PathBuf),
+    Server(Engine, Url),
+}
+
+impl ConnectionSpec {
+    pub fn engine(&self) -> Engine {
+        match self.0 {
+            Target::File(_) => Engine::Sqlite,
+            Target::Server(engine, _) => engine,
+        }
+    }
+    pub fn database(&self) -> &str {
+        match &self.0 {
+            Target::File(p) => p.file_name().and_then(|n| n.to_str()).unwrap_or_default(),
+            Target::Server(_, url) => url.path().trim_start_matches('/'),
+        }
+    }
+}
+
+impl fmt::Display for ConnectionSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} connection (redacted)", self.engine())
+    }
+}
+impl fmt::Debug for ConnectionSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl FromStr for ConnectionSpec {
+    type Err = SourceError;
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let (scheme, rest) = input.split_once("://").ok_or(SourceError::InvalidUrl)?;
+        let engine = match scheme.to_ascii_lowercase().as_str() {
+            "sqlite" => {
+                if rest.contains(['?', '#']) {
+                    return Err(SourceError::InvalidUrl);
+                }
+                let path = percent_decode_str(rest)
+                    .decode_utf8()
+                    .map_err(|_| SourceError::InvalidUrl)?;
+                if path.contains('\0') || PathBuf::from(path.as_ref()).file_name().is_none() {
+                    return Err(SourceError::InvalidUrl);
+                }
+                return Ok(Self(Target::File(path.as_ref().into())));
+            }
+            "mysql" | "mariadb" => Engine::Mysql,
+            "postgres" | "postgresql" => Engine::Postgres,
+            "mssql" | "sqlserver" => Engine::Mssql,
+            _ => return Err(SourceError::InvalidUrl),
+        };
+        let url = Url::parse(input).map_err(|_| SourceError::InvalidUrl)?;
+        if url.host_str().is_none()
+            || url.path().trim_start_matches('/').is_empty()
+            || url.fragment().is_some()
+        {
+            return Err(SourceError::InvalidUrl);
+        }
+        Ok(Self(Target::Server(engine, url)))
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SourceError {
+    #[error("invalid or unsupported connection URL")]
+    InvalidUrl,
+    #[error("{0:?} connections are not supported yet")]
+    UnsupportedEngine(Engine),
+    #[error("could not open database read-only")]
+    Connect,
+    #[error("query timed out")]
+    Timeout,
+    #[error("query failed")]
+    Query,
+    #[error(transparent)]
+    Guard(#[from] crate::readonly::Rejected),
+}
+
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub type Row = Vec<(String, Value)>;
+pub struct Source(sqlite::Session);
+impl Source {
+    pub async fn connect(spec: &ConnectionSpec) -> Result<Self, SourceError> {
+        Self::connect_with_timeout(spec, DEFAULT_TIMEOUT).await
+    }
+    pub async fn connect_with_timeout(
+        spec: &ConnectionSpec,
+        timeout: Duration,
+    ) -> Result<Self, SourceError> {
+        match &spec.0 {
+            Target::File(path) => sqlite::Session::open(path, timeout).await.map(Self),
+            Target::Server(engine, _) => Err(SourceError::UnsupportedEngine(*engine)),
+        }
+    }
+    pub async fn execute(&self, query: &ReadQuery) -> Result<Vec<Row>, SourceError> {
+        self.0.execute(query).await
+    }
+}
