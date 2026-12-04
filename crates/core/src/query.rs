@@ -82,9 +82,9 @@ impl ReadQuery {
     pub fn render(&self, engine: Engine) -> (String, Vec<Value>) {
         let quote = |name: &str| {
             let (open, close) = match engine {
-                Engine::Mysql => ('`', '`'),
+                Engine::Sqlite | Engine::Mysql => ('`', '`'),
                 Engine::Mssql => ('[', ']'),
-                _ => ('"', '"'),
+                Engine::Postgres => ('"', '"'),
             };
             format!(
                 "{open}{}{close}",

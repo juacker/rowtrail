@@ -61,12 +61,12 @@ pub fn assert_select(sql: &str, engine: Engine) -> Result<(), Rejected> {
     let [Statement::Query(query)] = statements.as_slice() else {
         return Err(Rejected);
     };
-    match query.visit(&mut Guard(engine)) {
+    match query.visit(&mut Guard) {
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(()) => Err(Rejected),
     }
 }
-struct Guard(Engine);
+struct Guard;
 fn require(allowed: bool) -> ControlFlow<()> {
     if allowed {
         ControlFlow::Continue(())
@@ -90,39 +90,16 @@ fn named(name: &ObjectName, allowed: &[&str]) -> bool {
 impl Visitor for Guard {
     type Break = ();
     fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
-        require(
-            q.locks.is_empty()
-                && q.settings.is_none()
-                && q.for_clause.is_none()
-                && q.format_clause.is_none()
-                && q.pipe_operators.is_empty()
-                && plain_set(&q.body),
-        )
+        require(q.locks.is_empty() && q.for_clause.is_none() && plain_set(&q.body))
     }
     fn pre_visit_select(&mut self, s: &Select) -> ControlFlow<()> {
-        require(s.into.is_none() && s.optimizer_hints.is_empty() && s.select_modifiers.is_none())
+        require(s.into.is_none() && s.select_modifiers.is_none())
     }
     fn pre_visit_table_factor(&mut self, t: &TableFactor) -> ControlFlow<()> {
         require(match t {
             TableFactor::Table {
-                name,
-                args,
-                with_hints,
-                ..
-            } => {
-                with_hints.is_empty()
-                    && (args.is_none()
-                        || (self.0 == Engine::Sqlite
-                            && named(
-                                name,
-                                &[
-                                    "pragma_table_info",
-                                    "pragma_foreign_key_list",
-                                    "pragma_index_list",
-                                    "pragma_index_info",
-                                ],
-                            )))
-            }
+                args, with_hints, ..
+            } => with_hints.is_empty() && args.is_none(),
             TableFactor::Derived { .. } | TableFactor::NestedJoin { .. } => true,
             _ => false,
         })
@@ -136,13 +113,7 @@ impl Visitor for Guard {
             | Expr::Subquery(_)
             | Expr::IsNull(_)
             | Expr::Like { .. } => true,
-            Expr::BinaryOp { op, .. } => matches!(
-                op,
-                BinaryOperator::Eq
-                    | BinaryOperator::And
-                    | BinaryOperator::Plus
-                    | BinaryOperator::Lt
-            ),
+            Expr::BinaryOp { op, .. } => matches!(op, BinaryOperator::Eq | BinaryOperator::And),
             Expr::Function(f) => named(&f.name, &["lower", "count"]),
             _ => false,
         })

@@ -80,18 +80,30 @@ impl FromStr for ConnectionSpec {
     }
 }
 
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum DatabaseErrorKind {
+    #[error("database is locked")]
+    Busy,
+    #[error("table does not exist")]
+    MissingTable,
+    #[error("database file does not exist")]
+    MissingFile,
+    #[error("other database error")]
+    Other,
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SourceError {
     #[error("invalid or unsupported connection URL")]
     InvalidUrl,
     #[error("{0:?} connections are not supported yet")]
     UnsupportedEngine(Engine),
-    #[error("could not open database read-only")]
-    Connect,
+    #[error("could not open database read-only: {0}")]
+    Connect(DatabaseErrorKind),
     #[error("query timed out")]
     Timeout,
-    #[error("query failed")]
-    Query,
+    #[error("query failed: {0}")]
+    Query(DatabaseErrorKind),
     #[error(transparent)]
     Guard(#[from] crate::readonly::Rejected),
 }

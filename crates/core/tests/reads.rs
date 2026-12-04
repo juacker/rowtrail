@@ -116,10 +116,7 @@ fn functions_are_allowlisted_in_subqueries_and_from() {
                 );
             }
         }
-        assert_eq!(
-            assert_select("SELECT * FROM pragma_table_info('t')", engine).is_ok(),
-            engine == Sqlite
-        );
+        assert!(assert_select("SELECT * FROM pragma_table_info('t')", engine).is_err());
     }
 }
 
@@ -139,6 +136,9 @@ fn rendered_queries_parse_and_bind_in_every_dialect() {
                     assert!(!sql.contains(secret));
                     assert!(sql.contains(" ESCAPE '!'") && sql.contains(" AND "));
                     assert!(args.contains(&Value::Text(secret.into())));
+                    if engine == Mssql {
+                        assert!(args.contains(&Value::Text("v' OR 1 = 1 -- !!!%!_![%".into())));
+                    }
                     assert!(args.contains(&Value::Integer(limit.min(MAX_ROWS).into())));
                     assert!(
                         assert_select(&sql, engine).is_ok(),
@@ -157,5 +157,47 @@ fn rendered_queries_parse_and_bind_in_every_dialect() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn dialect_features_outside_the_builder_are_rejected() {
+    use sqlparser::{
+        dialect::{Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect},
+        parser::Parser,
+    };
+    for (engine, sql) in [
+        (Postgres, "SELECT * FROM LATERAL nextval('s')"),
+        (
+            Mysql,
+            "SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS(x INT PATH '$')) AS jt",
+        ),
+        (Mssql, "SELECT * FROM OPENJSON('[]')"),
+        (
+            Mssql,
+            "SELECT * FROM t PIVOT (COUNT(x) FOR y IN ([a])) AS p",
+        ),
+        (Postgres, r#"SELECT "LOWER"(a)"#),
+        (Mssql, "SELECT [LOWER](a)"),
+        (Mysql, "SELECT @a := 1"),
+        (Postgres, "SELECT a || b"),
+        (Postgres, "SELECT a @@ b"),
+        (Postgres, "SELECT a + b"),
+        (Postgres, "SELECT a < b"),
+        (Postgres, "SELECT CASE WHEN x THEN y END"),
+        (Mssql, "SELECT a FROM t FOR XML PATH('x')"),
+        (Mysql, "SELECT SQL_CALC_FOUND_ROWS a FROM t"),
+    ] {
+        let dialect: &dyn Dialect = match engine {
+            Postgres => &PostgreSqlDialect {},
+            Mysql => &MySqlDialect {},
+            Mssql => &MsSqlDialect {},
+            Sqlite => unreachable!(),
+        };
+        Parser::parse_sql(dialect, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert!(
+            assert_select(sql, engine).is_err(),
+            "{engine:?} accepted {sql}"
+        );
     }
 }
