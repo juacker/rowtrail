@@ -14,7 +14,7 @@
     "test": "vitest run",
     "shots": "node scripts/shots.mjs",
     "check:no-mock": "node scripts/check-no-mock.mjs",
-    "check:graph": "node scripts/check-graph.mjs"
+    "check:graph": "node --experimental-strip-types scripts/check-graph.mjs"
   },
   "dependencies": {
     "graphology": "^0.26.0",

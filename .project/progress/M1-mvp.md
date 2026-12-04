@@ -79,12 +79,13 @@ details. Keyed rows share one node per entity and key. Each keyless hit gets a f
 node. Related rows animate from their parent to the nearest free grid cells while existing nodes
 stay in place. Foreign-key and inferred edges differ in width and colour.
 
-All 50 web tests passed with local development settings and again with the mock setting exported.
-The production bundle passed `check:no-mock`. The placement tests verified distinct cells for a
-10,000-node graph and for 10,101 nodes inserted across 100 parents. In `npm run check:graph`,
-Chromium 158 with SwiftShader rendered 50–52 frames per two-second sample while panning 10,000 nodes
-and 9,999 edges. The three p95 frame intervals were 60.9, 54.4 and 66.7 ms. Disabling WebGL showed
-the fallback. [Graph canvas implementation and verification](https://github.com/juacker/rowtrail/pull/36).
+All 53 web tests passed in both CI configurations, and the production bundle passed `check:no-mock`.
+The placement tests verified distinct cells for a 10,000-node graph and for 10,101 nodes inserted
+across 100 parents. Chromium 158 with SwiftShader recorded 44–57 frames per two-second sample while
+panning 10,000 nodes and 9,999 edges. The longest intervals were 81.4, 103.9 and 67.2 ms. A single
+injected one-second freeze produced a 1,005.1 ms interval and failed the 550 ms limit even though
+24 frames rendered and p95 was 109.1 ms. Disabling WebGL showed the fallback.
+[Graph canvas implementation and verification](https://github.com/juacker/rowtrail/pull/36).
 
 ## #13 — UI: details panel, relation expansion, group nodes
 

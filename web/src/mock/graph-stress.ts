@@ -46,12 +46,12 @@ export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, Relation
     const endPan = startPan + 2000;
     const inWindow = times.filter(t => t >= startPan && t <= endPan);
     const boundaries = [startPan, ...inWindow, endPan];
-    const intervals = boundaries.slice(1).map((t, i) => t - boundaries[i]!).sort((a, b) => a - b);
+    const intervals = boundaries.slice(1).map((t, i) => t - boundaries[i]!);
     const origin = renderer.graphToViewport({ x: 0, y: 0 });
     const adjacent = renderer.graphToViewport({ x: minimumSpacing, y: 0 });
     const fitSpacingPx = Math.hypot(adjacent.x - origin.x, adjacent.y - origin.y);
     renderer.getContainer().dataset.stressResult = JSON.stringify({ nodes: store.graph.order, edges: store.graph.size, addMs, fitSpacingPx, fitRatio: camera.ratio,
-      frames: inWindow.length, medianFrameMs: intervals[Math.floor(intervals.length / 2)], p95FrameMs: intervals[Math.floor(intervals.length * 0.95)] });
+      intervals });
     store.select(root);
     renderer.on('afterRender', recordFocus);
   }, 1000);

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
+import { frameStatistics, assertSmoothPan } from '../src/mock/frame-statistics.ts';
 
 // Chromium puts Unix sockets below TMPDIR; long checkout paths exceed sun_path.
 if (process.platform === 'linux') process.env.TMPDIR = '/tmp';
@@ -64,19 +65,18 @@ try {
   for (let run = 1; run <= 3; run++) {
     await page.goto(`${url}?graph-stress`);
     const result = await page.locator('[data-stress-result]').getAttribute('data-stress-result', { timeout: 60000 });
-    const sample = JSON.parse(result);
+    const { intervals, ...sample } = JSON.parse(result);
+    const stats = frameStatistics(intervals);
     assert.equal(sample.nodes, 10000);
     assert.equal(sample.edges, 9999);
-    console.log(`Stress run ${run}: ${result}`);
+    console.log(`Stress run ${run}: ${JSON.stringify({ ...sample, ...stats })}`);
     const focused = Number(await page.locator('[data-focus-ratio]').getAttribute('data-focus-ratio'));
     const focus = await page.locator('[data-focus-ratio]').evaluate(el => ({ ...el.dataset }));
     assert.ok(Number(focus.focusSpacing) >= Number(focus.nodeDiameter), 'Neighbourhood markers overlap');
     console.log(`Focus spacing ${focus.focusSpacing}px, node diameter ${focus.nodeDiameter}px`);
     assert.ok(sample.fitRatio > 1, 'Expected fit to zoom out on the stress graph');
     assert.equal(focused, Math.min(3, sample.fitRatio));
-    assert.ok(sample.frames >= 10, 'Expected at least 10 frames in the two-second pan');
-    assert.ok(sample.medianFrameMs <= 150, 'Median frame interval exceeded 150 ms');
-    assert.ok(sample.p95FrameMs <= 350, 'p95 frame interval exceeded 350 ms');
+    assertSmoothPan(stats);
   }
   assert.deepEqual(errors, []);
   disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });
