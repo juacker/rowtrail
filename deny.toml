@@ -1,7 +1,7 @@
 # cargo-deny policy (run in CI by the `deps` job: `cargo deny --locked check`).
 # Docs: https://embarkstudios.github.io/cargo-deny/
 # Every exception below must carry a `reason`; changing the license allow-list is a reviewed change,
-# and copyleft licenses (MPL, LGPL, GPL, AGPL…) need Project Owner approval.
+# and copyleft licenses (MPL, LGPL, GPL, AGPL…) need maintainer approval.
 
 [graph]
 # Platforms Rowtrail ships on; dependencies only used elsewhere are not checked.

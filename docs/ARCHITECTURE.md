@@ -25,8 +25,7 @@ rowtrail/
   crates/server/             # `rowtrail` binary: axum, auth, embedded assets
   web/                       # Vite + React + TypeScript + sigma.js/graphology
   dev/                       # sample data (SQLite generator, docker-compose for PG/MySQL/MSSQL)
-  docs/                      # architecture, API contract, decisions
-  .project/progress/         # status and evidence records per task/phase
+  docs/                      # architecture, API contract
 ```
 
 ## Read-only — defense in depth
