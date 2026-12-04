@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+sqlcmd() {
+    /opt/mssql-tools18/bin/sqlcmd -S mssql -U sa -C -b "$@"
+}
+sqlcmd -Q "IF DB_ID('rowtrail') IS NULL EXEC('CREATE DATABASE rowtrail')"
+# All fixture DDL and data commit together. An interrupted import can be retried.
+loaded=$(sqlcmd -d rowtrail -h -1 -W -Q "SET NOCOUNT ON; SELECT CASE WHEN OBJECT_ID('dbo.orders','U') IS NULL THEN 0 ELSE 1 END")
+if [ "$(echo "$loaded" | tr -d '[:space:]')" = 0 ]; then
+    sqlcmd -d rowtrail -i /seed/mssql.sql
+fi
+sqlcmd -d rowtrail -Q "IF SUSER_ID('sample_reader') IS NULL CREATE LOGIN sample_reader WITH PASSWORD = 'SampleReader2026';
+IF USER_ID('sample_reader') IS NULL CREATE USER sample_reader FOR LOGIN sample_reader;
+IF IS_ROLEMEMBER('db_datareader','sample_reader') = 0 ALTER ROLE db_datareader ADD MEMBER sample_reader;"

@@ -1,0 +1,61 @@
+name: rowtrail-sample
+services:
+  postgres:
+    image: postgres:16.6
+    environment:
+      POSTGRES_DB: rowtrail
+      POSTGRES_PASSWORD: SampleAdmin2026
+    ports: ['127.0.0.1:15432:5432']
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./sql/postgres.sql:/docker-entrypoint-initdb.d/10-data.sql:ro
+      - ./initdb/postgres/reader.sql:/docker-entrypoint-initdb.d/20-reader.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'PGPASSWORD=SampleReader2026 psql -h 127.0.0.1 -U sample_reader -d rowtrail -c "SELECT id FROM orders LIMIT 1"']
+      interval: 10s
+      timeout: 5s
+      retries: 60
+  mysql:
+    image: mysql:8.4.4
+    environment:
+      MYSQL_DATABASE: rowtrail
+      MYSQL_ROOT_PASSWORD: SampleAdmin2026
+    ports: ['127.0.0.1:13306:3306']
+    volumes:
+      - mysqldata:/var/lib/mysql
+      - ./sql/mysql.sql:/docker-entrypoint-initdb.d/10-data.sql:ro
+      - ./initdb/mysql/reader.sql:/docker-entrypoint-initdb.d/20-reader.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'MYSQL_PWD=SampleReader2026 mysql -h 127.0.0.1 -u sample_reader rowtrail -e "SELECT id FROM orders LIMIT 1"']
+      interval: 10s
+      timeout: 5s
+      retries: 60
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04
+    environment:
+      ACCEPT_EULA: 'Y'
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: SampleAdmin2026
+    ports: ['127.0.0.1:11433:1433']
+    volumes:
+      - mssqldata:/var/opt/mssql
+    healthcheck:
+      test: ['CMD-SHELL', 'SQLCMDPASSWORD="$${MSSQL_SA_PASSWORD}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -Q "SELECT 1"']
+      interval: 10s
+      timeout: 5s
+      retries: 60
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:2022-CU16-ubuntu-22.04
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      SQLCMDPASSWORD: SampleAdmin2026
+    volumes:
+      - ./sql/mssql.sql:/seed/mssql.sql:ro
+      - ./initdb/mssql/init.sh:/seed/init.sh:ro
+    entrypoint: ['/bin/sh', '/seed/init.sh']
+volumes:
+  pgdata:
+  mysqldata:
+  mssqldata:

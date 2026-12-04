@@ -7,3 +7,4 @@ node_modules/
 /dev/*.db-*
 .DS_Store
 *.log
+/dev/sql/
