@@ -63,7 +63,7 @@ Wait for `postgres` and `mysql` to become healthy and `mssql-init` to exit with 
 
 All three URLs use `sample_reader`, which can select from the fixture tables. Each server also provisions `sample_writer` with password `SampleWriter2026` for local development only. It can select, insert, update and delete fixture rows. It exists for future “this account can write” warning tests and is currently unused by Rowtrail. The bootstrap administrators (`postgres`, `root`, `sa`) use `SampleAdmin2026`.
 
-- PostgreSQL revokes the database’s `TEMPORARY` privilege from `PUBLIC` and the reader. A fresh PostgreSQL 16 database already withholds `CREATE` on schema `public` from `PUBLIC`. Reader sessions start with `default_transaction_read_only = on`. Clients can turn this default off per session, and the reader can persist the change with `ALTER ROLE ... SET`. The default is a convenience. Database privileges restrict writes to fixture data and prevent large-object creation. Both accounts connect to `rowtrail` and lack `CONNECT` on the maintenance database `postgres`. Rowtrail also enforces its own read-only guard. [PostgreSQL 16 schema privileges](https://www.postgresql.org/docs/16/ddl-schemas.html#DDL-SCHEMAS-PRIV) · [Database privileges](https://www.postgresql.org/docs/16/ddl-priv.html)
+- PostgreSQL revokes the database’s `TEMPORARY` privilege from `PUBLIC` and the reader. A fresh PostgreSQL 16 database already withholds `CREATE` on schema `public` from `PUBLIC`. Reader sessions start with `default_transaction_read_only = on`. Clients can turn this default off per session, and the reader can persist the change with `ALTER ROLE ... SET`. The default is a convenience. Database privileges restrict writes to fixture data and prevent large-object creation. On a fresh fixture cluster, both accounts can connect only to `rowtrail`. They lack `CONNECT` on `postgres` and `template1`, and `template0` has connections disabled. Rowtrail also enforces its own read-only guard. [PostgreSQL 16 schema privileges](https://www.postgresql.org/docs/16/ddl-schemas.html#DDL-SCHEMAS-PRIV) · [Database privileges](https://www.postgresql.org/docs/16/ddl-priv.html)
 - MySQL grants the reader only `SELECT`. Creating temporary tables requires the separate `CREATE TEMPORARY TABLES` privilege. [MySQL 8.4 privileges](https://dev.mysql.com/doc/refman/8.4/en/privileges-provided.html#priv_create-temporary-tables)
 - Any SQL Server login can create `#temp` tables in `tempdb`. Revoking `CONNECT` on `tempdb` would prevent it, but Microsoft advises against that because many operations need `tempdb`. [Microsoft’s tempdb permissions](https://learn.microsoft.com/en-us/sql/relational-databases/databases/tempdb-database#permissions)
 
@@ -97,9 +97,11 @@ pg sample_reader SampleReader2026 'BEGIN READ WRITE; SELECT pg_catalog.lo_create
 pg sample_reader SampleReader2026 'BEGIN READ WRITE; SELECT pg_catalog.lo_creat(0); ROLLBACK'
 sample exec -T -e PGPASSWORD=SampleReader2026 postgres psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U sample_reader -d rowtrail -c 'BEGIN READ WRITE' -c '\lo_import /dev/null' -c 'ROLLBACK'
 
-# Both connections must fail with permission denied for database postgres.
+# Each connection must fail with permission denied for the named database.
 pg sample_reader SampleReader2026 'SELECT 1' postgres
 pg sample_writer SampleWriter2026 'SELECT 1' postgres
+pg sample_reader SampleReader2026 'SELECT 1' template1
+pg sample_writer SampleWriter2026 'SELECT 1' template1
 
 my sample_reader SampleReader2026 'CREATE TEMPORARY TABLE probe (id int)'  # access denied
 ms sample_reader SampleReader2026 'CREATE TABLE #probe (id int); SELECT COUNT(*) FROM #probe'  # 0

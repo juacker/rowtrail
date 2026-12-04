@@ -5,6 +5,7 @@ GRANT USAGE ON SCHEMA public TO sample_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO sample_reader;
 REVOKE TEMPORARY ON DATABASE rowtrail FROM PUBLIC, sample_reader;
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
+REVOKE CONNECT ON DATABASE template1 FROM PUBLIC;
 -- Large-object creation has no privilege of its own.
 REVOKE EXECUTE ON FUNCTION pg_catalog.lo_create(oid), pg_catalog.lo_creat(integer),
     pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;
