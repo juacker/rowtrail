@@ -1,3 +1,4 @@
+# Credentials in this file are for local development only.
 name: rowtrail-sample
 services:
   postgres:
@@ -8,7 +9,12 @@ services:
     ports: ['127.0.0.1:15432:5432']
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./sql/postgres.sql:/docker-entrypoint-initdb.d/10-data.sql:ro
+      - type: bind
+        source: ./sql/postgres.sql
+        target: /docker-entrypoint-initdb.d/10-data.sql
+        read_only: true
+        bind:
+          create_host_path: false
       - ./initdb/postgres/reader.sql:/docker-entrypoint-initdb.d/20-reader.sql:ro
     healthcheck:
       test: ['CMD-SHELL', 'PGPASSWORD=SampleReader2026 psql -h 127.0.0.1 -U sample_reader -d rowtrail -c "SELECT id FROM orders LIMIT 1"']
@@ -23,7 +29,12 @@ services:
     ports: ['127.0.0.1:13306:3306']
     volumes:
       - mysqldata:/var/lib/mysql
-      - ./sql/mysql.sql:/docker-entrypoint-initdb.d/10-data.sql:ro
+      - type: bind
+        source: ./sql/mysql.sql
+        target: /docker-entrypoint-initdb.d/10-data.sql
+        read_only: true
+        bind:
+          create_host_path: false
       - ./initdb/mysql/reader.sql:/docker-entrypoint-initdb.d/20-reader.sql:ro
     healthcheck:
       test: ['CMD-SHELL', 'MYSQL_PWD=SampleReader2026 mysql -h 127.0.0.1 -u sample_reader rowtrail -e "SELECT id FROM orders LIMIT 1"']
@@ -52,7 +63,12 @@ services:
     environment:
       SQLCMDPASSWORD: SampleAdmin2026
     volumes:
-      - ./sql/mssql.sql:/seed/mssql.sql:ro
+      - type: bind
+        source: ./sql/mssql.sql
+        target: /seed/mssql.sql
+        read_only: true
+        bind:
+          create_host_path: false
       - ./initdb/mssql/init.sh:/seed/init.sh:ro
     entrypoint: ['/bin/sh', '/seed/init.sh']
 volumes:

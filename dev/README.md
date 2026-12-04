@@ -5,11 +5,10 @@ Use this synthetic e-commerce dataset to exercise search, schema inference and g
 ## Generate from the repository root
 
 ```sh
-python3 dev/make_sample.py --verify --digest
-python3 dev/make_sample.py --emit-sql
+python3 dev/make_sample.py --verify --digest --emit-sql
 ```
 
-Python 3.10+ and its standard library are sufficient. The first command generates `dev/sample.db` and checks relations, search hits and totals. The second regenerates it, writes dialect-specific schema and data under `dev/sql/`, and refreshes the tracked `dev/sample_schema.sql`. Both commands replace generated output. The default seed is `20260101` and the default scale is `1`. For a smaller dataset use `--scale 0.1`. To reproduce the same values use the same Python version, seed and scale. The reference values below use Python 3.14.10 and default arguments.
+Python 3.10+ and its standard library are sufficient. The command generates `dev/sample.db`, checks relations, search hits and totals, and prints the SQLite dump digest. It also writes dialect-specific schema and data under `dev/sql/` and refreshes the tracked `dev/sample_schema.sql`. The default seed is `20260101` and the default scale is `1`. For a smaller dataset use `--scale 0.1`. To reproduce the same values use the same Python version, seed and scale. The reference values below use Python 3.14.10 and default arguments.
 
 ## Schema and relation ground truth
 
@@ -44,10 +43,9 @@ The fixture contains accounts and their users, a categorized catalog with suppli
 
 ## Run the server engines
 
-Generate the SQL first. Docker Compose uses named volumes and binds the ports to loopback. The SQL Server Developer image targets x86-64 Linux. Starting it accepts Microsoft's SQL Server container EULA. All passwords here are fixed, local development credentials.
+Run the generation command above before starting Compose. The dump files must exist under `dev/sql/`. Docker Compose uses named volumes and binds the ports to loopback. The SQL Server Developer image targets x86-64 Linux. Starting it accepts Microsoft's SQL Server container EULA. All passwords here are fixed, local development credentials.
 
 ```sh
-python3 dev/make_sample.py --emit-sql
 alias sample='docker compose -f dev/docker-compose.yml'
 sample up -d
 sample ps -a
@@ -76,7 +74,7 @@ sample exec -T -e MYSQL_PWD=SampleReader2026 mysql mysql -h 127.0.0.1 -u sample_
 sample exec -T -e SQLCMDPASSWORD=SampleReader2026 mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -C -U sample_reader -d rowtrail -b < dev/check.sql
 ```
 
-Each engine should report the 16 table counts above (404,506 rows in total), followed by the account UUID, three ticket IDs, 300 orders and the order details listed under **Known values**.
+Each engine should report the 16 table counts above (404,506 rows in total), followed by the account UUID, three ticket IDs, 300 orders and the order details listed under **Known values**. The SQLite CLI prints the order total as `118.1`. SQL Server displays UUIDs in uppercase.
 
 ### Teardown or reload
 

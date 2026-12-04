@@ -28,6 +28,7 @@ import json
 import random
 import sqlite3
 import sys
+import tempfile
 import time
 import unicodedata
 import uuid
@@ -932,10 +933,13 @@ def emit_sql(data, engine: str, path: Path, seed: int, scale: float) -> None:
     for t in SCHEMA:
         out.extend(s + go for s in index_sql(t, engine))
     if engine in ("postgres", "sqlite", "mssql"):
-        out.append("COMMIT;")
+        out.append("COMMIT;" + go)
     out.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(out), encoding="utf-8", newline="\n")
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp_dir:
+        tmp = Path(tmp_dir) / path.name
+        tmp.write_text("\n".join(out), encoding="utf-8", newline="\n")
+        tmp.replace(path)
 
 
 def write_generic_schema(path: Path) -> None:

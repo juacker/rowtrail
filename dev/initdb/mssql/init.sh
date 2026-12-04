@@ -1,4 +1,5 @@
 #!/bin/sh
+# Credentials in this file are for local development only.
 set -eu
 sqlcmd() {
     /opt/mssql-tools18/bin/sqlcmd -S mssql -U sa -C -b "$@"
