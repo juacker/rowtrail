@@ -31,6 +31,17 @@ function* cells(center: Point): Generator<Point> {
   }
 }
 
+// Interleave the base-four digits as binary fractions on the two axes. Each
+// slot has a unique offset within its cell, including slot zero at the centre.
+function slotPosition(cell: Point, slot: number): Point {
+  let x = 0, y = 0;
+  for (let weight = 0.5; slot > 0; weight /= 2, slot = Math.floor(slot / 4)) {
+    x += (slot % 2) * weight;
+    y += (Math.floor(slot / 2) % 2) * weight;
+  }
+  return { x: cell.x + (x >= 0.5 ? x - 1 : x), y: cell.y + (y >= 0.5 ? y - 1 : y) };
+}
+
 function canonicalKey(_field: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
@@ -41,7 +52,7 @@ export class GraphStore {
   selected: string | null = null;
   hovered: string | null = null;
   private anonymous = 0;
-  private occupied = new Set<string>();
+  private occupied = new Map<string, { allocated: number; free: Point[] }>();
   private placements = new Map<string | undefined, Generator<Point>>();
   private listeners = new Set<(event: ViewEvent) => void>();
 
@@ -61,12 +72,18 @@ export class GraphStore {
     const anchor = parent === undefined ? undefined : this.graph.getNodeAttributes(parent);
     let positions = this.placements.get(parent);
     if (!positions) {
-      positions = cells(anchor?.target ?? origin);
+      positions = cells(anchor ? { x: Math.round(anchor.target.x), y: Math.round(anchor.target.y) } : origin);
+      if (anchor) positions.next(); // Start adjacent to the parent.
       this.placements.set(parent, positions);
     }
-    let target: Point;
-    do { target = positions.next().value as Point; } while (this.occupied.has(`${target.x},${target.y}`));
-    this.occupied.add(`${target.x},${target.y}`);
+    const cell = positions.next().value as Point;
+    const key = `${cell.x},${cell.y}`;
+    let bucket = this.occupied.get(key);
+    if (!bucket) {
+      bucket = { allocated: 0, free: [] };
+      this.occupied.set(key, bucket);
+    }
+    const target = bucket.free.pop() ?? slotPosition(cell, bucket.allocated++);
     this.graph.addNode(id, { x: anchor?.x ?? target.x, y: anchor?.y ?? target.y, target, row, label: row.label, color: entityColor(row.entity), size: 8 });
     return id;
   }
@@ -78,7 +95,7 @@ export class GraphStore {
   }
 
   addRelated(parent: string, relation: Pick<Relation, 'id' | 'kind'>, direction: Direction, rows: RowRef[]) {
-    if (this.graph.getNodeAttribute(parent, 'row').key === null) return [];
+    if (!this.graph.hasNode(parent) || this.graph.getNodeAttribute(parent, 'row').key === null) return [];
     const nodes = rows.map((row) => {
       const id = this.insert(row, parent);
       const [from, to] = direction === 'outgoing' ? [parent, id] : [id, parent];
@@ -111,9 +128,12 @@ export class GraphStore {
 
   remove(id: string) {
     if (!this.graph.hasNode(id)) return;
-    const { x, y } = this.graph.getNodeAttribute(id, 'target');
+    const target = this.graph.getNodeAttribute(id, 'target');
     this.graph.dropNode(id);
-    this.occupied.delete(`${x},${y}`);
+    const key = `${Math.round(target.x)},${Math.round(target.y)}`;
+    const bucket = this.occupied.get(key)!;
+    bucket.free.push(target);
+    if (bucket.free.length === bucket.allocated) this.occupied.delete(key);
     this.placements.delete(id);
     if (this.selected === id) this.select(null);
     if (this.hovered === id) this.hover(null);
