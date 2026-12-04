@@ -6,7 +6,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
 | #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; compose stack and MySQL/SQL Server imports need QA |
-| #3 Web app scaffold | `3-web-scaffold` | #30 | In review | Frontend Architect; stacked on #28; CI web job now unconditional with a no-mock bundle gate |
+| #3 Web app scaffold | `3-web-scaffold` | #30 | Done | Merged as `e7d08fd` after three approvals and QA pass on k11; review follow-ups tracked in #33 |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
 
@@ -21,7 +21,8 @@ Delivered:
   and the aggregate `CI result` (the required check on `main`). Actions pinned to commit SHAs, `persist-credentials: false`,
   rust-cache saved only on `main`, `cancel-in-progress` only for PRs (push runs get their own group), explicit
   `rustup toolchain install`. `CI result` uses `always()` and fails unless every needed job succeeded.
-  The web job skips while `web/` is absent and fails if `web/` exists without `package.json` + `package-lock.json`.
+  Since #30 the web job runs unconditionally: `npm ci`, `npm audit --audit-level=high`, lint, build, test and
+  `check:no-mock`.
 - `deny.toml` (cargo-deny 0.22.3): advisories denied, unmaintained/unsound at any depth, yanked denied; permissive license allow-list; duplicate versions,
   wildcards, unknown registries and git sources denied.
 - `.github/dependabot.yml`: weekly updates for GitHub Actions, cargo and npm (`/web`); cargo and npm group minor/patch
@@ -45,8 +46,10 @@ scope `all`; MSRV raised to 1.100.1; per-run concurrency group for push runs; ca
 Expect `multiple-versions = "deny"` to need `skip` entries (with reasons) once M1 adds sqlx/tiberius/axum.
 
 Required check: done by the Project Owner — ruleset "Protect main" (id 28745454) requires `CI result`, PR-only, no force-push/deletion, no bypass (`docs/DECISIONS.md`).
+Since 2026-12-04 the ruleset also requires branches to be up to date with `main` and accepts `CI result` only from GitHub Actions (app id 15368).
 
-Follow-ups for #3's PR: remove the web skip step and `--if-present`; take the Node version from `web/` (`node-version-file`).
+Follow-ups for #3's PR: the web skip step and `--if-present` were removed in #30. Still open: take the Node version from `web/`
+(`node-version-file`) instead of `node-version: 22` in `ci.yml`.
 
 Post-merge follow-ups (round 3, non-blocking): manual-bump note on the `cargo-deny` pin; this file's MSRV line,
 Dependabot line and #1 row corrected.
