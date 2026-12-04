@@ -29,7 +29,7 @@ export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props
         onSubmit(name ? { name, url } : { url });
       }}>
         <label>{s.name}<input name="name" disabled={busy} /></label>
-        <label>{s.url}<input ref={urlInput} type="password" required disabled={busy} spellCheck={false} autoComplete="off" /></label>
+        <label>{s.url}<input ref={urlInput} type="text" required disabled={busy} spellCheck={false} autoComplete="off" /></label>
         {error && <div role="alert" className="banner-error banner">{error}</div>}
         <div className="form-actions">
           <button disabled={busy}>{s.add}</button>

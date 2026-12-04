@@ -68,6 +68,13 @@ it('keeps the rejected token until a fresh link reloads the catalog in the same 
   }
 });
 
+it('shows the connection URL as plain text with autofill off', async () => {
+  open((path) => Response.json(path === '/api/schema' ? schema : []));
+  const input = await screen.findByLabelText<HTMLInputElement>('Connection URL');
+  expect(input.type).toBe('text');
+  expect(input.autocomplete).toBe('off');
+});
+
 it.each([[201, ''], [400, 'Unsupported scheme'], [502, 'Connection refused']] as const)(
   'submits a private connection URL and clears it on HTTP %i', async (status, message) => {
     const url = 'mysql://reader:opaque-secret@db.invalid/books';
