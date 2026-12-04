@@ -117,6 +117,45 @@ fn real_fk_takes_precedence_and_matches_wire_shape() {
 }
 
 #[test]
+fn composite_fk_suppresses_inference_only_for_its_member_columns() {
+    let mut users = table("users", &[("id", "INT"), ("tenant_id", "INT")], &["id"]);
+    users.unique_constraints.push(names(&["id", "tenant_id"]));
+    let mut orders = table(
+        "orders",
+        &[
+            ("user_id", "INT"),
+            ("tenant_id", "INT"),
+            ("product_id", "INT"),
+        ],
+        &[],
+    );
+    orders.foreign_keys.push(fk(
+        &["user_id", "tenant_id"],
+        "main",
+        "users",
+        &["id", "tenant_id"],
+    ));
+    let schema = infer_schema(
+        "c1",
+        &[
+            orders,
+            users,
+            table("tenants", &[("id", "INT")], &["id"]),
+            table("products", &[("id", "INT")], &["id"]),
+        ],
+    );
+    let ids: Vec<_> = schema.relations.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "c1:fk:orders.user_id,tenant_id->users.id,tenant_id",
+            "c1:inferred:orders.product_id->products.id",
+            "c1:inferred:users.tenant_id->tenants.id",
+        ]
+    );
+}
+
+#[test]
 fn composite_and_punctuated_names_remain_distinct_and_stable() {
     let mut orders = table(
         "order.items",

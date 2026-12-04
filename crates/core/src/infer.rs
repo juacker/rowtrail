@@ -305,7 +305,11 @@ pub fn infer_schema(connection: &str, tables: &[RawTable]) -> Schema {
                 continue;
             };
             let columns = std::slice::from_ref(&col.name);
-            if table.foreign_keys.iter().any(|fk| fk.columns == columns) {
+            if table
+                .foreign_keys
+                .iter()
+                .any(|fk| fk.columns.contains(&col.name))
+            {
                 continue;
             }
             let mut candidates = [stem.to_owned(), plural(stem)]
