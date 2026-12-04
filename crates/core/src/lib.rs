@@ -1,8 +1,7 @@
 //! Rowtrail core: pure logic with no HTTP.
-//!
-//! This crate will hold the data-source adapters, the read-only SQL guard, the schema model,
-//! relation inference, query generation and value search (see `docs/ARCHITECTURE.md`).
-//! It is a skeleton for now; real logic lands in milestone M1.
+
+pub mod infer;
+pub mod schema;
 
 /// Version of the Rowtrail core library.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
