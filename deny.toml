@@ -51,7 +51,10 @@ wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
 deny = []
-skip = []
+skip = [
+    { crate = "hashbrown@0.16.1", reason = "SQLx and hashlink use 0.16 while indexmap uses 0.17" },
+    { crate = "syn@2.0.119", reason = "recursive-proc-macro-impl and tracing-attributes use 2 while sqlparser_derive and thiserror-impl use 3" },
+]
 skip-tree = []
 
 [sources]

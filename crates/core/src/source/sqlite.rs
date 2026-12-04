@@ -1,0 +1,488 @@
+use super::{DatabaseErrorKind, Engine, Row, SourceError};
+use crate::{
+    query::{ReadQuery, Value},
+    readonly::assert_select,
+};
+use sqlx::{
+    AssertSqlSafe, Column, ConnectOptions, Row as _, SqlitePool, TypeInfo, ValueRef,
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
+};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+const MAX_BUSY_WAIT: Duration = Duration::from_millis(250);
+
+pub(super) struct Session {
+    pool: SqlitePool,
+    timeout: Duration,
+}
+impl Session {
+    pub(super) async fn open(path: &Path, timeout: Duration) -> Result<Self, SourceError> {
+        Self::open_pool(path, timeout, 3).await
+    }
+
+    async fn open_pool(
+        path: &Path,
+        timeout: Duration,
+        connections: u32,
+    ) -> Result<Self, SourceError> {
+        // An absolute path also prevents SQLite interpreting a filename as a file: URI.
+        let path = path.canonicalize().map_err(|err| {
+            SourceError::Connect(if err.kind() == std::io::ErrorKind::NotFound {
+                DatabaseErrorKind::MissingFile
+            } else {
+                DatabaseErrorKind::Other
+            })
+        })?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .pragma("query_only", "ON")
+            .pragma("trusted_schema", "OFF")
+            .busy_timeout(timeout.min(MAX_BUSY_WAIT))
+            .disable_statement_logging();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(connections)
+            // PoolConnection drops run this hook before the worker can be borrowed again.
+            .after_release(|conn, _| {
+                Box::pin(async move {
+                    conn.lock_handle().await?.remove_progress_handler();
+                    Ok(true)
+                })
+            })
+            .connect_with(options)
+            .await
+            .map_err(|err| SourceError::Connect(database_error_kind(&err)))?;
+        Ok(Self { pool, timeout })
+    }
+    pub(super) async fn execute(&self, query: &ReadQuery) -> Result<Vec<Row>, SourceError> {
+        let (sql, values) = query.render(Engine::Sqlite);
+        let start = Instant::now();
+        tokio::time::timeout(self.timeout, async {
+            assert_select(&sql, Engine::Sqlite)?;
+            let mut connection = self.pool.acquire().await.map_err(query_error)?;
+            let timeout = self.timeout;
+            let remaining = timeout.saturating_sub(start.elapsed()).min(MAX_BUSY_WAIT);
+            let pragma = format!("PRAGMA busy_timeout = {}", remaining.as_millis());
+            sqlx::query(AssertSqlSafe(pragma))
+                .persistent(false)
+                .execute(&mut *connection)
+                .await
+                .map_err(query_error)?;
+            connection
+                .lock_handle()
+                .await
+                .map_err(query_error)?
+                .set_progress_handler(1000, move || start.elapsed() < timeout);
+            let mut statement = sqlx::query(AssertSqlSafe(sql));
+            for v in values {
+                statement = match v {
+                    Value::Null => statement.bind(None::<i64>),
+                    Value::Integer(i) => statement.bind(i),
+                    Value::Float(x) => statement.bind(x),
+                    Value::Text(s) => statement.bind(s),
+                    Value::Bytes(b) => statement.bind(b),
+                };
+            }
+            let rows = statement.fetch_all(&mut *connection).await.map_err(|err| {
+                if start.elapsed() >= timeout {
+                    SourceError::Timeout
+                } else {
+                    SourceError::Query(database_error_kind(&err))
+                }
+            })?;
+            rows.iter().map(decode).collect()
+        })
+        .await
+        .map_err(|_| SourceError::Timeout)?
+    }
+}
+fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
+    let Some(database) = error.as_database_error() else {
+        return DatabaseErrorKind::Other;
+    };
+    let code = database
+        .code()
+        .and_then(|code| code.parse::<i32>().ok())
+        .map(|code| code & 0xff);
+    match code {
+        Some(5 | 6) => DatabaseErrorKind::Busy,
+        Some(1) if database.message().starts_with("no such table: ") => {
+            DatabaseErrorKind::MissingTable
+        }
+        Some(1) if database.message().starts_with("no such column: ") => {
+            DatabaseErrorKind::MissingColumn
+        }
+        _ => DatabaseErrorKind::Other,
+    }
+}
+
+fn query_error(error: sqlx::Error) -> SourceError {
+    SourceError::Query(database_error_kind(&error))
+}
+
+fn decode(row: &SqliteRow) -> Result<Row, SourceError> {
+    row.columns()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let raw = row.try_get_raw(i).map_err(query_error)?;
+            let v = if raw.is_null() {
+                Value::Null
+            } else {
+                match raw.type_info().name() {
+                    "INTEGER" => Value::Integer(row.try_get(i).map_err(query_error)?),
+                    "REAL" => Value::Float(row.try_get(i).map_err(query_error)?),
+                    "TEXT" => Value::Text(row.try_get(i).map_err(query_error)?),
+                    "BLOB" => Value::Bytes(row.try_get(i).map_err(query_error)?),
+                    _ => return Err(SourceError::Query(DatabaseErrorKind::Other)),
+                }
+            };
+            Ok((c.name().into(), v))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        query::{Direction, Predicate},
+        source::DEFAULT_TIMEOUT,
+    };
+    use sqlx::{Connection, Executor, SqliteConnection};
+    use std::{fs, path::PathBuf};
+    use tempfile::{TempDir, tempdir};
+    async fn fixture() -> (TempDir, PathBuf, SqliteConnection) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("fixture.db");
+        let mut writer = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .connect()
+            .await
+            .unwrap();
+        writer
+            .execute("CREATE TABLE t (id INTEGER, name TEXT, mixed, b BLOB, nullable INTEGER)")
+            .await
+            .unwrap();
+        writer.execute("INSERT INTO t VALUES (1,'A!%_b',2.5,x'ff',NULL),(2,'axy',5,x'00',1),(3,'a!%_c','mixed',NULL,NULL)").await.unwrap();
+        (dir, path, writer)
+    }
+    #[tokio::test]
+    async fn every_session_refuses_writes_and_preserves_file() {
+        let (dir, path, writer) = fixture().await;
+        writer.close().await.unwrap();
+        let before = fs::read(&path).unwrap();
+        let session = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            let mut conn = session.pool.acquire().await.unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("PRAGMA query_only")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("PRAGMA trusted_schema")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("PRAGMA busy_timeout")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap(),
+                250
+            );
+            for write in [
+                "INSERT INTO t (id) VALUES (9)",
+                "UPDATE t SET id=9",
+                "DELETE FROM t",
+                "CREATE TABLE bad (x)",
+                "DROP TABLE t",
+                "CREATE TEMP TABLE bad (x)",
+            ] {
+                assert!(conn.execute(write).await.is_err(), "{write}");
+            }
+            let attachment = dir.path().join("attachment.db");
+            if sqlx::query("ATTACH DATABASE ? AS extra")
+                .bind(attachment.to_str().unwrap())
+                .execute(&mut *conn)
+                .await
+                .is_ok()
+            {
+                assert!(conn.execute("CREATE TABLE extra.bad (x)").await.is_err());
+            }
+            assert!(!attachment.exists());
+            conn.execute("PRAGMA query_only=OFF").await.unwrap();
+            assert!(conn.execute("INSERT INTO t (id) VALUES (9)").await.is_err());
+            held.push(conn);
+        }
+        drop(held);
+        session.pool.close().await;
+        assert_eq!(fs::read(path).unwrap(), before);
+        let missing = dir.path().join("missing.db");
+        assert_eq!(
+            Session::open(&missing, DEFAULT_TIMEOUT).await.err(),
+            Some(SourceError::Connect(DatabaseErrorKind::MissingFile))
+        );
+        assert!(!missing.exists());
+    }
+    #[tokio::test]
+    async fn storage_classes_predicates_and_page_bounds() {
+        let (_dir, path, mut writer) = fixture().await;
+        writer
+            .execute("INSERT INTO t(id, name) VALUES (2,'a!%xb')")
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        let s = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        let q = ReadQuery::rows("main", "t", vec![], 1)
+            .filter(Predicate::Prefix("name".into(), "a!%_".into()))
+            .order_by("id", Direction::Asc);
+        let rows = s.execute(&q).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+            [
+                Value::Integer(1),
+                Value::Text("A!%_b".into()),
+                Value::Float(2.5),
+                Value::Bytes(vec![255]),
+                Value::Null
+            ]
+        );
+        assert_eq!(
+            s.execute(&q.offset(1)).await.unwrap()[0][0].1,
+            Value::Integer(3)
+        );
+        let count = ReadQuery::count("main", "t")
+            .filter(Predicate::Equal("id".into(), Value::Integer(2)))
+            .filter(Predicate::Equal("name".into(), Value::Text("other".into())));
+        assert_eq!(
+            s.execute(&count).await.unwrap(),
+            vec![vec![("COUNT(*)".into(), Value::Integer(0))]]
+        );
+        assert!(
+            s.execute(&ReadQuery::rows("main", "t", vec![], 0))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[tokio::test]
+    async fn public_execution_enforces_the_guard_and_hard_cap() {
+        let (_dir, path, mut writer) = fixture().await;
+        writer.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1010) INSERT INTO t (id) SELECT i FROM n").await.unwrap();
+        writer.close().await.unwrap();
+        let spec = format!("sqlite://{}", path.display()).parse().unwrap();
+        let source = crate::source::Source::connect(&spec).await.unwrap();
+        assert_eq!(
+            source
+                .execute(&ReadQuery::rows("main", "t", vec![], u32::MAX))
+                .await
+                .unwrap()
+                .len(),
+            crate::query::MAX_ROWS as usize
+        );
+        assert!(matches!(
+            source.execute(&ReadQuery::count("main", "a\0b")).await,
+            Err(SourceError::Guard(_))
+        ));
+    }
+    #[tokio::test]
+    async fn deadline_releases_the_same_sqlite_worker() {
+        let (_dir, path, mut writer) = fixture().await;
+        writer.execute("CREATE VIEW slow AS WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000000) SELECT x FROM seq").await.unwrap();
+        writer.close().await.unwrap();
+        let s = Session::open(&path, Duration::from_millis(100))
+            .await
+            .unwrap();
+        let _held1 = s.pool.acquire().await.unwrap();
+        let _held2 = s.pool.acquire().await.unwrap();
+        let start = Instant::now();
+        assert_eq!(
+            s.execute(&ReadQuery::count("main", "slow")).await,
+            Err(SourceError::Timeout)
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            s.execute(&ReadQuery::count("main", "t")).await.unwrap()[0][0].1,
+            Value::Integer(3)
+        );
+    }
+    #[tokio::test]
+    async fn busy_reads_wait_for_short_writes_and_classify_long_ones() {
+        let (_dir, path, mut writer) = fixture().await;
+        let s = Session::open_pool(&path, DEFAULT_TIMEOUT, 1).await.unwrap();
+        let query = ReadQuery::count("main", "t");
+        writer.execute("BEGIN EXCLUSIVE").await.unwrap();
+        let read = s.execute(&query);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            writer.execute("COMMIT").await.unwrap();
+        };
+        let (rows, ()) = tokio::join!(read, release);
+        assert_eq!(rows.unwrap()[0][0].1, Value::Integer(3));
+        writer.execute("BEGIN EXCLUSIVE").await.unwrap();
+        assert_eq!(
+            s.execute(&query).await,
+            Err(SourceError::Query(DatabaseErrorKind::Busy))
+        );
+    }
+
+    #[tokio::test]
+    async fn lock_wait_uses_the_remaining_query_budget() {
+        let (_dir, path, _writer) = fixture().await;
+        let s = Session::open_pool(&path, Duration::from_millis(240), 1)
+            .await
+            .unwrap();
+        let held = s.pool.acquire().await.unwrap();
+        let query = ReadQuery::count("main", "t");
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            drop(held);
+        };
+        let (rows, ()) = tokio::join!(s.execute(&query), release);
+        rows.unwrap();
+        let wait: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&s.pool)
+            .await
+            .unwrap();
+        assert!((1..=180).contains(&wait), "{wait} ms");
+    }
+
+    #[tokio::test]
+    async fn progress_handler_is_cleared_on_return_to_pool() {
+        let (_dir, path, _writer) = fixture().await;
+        let s = Session::open_pool(&path, Duration::from_millis(100), 1)
+            .await
+            .unwrap();
+        s.execute(&ReadQuery::count("main", "t")).await.unwrap();
+        tokio::time::sleep(s.timeout).await;
+        let sum: i64 = sqlx::query_scalar("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<20000) SELECT sum(x) FROM seq").fetch_one(&s.pool).await.unwrap();
+        assert_eq!(sum, 200010000);
+    }
+
+    #[tokio::test]
+    async fn guard_runs_before_acquiring_a_worker() {
+        let (_dir, path, _writer) = fixture().await;
+        let s = Session::open_pool(&path, Duration::from_millis(100), 1)
+            .await
+            .unwrap();
+        let _held = s.pool.acquire().await.unwrap();
+        assert!(matches!(
+            s.execute(&ReadQuery::count("main", "a\0b")).await,
+            Err(SourceError::Guard(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn identifiers_resolve_as_columns() {
+        let (_dir, path, mut writer) = fixture().await;
+        writer
+            .execute("CREATE TABLE odd (`a``b]` INTEGER)")
+            .await
+            .unwrap();
+        writer.execute("INSERT INTO odd VALUES (42)").await.unwrap();
+        let s = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        let column = ReadQuery::rows("main", "odd", vec!["a`b]".into()], 1);
+        assert_eq!(
+            s.execute(&column).await.unwrap()[0][0].1,
+            Value::Integer(42)
+        );
+        let unknown = "private_column_name";
+        for query in [
+            ReadQuery::rows("main", "t", vec![unknown.into()], 1),
+            ReadQuery::count("main", "t").filter(Predicate::Equal(
+                unknown.into(),
+                Value::Text(unknown.into()),
+            )),
+        ] {
+            let err = s.execute(&query).await.unwrap_err();
+            assert_eq!(err, SourceError::Query(DatabaseErrorKind::MissingColumn));
+            assert!(!format!("{err} {err:?}").contains(unknown));
+        }
+        assert_eq!(
+            s.execute(&ReadQuery::count("main", "absent")).await,
+            Err(SourceError::Query(DatabaseErrorKind::MissingTable))
+        );
+    }
+
+    #[cfg(unix)] // Windows forbids colons and question marks in filenames.
+    #[tokio::test]
+    async fn sqlite_uri_prefix_and_encoded_query_are_literal_filenames() {
+        for suffix in [".db", ".db?mode=ro"] {
+            // Opening by basename from the current directory keeps `file:` at the start of the path.
+            let file = tempfile::Builder::new()
+                .prefix("file:")
+                .suffix(suffix)
+                .tempfile_in(".")
+                .unwrap();
+            let path = file.path().canonicalize().unwrap();
+            let mut writer = SqliteConnectOptions::new()
+                .filename(&path)
+                .connect()
+                .await
+                .unwrap();
+            writer
+                .execute("CREATE TABLE literal_file (x)")
+                .await
+                .unwrap();
+            writer.close().await.unwrap();
+            let name = path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('?', "%3F");
+            let spec = format!("sqlite://{name}").parse().unwrap();
+            let source = crate::source::Source::connect(&spec).await.unwrap();
+            assert_eq!(
+                source
+                    .execute(&ReadQuery::count("main", "literal_file"))
+                    .await
+                    .unwrap()[0][0]
+                    .1,
+                Value::Integer(0)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wal_reads_committed_frames_then_checkpointed_database() {
+        let (dir, path, mut writer) = fixture().await;
+        writer.execute("PRAGMA journal_mode=WAL").await.unwrap();
+        writer
+            .execute("INSERT INTO t (id) VALUES (4)")
+            .await
+            .unwrap();
+        let count = ReadQuery::count("main", "t");
+        let before = fs::read(&path).unwrap();
+        assert!(
+            dir.path().join("fixture.db-wal").exists()
+                && dir.path().join("fixture.db-shm").exists()
+        );
+        let s = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        assert_eq!(s.execute(&count).await.unwrap()[0][0].1, Value::Integer(4));
+        s.pool.close().await;
+        assert_eq!(fs::read(&path).unwrap(), before);
+        writer.close().await.unwrap();
+        assert!(
+            !dir.path().join("fixture.db-wal").exists()
+                && !dir.path().join("fixture.db-shm").exists()
+        );
+        let before = fs::read(&path).unwrap();
+        let s = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        assert_eq!(s.execute(&count).await.unwrap()[0][0].1, Value::Integer(4));
+        s.pool.close().await;
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
