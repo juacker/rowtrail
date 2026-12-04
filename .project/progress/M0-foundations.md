@@ -5,7 +5,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
-| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; compose stack and MySQL/SQL Server imports need QA |
+| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; awaiting QA on k11: compose stack, MySQL/SQL Server imports and account checks, PostgreSQL large-object and `postgres`-database checks |
 | #3 Web app scaffold | `3-web-scaffold` | #30 | Done | Merged as `e7d08fd` after three approvals and QA pass on k11; review follow-ups tracked in #33 |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
@@ -49,7 +49,7 @@ Required check: done by the Project Owner — ruleset "Protect main" (id 2874545
 Since 2026-12-04 the ruleset also requires branches to be up to date with `main` and accepts `CI result` only from GitHub Actions (app id 15368).
 
 Follow-ups for #3's PR: the web skip step and `--if-present` were removed in #30. Still open: take the Node version from `web/`
-(`node-version-file`) instead of `node-version: 22` in `ci.yml`.
+(`node-version-file`) instead of `node-version: 22` in `ci.yml` — tracked in #38.
 
 Post-merge follow-ups (round 3, non-blocking): manual-bump note on the `cargo-deny` pin; this file's MSRV line,
 Dependabot line and #1 row corrected.
