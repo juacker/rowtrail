@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 
+// Chromium puts Unix sockets below TMPDIR; long checkout paths exceed sun_path.
+if (process.platform === 'linux') process.env.TMPDIR = '/tmp';
 process.env.VITE_MOCK = '1';
 const outDir = await mkdtemp(join(tmpdir(), 'rowtrail-graph-'));
 let server, browser, disabledBrowser;
@@ -67,6 +69,9 @@ try {
     assert.equal(sample.edges, 9999);
     console.log(`Stress run ${run}: ${result}`);
     const focused = Number(await page.locator('[data-focus-ratio]').getAttribute('data-focus-ratio'));
+    const focus = await page.locator('[data-focus-ratio]').evaluate(el => ({ ...el.dataset }));
+    assert.ok(Number(focus.focusSpacing) >= Number(focus.nodeDiameter), 'Neighbourhood markers overlap');
+    console.log(`Focus spacing ${focus.focusSpacing}px, node diameter ${focus.nodeDiameter}px`);
     assert.ok(sample.fitRatio > 1, 'Expected fit to zoom out on the stress graph');
     assert.equal(focused, Math.min(3, sample.fitRatio));
     assert.ok(sample.frames >= 10, 'Expected at least 10 frames in the two-second pan');

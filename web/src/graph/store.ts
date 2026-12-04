@@ -1,3 +1,4 @@
+import { Placement } from './placement.ts';
 import { MultiDirectedGraph } from 'graphology';
 import type { Direction, Relation, RelationKind, RowRef } from '../api';
 
@@ -14,33 +15,10 @@ function entityColor(entity: string) {
   return palette[hash % palette.length]!;
 }
 
-// A square spiral enumerates every lattice point once, nearest rings first.
-function* cells(center: Point): Generator<Point> {
-  let { x, y } = center;
-  let dx = 1, dy = 0;
-  yield { x, y };
-  for (let length = 1; ; length++) {
-    for (let side = 0; side < 2; side++) {
-      for (let step = 0; step < length; step++) {
-        x += dx;
-        y += dy;
-        yield { x, y };
-      }
-      [dx, dy] = [-dy, dx];
-    }
-  }
-}
-
-// Interleave the base-four digits as binary fractions on the two axes. Each
-// slot has a unique offset within its cell, including slot zero at the centre.
-function slotPosition(cell: Point, slot: number): Point {
-  let x = 0, y = 0;
-  for (let weight = 0.5; slot > 0; weight /= 2, slot = Math.floor(slot / 4)) {
-    x += (slot % 2) * weight;
-    y += (Math.floor(slot / 2) % 2) * weight;
-  }
-  return { x: cell.x + (x >= 0.5 ? x - 1 : x), y: cell.y + (y >= 0.5 ? y - 1 : y) };
-}
+const nodeSize = 8;
+// Graph units per cell for an 8px marker at neighbourhood zoom (camera ratios
+// 1–3). Fit can zoom farther out, so screen-space separation then decreases.
+export const minimumSpacing = nodeSize / 2;
 
 function canonicalKey(_field: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -52,8 +30,7 @@ export class GraphStore {
   selected: string | null = null;
   hovered: string | null = null;
   private anonymous = 0;
-  private occupied = new Map<string, { allocated: number; free: Point[] }>();
-  private placements = new Map<string | undefined, Generator<Point>>();
+  private placement = new Placement();
   private listeners = new Set<(event: ViewEvent) => void>();
 
   subscribe = (listener: (event: ViewEvent) => void) => {
@@ -70,21 +47,10 @@ export class GraphStore {
       return id;
     }
     const anchor = parent === undefined ? undefined : this.graph.getNodeAttributes(parent);
-    let positions = this.placements.get(parent);
-    if (!positions) {
-      positions = cells(anchor ? { x: Math.round(anchor.target.x), y: Math.round(anchor.target.y) } : origin);
-      if (anchor) positions.next(); // Start adjacent to the parent.
-      this.placements.set(parent, positions);
-    }
-    const cell = positions.next().value as Point;
-    const key = `${cell.x},${cell.y}`;
-    let bucket = this.occupied.get(key);
-    if (!bucket) {
-      bucket = { allocated: 0, free: [] };
-      this.occupied.set(key, bucket);
-    }
-    const target = bucket.free.pop() ?? slotPosition(cell, bucket.allocated++);
-    this.graph.addNode(id, { x: anchor?.x ?? target.x, y: anchor?.y ?? target.y, target, row, label: row.label, color: entityColor(row.entity), size: 8 });
+    const center = anchor?.target ?? origin;
+    const cell = this.placement.take({ x: center.x / minimumSpacing, y: center.y / minimumSpacing });
+    const target = { x: cell.x * minimumSpacing, y: cell.y * minimumSpacing };
+    this.graph.addNode(id, { x: anchor?.x ?? target.x, y: anchor?.y ?? target.y, target, row, label: row.label, color: entityColor(row.entity), size: nodeSize });
     return id;
   }
 
@@ -130,11 +96,7 @@ export class GraphStore {
     if (!this.graph.hasNode(id)) return;
     const target = this.graph.getNodeAttribute(id, 'target');
     this.graph.dropNode(id);
-    const key = `${Math.round(target.x)},${Math.round(target.y)}`;
-    const bucket = this.occupied.get(key)!;
-    bucket.free.push(target);
-    if (bucket.free.length === bucket.allocated) this.occupied.delete(key);
-    this.placements.delete(id);
+    this.placement.release({ x: target.x / minimumSpacing, y: target.y / minimumSpacing });
     if (this.selected === id) this.select(null);
     if (this.hovered === id) this.hover(null);
     this.emit({ type: 'content' });
@@ -142,8 +104,7 @@ export class GraphStore {
 
   clear() {
     this.graph.clear();
-    this.placements.clear();
-    this.occupied.clear();
+    this.placement = new Placement();
     this.hover(null);
     this.select(null);
   }

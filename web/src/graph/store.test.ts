@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { RowRef } from '../api';
-import { GraphStore } from './store';
+import { populateStressGraph } from '../mock/graph-stress';
+import { GraphStore, minimumSpacing, type Point } from './store';
 
 const row = (id: number): RowRef => ({ entity: 'people', key: { id }, label: String(id), row: {} });
 const relation = { id: 'manager', kind: 'inferred' } as const;
@@ -53,37 +54,100 @@ it('releases selection, hover, edges and placements during removal and clear', (
   expect(store.graph.getNodeAttribute(store.addRow(row(2)), 'target')).toEqual({ x: 0, y: 0 });
 });
 
-it.each([1_000, 100_000])('bounds probes and distances for an interior expansion among %i nodes', count => {
+it.each([1_000, 100_000])('bounds placement probes across interior parents among %i nodes', count => {
+  const store = new GraphStore();
+  const parents = Array.from({ length: 25 }, (_, id) => store.addRow(row(id)));
+  for (let id = parents.length; id < count; id++) store.addRow(row(id));
+  const index = store['placement'];
+  const rectangles = vi.spyOn(index, 'full');
+  const cells = vi.spyOn(index['occupied'], 'has');
+  // Each lookup bisects radius, column and row. It can also check one cached
+  // successor. Each rectangle uses at most 16 fixed-width Fenwick prefix sums.
+  const r = Math.ceil(Math.sqrt(count + 50) / 2);
+  const bound = 1 + Math.ceil(Math.log2(r + 1)) + 2 * Math.ceil(Math.log2(2 * r + 1));
+  store.addRelated(parents[1]!, relation, 'outgoing', Array.from({ length: 25 }, (_, i) => row(count + i)));
+  expect(rectangles.mock.calls.length).toBeLessThanOrEqual(25 * bound);
+  expect(cells.mock.calls.length).toBeLessThanOrEqual(25 * bound);
+  rectangles.mockClear();
+  cells.mockClear();
+  for (const [i, parent] of parents.entries()) {
+    store.addRelated(parent, relation, 'outgoing', [row(count + 25 + i)]);
+  }
+  expect(rectangles.mock.calls.length).toBeLessThanOrEqual(25 * bound);
+  expect(cells.mock.calls.length).toBeLessThanOrEqual(25 * bound);
+}, 60_000);
+
+function checkSpacing(store: GraphStore) {
+  const targets = store.graph.mapNodes((_id, node) => node.target);
+  const cells = new Set(targets.map(p => `${p.x / minimumSpacing},${p.y / minimumSpacing}`));
+  // Distinct integer lattice points are at least one cell apart in Euclidean
+  // distance. One horizontally adjacent pair establishes the exact minimum.
+  expect(targets.every(p => Number.isInteger(p.x / minimumSpacing) && Number.isInteger(p.y / minimumSpacing))).toBe(true);
+  expect(cells.size).toBe(targets.length);
+  expect(targets.some(p => cells.has(`${p.x / minimumSpacing + 1},${p.y / minimumSpacing}`))).toBe(true);
+}
+
+it('separates all 10k nodes of the browser stress fixture', () => {
+  const store = new GraphStore();
+  populateStressGraph(store);
+  expect(store.graph.order).toBe(10_000);
+  checkSpacing(store);
+}, 30_000);
+
+it('separates children when 100 nearby parents expand in round-robin order', () => {
   const store = new GraphStore();
   const root = store.addRow(row(0));
-  for (let id = 1; id < count; id++) store.addRow(row(id));
-  const probes = vi.spyOn(store['occupied'], 'get');
-  const children = store.addRelated(root, relation, 'outgoing', Array.from({ length: 25 }, (_, i) => row(count + i)));
-  expect(probes).toHaveBeenCalledTimes(25);
-  const positions = children.map(id => store.graph.getNodeAttribute(id, 'target'));
-  expect(Math.max(...positions.map(({ x, y }) => Math.hypot(x, y)))).toBeLessThan(4);
-  const all = store.graph.mapNodes((_id, node) => JSON.stringify(node.target));
-  expect(new Set(all).size).toBe(count + children.length);
+  const parents = store.addRelated(root, relation, 'outgoing', Array.from({ length: 100 }, (_, i) => row(i + 1)));
+  let id = 101;
+  for (let round = 0; round < 100; round++) {
+    for (const parent of parents) store.addRelated(parent, relation, 'outgoing', [row(id++)]);
+  }
+  expect(store.graph.order).toBe(10_101);
+  checkSpacing(store);
+}, 60_000);
+
+it('matches brute-force nearest free placement through interleaved expansion and removal', () => {
+  const store = new GraphStore();
+  const root = store.addRow(row(0));
+  const active = [root];
+  const taken = new Set(['0,0']);
+  let seed = 41;
+  function pick() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % active.length;
+  }
+  function reference(center: Point) {
+    for (let r = 0; ; r++) {
+      for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        const x = center.x + dx * minimumSpacing, y = center.y + dy * minimumSpacing;
+        if (!taken.has(`${x},${y}`)) return { x, y };
+      }
+    }
+  }
+  for (let i = 1; i <= 600; i++) {
+    const parent = i % 2 ? active[pick()]! : root;
+    const target = reference(store.graph.getNodeAttribute(parent, 'target'));
+    const child = store.addRelated(parent, relation, 'outgoing', [row(i)])[0]!;
+    expect(store.graph.getNodeAttribute(child, 'target')).toEqual(target);
+    active.push(child);
+    taken.add(`${target.x},${target.y}`);
+    if (i % 7 === 0) {
+      const [removed] = active.splice(1 + pick() % (active.length - 1), 1);
+      const freed = store.graph.getNodeAttribute(removed!, 'target');
+      store.remove(removed!);
+      taken.delete(`${freed.x},${freed.y}`);
+    }
+  }
+  checkSpacing(store);
 });
 
-it('reuses freed slots and restarts a reinserted parent’s spiral at its new position', () => {
+it('reuses the nearest cell when removal opens a hole in a full square', () => {
   const store = new GraphStore();
-  const root = store.addRow(row(0));
-  const parent = store.addRow(row(1));
-  const overlapping = store.addRelated(root, relation, 'outgoing', [row(2)])[0]!;
-  const target = (id: string) => store.graph.getNodeAttribute(id, 'target');
-  const old = target(parent);
-  store.addRelated(parent, relation, 'outgoing', [row(3)]);
-  store.remove(parent);
-  expect(target(overlapping)).not.toEqual(old);
-  // The new parent sits above the root. Its spiral reaches the vacated slot.
-  const above = store.addRow(row(4));
-  const siblings = store.addRelated(above, relation, 'outgoing', Array.from({ length: 7 }, (_, i) => row(10 + i)));
-  expect(siblings.map(target)).toContainEqual(old);
-  expect(store.addRow(row(1))).toBe(parent);
-  const child = store.addRelated(parent, relation, 'outgoing', [row(5)])[0]!;
-  expect(Math.round(target(child).x)).toBe(Math.round(target(parent).x) + 1);
-  expect(Math.round(target(child).y)).toBe(Math.round(target(parent).y));
+  const ids = Array.from({ length: 81 }, (_, i) => store.addRow(row(i)));
+  const freed = store.graph.getNodeAttribute(ids[0]!, 'target');
+  store.remove(ids[0]!);
+  expect(store.graph.getNodeAttribute(store.addRow(row(82)), 'target')).toEqual(freed);
 });
 
 it('uses a distinct colour and narrower line for inferred edges', () => {
