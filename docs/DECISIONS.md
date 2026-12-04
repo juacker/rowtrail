@@ -4,6 +4,10 @@ Product decisions are made by the Project Owner (see `CONTRIBUTING.md`). Newest 
 
 | Date | Decision | Alternatives considered |
 |---|---|---|
+| 2026-12-04 | **`main` is protected by a ruleset:** changes only via pull request, required status check `CI result`, no force-push, no deletion, no bypass. | Leave unprotected |
+| 2026-12-04 | **GitHub Actions pinned to full commit SHAs**; Dependabot keeps actions, npm and cargo dependencies up to date. | Version tags |
+| 2026-12-04 | **Rust dependency gate in CI (cargo-deny):** advisories, licenses, bans/duplicates; in place before M1 adds dependencies. | No gate |
+| 2026-12-04 | **Every pull request is reviewed by all three independent code reviewers** (Codex, GLM, Claude), then QA. | One or two reviewers |
 | 2026-12-04 | **Name: Rowtrail.** | Rowscape, Joinpath, dbgraph |
 | 2026-12-04 | **License: MIT OR Apache-2.0** (dual). | AGPL-3.0 |
 | 2026-12-04 | **UI language: English**, strings centralized for future i18n. | Spanish only |
