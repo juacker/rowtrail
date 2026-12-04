@@ -21,6 +21,11 @@ export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, Relation
   const times: number[] = [];
   const frame = () => { times.push(performance.now()); };
   const camera = renderer.getCamera();
+  const recordFocus = () => {
+    if (camera.isAnimated()) return;
+    renderer.off('afterRender', recordFocus);
+    renderer.getContainer().dataset.focusRatio = String(camera.ratio);
+  };
   const timer = setTimeout(async () => {
     // Sample the final two seconds of a continuous three-second pan.
     const startPan = performance.now() + 1000;
@@ -32,13 +37,15 @@ export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, Relation
     const inWindow = times.filter(t => t >= startPan && t <= endPan);
     const boundaries = [startPan, ...inWindow, endPan];
     const intervals = boundaries.slice(1).map((t, i) => t - boundaries[i]!).sort((a, b) => a - b);
-    renderer.getContainer().dataset.stressResult = JSON.stringify({ nodes: store.graph.order, edges: store.graph.size, addMs,
+    renderer.getContainer().dataset.stressResult = JSON.stringify({ nodes: store.graph.order, edges: store.graph.size, addMs, fitRatio: camera.ratio,
       frames: inWindow.length, medianFrameMs: intervals[Math.floor(intervals.length / 2)], p95FrameMs: intervals[Math.floor(intervals.length * 0.95)] });
-
+    store.select(root);
+    renderer.on('afterRender', recordFocus);
   }, 1000);
   return () => {
     disposed = true;
     clearTimeout(timer);
+    renderer.off('afterRender', recordFocus);
     renderer.off('afterRender', frame);
   };
 }

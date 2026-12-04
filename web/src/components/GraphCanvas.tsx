@@ -11,7 +11,6 @@ export function GraphCanvas({ store }: { store: GraphStore }) {
     let cleanup: (() => void) | undefined;
     async function attach() {
       try {
-        if (typeof WebGLRenderingContext === 'undefined') throw new Error('WebGL unavailable');
         const { mountGraph } = await import('../graph/renderer');
         if (!disposed && host.current) cleanup = mountGraph(host.current, store);
       } catch {

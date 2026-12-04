@@ -8,7 +8,7 @@ import { build, preview } from 'vite';
 
 process.env.VITE_MOCK = '1';
 const outDir = await mkdtemp(join(tmpdir(), 'rowtrail-graph-'));
-let server, browser;
+let server, browser, disabledBrowser;
 try {
   await build({ mode: 'development', build: { outDir, emptyOutDir: true }, logLevel: 'warn' });
   server = await preview({ mode: 'development', build: { outDir }, preview: { host: '127.0.0.1', port: 0, strictPort: false } });
@@ -66,12 +66,21 @@ try {
     assert.equal(sample.nodes, 10000);
     assert.equal(sample.edges, 9999);
     console.log(`Stress run ${run}: ${result}`);
+    const focused = Number(await page.locator('[data-focus-ratio]').getAttribute('data-focus-ratio'));
+    assert.ok(sample.fitRatio > 1, 'Expected fit to zoom out on the stress graph');
+    assert.equal(focused, Math.min(3, sample.fitRatio));
     assert.ok(sample.frames >= 10, 'Expected at least 10 frames in the two-second pan');
     assert.ok(sample.medianFrameMs <= 150, 'Median frame interval exceeded 150 ms');
     assert.ok(sample.p95FrameMs <= 350, 'p95 frame interval exceeded 350 ms');
   }
   assert.deepEqual(errors, []);
+  disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });
+  const fallback = await disabledBrowser.newPage();
+  await fallback.goto(url);
+  await fallback.getByText('WebGL is unavailable. You can still search and inspect rows.').waitFor();
+  console.log('WebGL disabled: fallback visible');
 } finally {
+  await disabledBrowser?.close();
   await browser?.close();
   await server?.close();
   await rm(outDir, { recursive: true, force: true });
