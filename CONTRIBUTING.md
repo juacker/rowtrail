@@ -37,7 +37,8 @@ For a local backend, omit `VITE_MOCK`, set `VITE_API_BASE` to the server's loopb
 and set `VITE_DEV_TOKEN` in `web/.env.local` to match the server's `ROWTRAIL_DEV_TOKEN`.
 Start the backend with `--dev-cors`. Restart Vite after editing the file.
 
-Project Owner decision 3 rules out a hosted mock demo. With `VITE_MOCK=1`, the Vite dev server
+The Project Owner decision “No hosted mock demo” is recorded in [the decision log](docs/DECISIONS.md).
+With `VITE_MOCK=1`, the Vite dev server
 works in any mode. To bundle the mock locally, run `npm run build -- --mode development`.
 Every other build mode rejects the mock, including the default production mode and custom modes.
 Use `VITE_MOCK=0 npm run build` to build the real client while a local env file enables the mock.

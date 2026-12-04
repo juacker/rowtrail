@@ -10,15 +10,15 @@ Integration against `dev/sample.db` waits for #29 (M0 issue #2); until then core
 
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
-| #4 + #5 Source abstraction, SQLite read-only session, SQL guard, query builder | `4-source-sqlite-guard` | — | In progress | Rust Architect |
+| #4 + #5 Source abstraction, SQLite read-only session, SQL guard, query builder | `4-source-sqlite-guard` | [#35](https://github.com/juacker/rowtrail/pull/35) | In review | Rust Architect |
 | #6 Schema introspection and inference | `6-schema-inference` | — | In progress | Rust Architect; PR opens after #4+#5 merge |
 | #7 Value search | — | — | Ready | |
 | #8 Row, neighbors, related rows | — | — | Ready | |
 | #9 Server: HTTP API, local security, embedded UI, CLI | — | — | Ready | |
-| #33 Web scaffold review follow-ups | `33-web-scaffold-followups` | [#34](https://github.com/juacker/rowtrail/pull/34) | In progress | Frontend Architect |
+| #33 Web scaffold review follow-ups | `33-web-scaffold-followups` | [#34](https://github.com/juacker/rowtrail/pull/34) | In review | Frontend Architect |
 | #10 UI: connections and read-only status | — | — | Ready | |
 | #11 UI: search bar and results | — | — | Ready | |
-| #12 UI: WebGL graph canvas | `12-graph-canvas` | — | In progress | Frontend Architect |
+| #12 UI: WebGL graph canvas | `12-graph-canvas` | [#36](https://github.com/juacker/rowtrail/pull/36) | In review | Frontend Architect |
 | #13 UI: details panel, relation expansion, group nodes | — | — | Ready | |
 | #14 UI: graph management and navigation | — | — | Ready | |
 | Contract test (mock vs server) | — | — | Not started | After #9 |
@@ -90,8 +90,18 @@ Pending.
 
 ## Open items and decisions
 
-- Owner decisions pending that M1 must not build on: (3) `VITE_MOCK=1` production build gate, (5) delete stored
-  token on 401, (1, 2) ruleset changes, (4) sample DB reader-account lockdown (#29 only).
+The [decision log](../../docs/DECISIONS.md) records the following decisions for M1.
+
+- “No hosted mock demo” governs the mock build check in #33.
+- “The web UI keeps the stored token on a 401” applies to #10. Preserve the stored token and the
+  message directing the user to the server's fresh `#token=` link.
+- “The required `CI result` check is accepted only from GitHub Actions” and “Pull-request branches
+  must be up to date with `main` before merging” govern the merge flow.
+- “Sample-database accounts are locked down” applies to #29 only.
+
+Issue #9 must build the UI in the default production mode, run `npm run check:no-mock` on that output,
+and embed the checked files. The guard checks Vite's mode name. Even with `NODE_ENV=production`,
+`VITE_MOCK=1 vite build --mode development` produces a minified bundle containing the mock.
 
 ## Temporary resources
 
