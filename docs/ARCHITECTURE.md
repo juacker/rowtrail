@@ -10,7 +10,7 @@ overview when zoomed out.
 - Multiple simultaneous connections; value search across all of them.
 - Incremental exploration: search → a row opens as a card → open a relation → the related rows open as cards,
   with smooth transitions.
-- Scale: millions of visual elements (GPU rendering); every query is bounded (LIMIT, timeout).
+- Scale: millions of visual elements in the zoomed-out GPU view; every query is bounded (LIMIT, timeout).
 
 ## Repository layout
 ```
@@ -54,6 +54,7 @@ rowtrail/
   as is any request with an `Origin` other than our own.
 - Connections: in memory only for the MVP. Later, connections and their sections are saved in a local settings
   file that never contains passwords; passwords are asked for when connecting or kept in the OS keychain.
+  A saved connection's URL is never displayed, not even with its password removed; it can only be replaced.
 - Connection strings are never returned to the frontend nor written to logs (passwords masked).
 
 ## Intelligence (MVP)
@@ -67,21 +68,24 @@ rowtrail/
   queried, in parallel (bounded concurrency), exact equality first (index-friendly).
 - **Grouping:** when a relation has more than 25 rows, the UI shows a group card ("1,243 orders") that pages
   through them 25 at a time, instead of 1,243 cards.
-- **Link tables:** a table whose primary key is exactly its two foreign keys is a link table. The UI can hop
-  through it in one step (accounts → space members → spaces) using the existing endpoints, and shows the link
-  row's other fields on the connector.
+- **Link tables:** a table whose primary key is exactly its two foreign keys is a link table. The UI detects
+  link tables from the schema (`primary_key` and `relations`) and can hop through one in a single step
+  (accounts → space members → spaces) using the existing endpoints, showing the link row's other fields on
+  the connector between the two cards.
 
 ## Frontend
-- React + TypeScript + Vite. Canvas: **sigma.js v3 (WebGL) + graphology** hold the graph state and the
-  layout. Zoomed in, each row is an HTML card positioned over the canvas (a title from the label column and
-  2–3 key fields, at most 5); at middle zoom levels cards become title chips; zoomed out, rows are WebGL dots
-  and relations are edges. Incremental layout: new rows spawn at the parent's position and animate outward;
+- React + TypeScript + Vite. Canvas: **graphology** holds the graph state, the placement code computes the
+  layout, and **sigma.js v3 (WebGL)** renders it. Zoomed in, each row is an HTML card positioned over the
+  canvas (a title from the label column and 2–3 key fields, at most 5), and related cards are joined by
+  connectors, with inferred relations drawn differently; at middle zoom levels cards become title chips;
+  zoomed out, rows are WebGL dots and relations are edges. Incremental layout: new rows spawn at the parent's position and animate outward;
   the camera eases to the selection. Later: cosmos.gl for million-node graphs, Glide Data Grid for tables,
   deck.gl for maps/charts.
 - UI language: English; all strings in a single module so other languages can be added.
-- Screen layout: search bar on top · left panel (collapsible connections and their schema) · canvas.
-  A card expands in place to show all of the row's fields, formatted by semantic type, and its relations
-  with counts; click = open.
+- Screen layout: search bar on top · left panel (collapsible connections and their schema) · canvas ·
+  optional right-hand details panel. A card expands in place to show all of the row's fields, formatted by
+  semantic type, and its relations with counts (click = open); this is the primary details view. The details
+  panel shows the same for the selected row as a fallback.
 
 ## Transport
 - MVP: JSON over HTTP (see `docs/API.md`). Next phase: WebSocket with binary Apache Arrow for large results.
