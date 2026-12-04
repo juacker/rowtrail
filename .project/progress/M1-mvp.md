@@ -86,8 +86,8 @@ across 100 parents. Every placement uses the same nearest-cell search. A 25-row 
 budget of 425 probes. Five store-only expansions of 25 rows took 1.80–3.98 ms at 10,000 nodes and
 3.44–7.30 ms at 300,000 nodes.
 
-Chromium 158 with SwiftShader recorded 44–57 frames per two-second sample while
-panning 10,000 nodes and 9,999 edges. The longest intervals were 81.4, 103.9 and 67.2 ms. A single
+Chromium 158 with SwiftShader recorded 48–120 frames per two-second sample while
+panning 10,000 nodes and 9,999 edges. The longest intervals were 18.3, 68.4 and 89.8 ms. A single
 injected one-second freeze produced a 1,005.1 ms interval and failed the 550 ms limit even though
 24 frames rendered and p95 was 109.1 ms. Disabling WebGL showed the fallback.
 [Graph canvas implementation and verification](https://github.com/juacker/rowtrail/pull/36).
