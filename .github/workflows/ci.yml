@@ -84,8 +84,49 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run lint
-      - run: npm run build
-      - run: npm test
+      - name: Reject mock builds outside development mode
+        run: |
+          expect_mock_rejection() {
+            if "$@" > "$RUNNER_TEMP/mock-build.log" 2>&1; then
+              echo 'Build unexpectedly accepted VITE_MOCK=1' >&2
+              return 1
+            fi
+            cat "$RUNNER_TEMP/mock-build.log"
+            grep -Fq 'VITE_MOCK=1 is for development and tests only' "$RUNNER_TEMP/mock-build.log"
+          }
+          expect_mock_rejection env VITE_MOCK=1 npm run build
+          trap 'rm -f .env.staging.local' EXIT
+          echo 'VITE_MOCK=1' > .env.staging.local
+          expect_mock_rejection npm run build -- --mode staging
+      - name: Build and check for development values
+        env:
+          VITE_API_BASE: https://ci-dev-base.invalid
+          VITE_DEV_TOKEN: ci-dev-token-sentinel
+        run: |
+          npm run build
+          if grep -raFl -e "$VITE_API_BASE" -e "$VITE_DEV_TOKEN" dist/; then
+            echo 'Development API base or token found in the production bundle' >&2
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+      - name: Test with local development settings
+        run: |
+          trap 'rm -f .env.local' EXIT
+          cat > .env.local <<'EOF'
+          VITE_MOCK=1
+          VITE_API_BASE=https://ci-dev-base.invalid
+          VITE_DEV_TOKEN=ci-dev-token-sentinel
+          EOF
+          node --input-type=module <<'JS'
+          import { strict as assert } from 'node:assert';
+          import { resolveConfig } from 'vite';
+          const config = await resolveConfig({ mode: 'test' }, 'serve');
+          assert.equal(config.env.VITE_API_BASE, undefined, 'test mode loaded .env.local');
+          JS
+          npm test
+      - name: Test with an exported mock setting
+        run: VITE_MOCK=1 npx vitest run
       # The production bundle must not contain the in-browser mock API or its fixtures.
       - run: npm run check:no-mock
 
