@@ -112,6 +112,9 @@ fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
         Some(1) if database.message().starts_with("no such table: ") => {
             DatabaseErrorKind::MissingTable
         }
+        Some(1) if database.message().starts_with("no such column: ") => {
+            DatabaseErrorKind::MissingColumn
+        }
         _ => DatabaseErrorKind::Other,
     }
 }
@@ -395,15 +398,17 @@ mod tests {
             s.execute(&column).await.unwrap()[0][0].1,
             Value::Integer(42)
         );
+        let unknown = "private_column_name";
         for query in [
-            ReadQuery::rows("main", "t", vec!["nope".into()], 1),
-            ReadQuery::count("main", "t")
-                .filter(Predicate::Equal("nope".into(), Value::Text("nope".into()))),
+            ReadQuery::rows("main", "t", vec![unknown.into()], 1),
+            ReadQuery::count("main", "t").filter(Predicate::Equal(
+                unknown.into(),
+                Value::Text(unknown.into()),
+            )),
         ] {
-            assert_eq!(
-                s.execute(&query).await,
-                Err(SourceError::Query(DatabaseErrorKind::Other))
-            );
+            let err = s.execute(&query).await.unwrap_err();
+            assert_eq!(err, SourceError::Query(DatabaseErrorKind::MissingColumn));
+            assert!(!format!("{err} {err:?}").contains(unknown));
         }
         assert_eq!(
             s.execute(&ReadQuery::count("main", "absent")).await,

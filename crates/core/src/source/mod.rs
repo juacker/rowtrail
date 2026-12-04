@@ -86,6 +86,8 @@ pub enum DatabaseErrorKind {
     Busy,
     #[error("table does not exist")]
     MissingTable,
+    #[error("column does not exist")]
+    MissingColumn,
     #[error("database file does not exist")]
     MissingFile,
     #[error("other database error")]
