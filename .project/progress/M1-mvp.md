@@ -1,13 +1,12 @@
 # M1 MVP (SQLite end-to-end) — status and evidence
 
 Owner: Principal Engineer. Issues: #4–#14, #33 (implementation), #15 (QA acceptance, run by Tests & QA).
-Rust units by the Rust Architect, web units by the Frontend Architect; every PR gets independent review,
-then QA on k11, before merge.
+Rust units by the Rust Architect, web units by the Frontend Architect; every PR is reviewed by the three
+code reviewers and passes QA on k11 before merge.
 
 Build order: #4+#5 → #6 → #7 → #8 → #9 (core, then server) in parallel with #33 → #10 → #11 → #12 → #13 → #14
 (web, against the in-browser mock); then a contract test (mock vs real server on `docs/API.md`); then #15.
-`dev/sample.db` is on `main` since #29 merged as `2fe0dfa` (M0 issue #2). Core tests so far build their own SQLite
-fixtures; a follow-up PR adds integration tests against `dev/sample.db`.
+Integration against `dev/sample.db` waits for #29 (M0 issue #2); until then core tests build their own SQLite fixtures.
 
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
@@ -23,7 +22,7 @@ fixtures; a follow-up PR adds integration tests against `dev/sample.db`.
 | #13 UI: details panel, relation expansion, group nodes | — | — | Ready | |
 | #14 UI: graph management and navigation | — | — | Ready | |
 | Contract test (mock vs server) | — | — | Not started | After #9 |
-| #15 QA: end-to-end acceptance on SQLite | — | — | Ready | Tests & QA, after the contract test |
+| #15 QA: end-to-end acceptance on SQLite | — | — | Ready | Tests & QA, after #29 and the contract test |
 
 Each PR edits only its own section below (delivered, evidence, open items). The table is kept current by the
 Principal Engineer.
@@ -75,23 +74,7 @@ Pending.
 
 ## #12 — UI: WebGL graph canvas
 
-Selecting a search result adds or focuses its row on the Sigma canvas. Clicking a node opens row
-details. Keyed rows share one node per entity and key. Each keyless hit gets a fresh, non-expandable
-node. Related rows animate from their parent to the nearest free grid cells while existing nodes
-stay in place. Foreign-key and inferred edges differ in width and colour.
-
-All 53 web tests passed in both CI configurations, and the production bundle passed `check:no-mock`.
-The placement tests verified distinct cells for a 10,000-node graph and for 10,101 nodes inserted
-across 100 parents. Every placement uses the same nearest-cell search. A 25-row expansion took
-350 rectangle probes at 1,000 nodes and 608 at 100,000. A linear scan exceeded the 1,000-node
-budget of 425 probes. Five store-only expansions of 25 rows took 1.80–3.98 ms at 10,000 nodes and
-3.44–7.30 ms at 300,000 nodes.
-
-Chromium 158 with SwiftShader recorded 48–120 frames per two-second sample while
-panning 10,000 nodes and 9,999 edges. The longest intervals were 18.3, 68.4 and 89.8 ms. A single
-injected one-second freeze produced a 1,005.1 ms interval and failed the 550 ms limit even though
-24 frames rendered and p95 was 109.1 ms. Disabling WebGL showed the fallback.
-[Graph canvas implementation and verification](https://github.com/juacker/rowtrail/pull/36).
+Pending.
 
 ## #13 — UI: details panel, relation expansion, group nodes
 
