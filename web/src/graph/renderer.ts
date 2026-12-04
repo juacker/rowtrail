@@ -1,0 +1,98 @@
+import Sigma from 'sigma';
+import { NodePointProgram } from 'sigma/rendering';
+import { createNormalizationFunction, cubicOut } from 'sigma/utils';
+import type { GraphStore, Point, RelationEdge, RowNode } from './store';
+
+// A constant frame keeps Sigma from rescaling existing nodes after each insertion.
+const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [number, number] };
+const normalize = createNormalizationFunction(frame);
+const duration = 320;
+
+export function mountGraph(container: HTMLElement, store: GraphStore) {
+  const { graph } = store;
+  const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const renderer = new Sigma<RowNode, RelationEdge>(graph, container, {
+    defaultNodeType: 'point', nodeProgramClasses: { point: NodePointProgram },
+    labelColor: { color: '#e6e9ef' }, labelFont: 'system-ui', labelSize: 13,
+    hideLabelsOnMove: true, hideEdgesOnMove: true, labelRenderedSizeThreshold: 7, enableCameraRotation: false,
+    nodeReducer(id, data) {
+      const hovered = store.hovered;
+      const dim = hovered !== null && hovered !== id && !graph.areNeighbors(hovered, id);
+      return { ...data, color: dim ? '#343e50' : data.color, label: dim ? '' : data.label,
+        highlighted: store.selected === id, forceLabel: !dim && (hovered === id || store.selected === id) };
+    },
+    edgeReducer(id, data) {
+      const hovered = store.hovered;
+      return { ...data, color: hovered !== null && !graph.hasExtremity(id, hovered) ? '#273041' : data.color };
+    },
+    defaultDrawNodeHover(ctx, node) {
+      if (!node.highlighted) return;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.size + 3, 0, Math.PI * 2);
+      ctx.strokeStyle = '#e6e9ef';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    },
+  });
+  renderer.setCustomBBox(frame);
+  renderer.on('clickNode', ({ node }) => store.select(node));
+  renderer.on('enterNode', ({ node }) => store.hover(node));
+  renderer.on('leaveNode', () => store.hover(null));
+
+  const moving = new Map<string, { start: number; from: Point; target: Point }>();
+  let tick = 0;
+  function advance(now: number) {
+    for (const [id, { from, target, start }] of moving) {
+      if (!graph.hasNode(id)) { moving.delete(id); continue; }
+      const progress = motion.matches ? 1 : Math.min(1, Math.max(0, now - start) / duration);
+      const t = cubicOut(progress);
+      graph.mergeNodeAttributes(id, { x: from.x + (target.x - from.x) * t, y: from.y + (target.y - from.y) * t });
+      if (progress === 1) moving.delete(id);
+    }
+    tick = moving.size ? requestAnimationFrame(advance) : 0;
+  }
+  function move({ key, attributes }: { key: string; attributes: RowNode }) {
+    const { x, y, target } = attributes;
+    if (x === target.x && y === target.y) return;
+    moving.set(key, { from: { x, y }, target, start: performance.now() });
+    if (!tick) tick = requestAnimationFrame(advance);
+  }
+  const forget = ({ key }: { key: string }) => { moving.delete(key); };
+  const reset = () => moving.clear();
+  graph.on('nodeAdded', move);
+  graph.on('nodeDropped', forget);
+  graph.on('cleared', reset);
+  graph.forEachNode((key, attributes) => move({ key, attributes }));
+
+  const unsubscribe = store.subscribe((event) => {
+    if (event.type !== 'focus') {
+      // Sigma already consumes Graphology mutations. Only external display state needs a refresh.
+      if (event.type !== 'content' || store.hovered !== null) renderer.scheduleRefresh();
+      return;
+    }
+    if (!event.nodes.length) return;
+    let left = Infinity, bottom = Infinity, right = -Infinity, top = -Infinity;
+    for (const id of event.nodes) {
+      const { x, y } = normalize(graph.getNodeAttribute(id, 'target'));
+      left = Math.min(left, x); right = Math.max(right, x);
+      bottom = Math.min(bottom, y); top = Math.max(top, y);
+    }
+    const state = { x: (left + right) / 2, y: (bottom + top) / 2, ratio: Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15) };
+    void renderer.getCamera().animate(state, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
+  });
+  if (store.selected) store.focus(store.selected);
+  let alive = true;
+  if (import.meta.env.VITE_MOCK === '1' && new URLSearchParams(location.search).has('graph-stress')) {
+    void import('../mock/graph-stress').then(({ stressGraph }) => { if (alive) stressGraph(store, renderer); });
+  }
+  return () => {
+    alive = false;
+    unsubscribe();
+    cancelAnimationFrame(tick);
+    graph.off('nodeAdded', move);
+    graph.off('nodeDropped', forget);
+    graph.off('cleared', reset);
+    renderer.kill();
+    store.hover(null);
+  };
+}
