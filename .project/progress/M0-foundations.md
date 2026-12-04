@@ -4,14 +4,14 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
-| #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | In review | Review round 1 addressed (see below) |
+| #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
 | #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; compose stack and MySQL/SQL Server imports need QA |
 | #3 Web app scaffold | `3-web-scaffold` | — | In progress | Frontend Architect |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
 
 Delivered:
-- `Cargo.toml` workspace (resolver 3, edition 2024, `rust-version = 1.100.0`, shared package metadata,
+- `Cargo.toml` workspace (resolver 3, edition 2024, `rust-version = 1.100.1`, shared package metadata,
   `unsafe_code = "forbid"`), `Cargo.lock` committed (binary project; CI uses `--locked`).
 - `crates/core` (lib `rowtrail-core`) and `crates/server` (package `rowtrail-server`, bin `rowtrail`):
   compiling skeletons with one unit test each; `rowtrail --version` works. Real logic lands in M1.
@@ -24,7 +24,9 @@ Delivered:
   The web job skips while `web/` is absent and fails if `web/` exists without `package.json` + `package-lock.json`.
 - `deny.toml` (cargo-deny 0.22.3): advisories denied, unmaintained/unsound at any depth, yanked denied; permissive license allow-list; duplicate versions,
   wildcards, unknown registries and git sources denied.
-- `.github/dependabot.yml`: weekly updates for GitHub Actions, cargo and npm (`/web`); minor/patch grouped.
+- `.github/dependabot.yml`: weekly updates for GitHub Actions, cargo and npm (`/web`); cargo and npm group minor/patch
+  (Dependabot classifies Cargo `0.y -> 0.(y+1)` bumps as major, so they arrive as separate PRs).
+  The `cargo-deny` version in `ci.yml` is not covered by Dependabot and is bumped by hand.
 
 Local evidence, round 1 (toolchain 1.100.0): fmt clean, clippy no warnings, 2 tests passed, `rowtrail --version` → `rowtrail 0.1.0`,
 `actionlint` v1.7.12 no findings.
@@ -45,3 +47,12 @@ Expect `multiple-versions = "deny"` to need `skip` entries (with reasons) once M
 Required check: done by the Project Owner — ruleset "Protect main" (id 28745454) requires `CI result`, PR-only, no force-push/deletion, no bypass (`docs/DECISIONS.md`).
 
 Follow-ups for #3's PR: remove the web skip step and `--if-present`; take the Node version from `web/` (`node-version-file`).
+
+Post-merge follow-ups (round 3, non-blocking): manual-bump note on the `cargo-deny` pin; this file's MSRV line,
+Dependabot line and #1 row corrected.
+
+Cancellation path of the `CI result` gate: not reproduced on this repo. In aio-libs/aiohttp's concurrency-cancelled PR
+runs 47249334917, 47248078925 and 47188180307, an `always()` + `needs` aggregate job (`check`, decision step
+`re-actors/alls-green`) ran after the cancellation and completed with `failure`. That shows an `always()` gate runs and
+sees `cancelled` needs; here the decision is made by the `test "<result>" = success` lines in `ci.yml`, which exit 1 on
+`cancelled`.

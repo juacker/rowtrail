@@ -59,6 +59,7 @@ jobs:
           rustup show active-toolchain
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
+          # Bumped by hand: Dependabot updates only `uses:` refs, not this tool version.
           tool: cargo-deny@0.22.3
       - name: cargo deny
         # Advisories, licenses, bans (incl. duplicate versions) and sources; policy in deny.toml.

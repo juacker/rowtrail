@@ -14,6 +14,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Dependabot classifies Cargo 0.y -> 0.(y+1) as major (Cargo semver), so breaking 0.x bumps
+    # stay out of this group and arrive as individual PRs.
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
