@@ -11,8 +11,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # Superseded PR runs are cancelled; every commit on main keeps its own result.
+  # PR runs share a group per PR and superseded ones are cancelled; every other run (push to main,
+  # manual) gets its own group, so no commit on main loses its run to a newer one.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -61,7 +62,7 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: cargo deny
         # Advisories, licenses, bans (incl. duplicate versions) and sources; policy in deny.toml.
-        run: cargo deny --locked --all-features check
+        run: cargo deny --locked check
 
   web:
     name: Web (lint, build, test)
@@ -110,7 +111,9 @@ jobs:
   ci-ok:
     # The single required check on `main` (ruleset "Protect main"); keep this name stable.
     name: CI result
-    if: ${{ !cancelled() }}
+    # always(), not !cancelled(): a skipped required check counts as passing, so this job must run
+    # and fail whenever any needed job did not succeed (failure, cancelled or skipped).
+    if: ${{ always() }}
     needs: [rust, deps, web]
     runs-on: ubuntu-latest
     steps:

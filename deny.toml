@@ -1,4 +1,4 @@
-# cargo-deny policy (run in CI by the `deps` job: `cargo deny --locked --all-features check`).
+# cargo-deny policy (run in CI by the `deps` job: `cargo deny --locked check`).
 # Docs: https://embarkstudios.github.io/cargo-deny/
 # Every exception below must carry a `reason`; changing the license allow-list is a reviewed change,
 # and copyleft licenses (MPL, LGPL, GPL, AGPL…) need Project Owner approval.
@@ -15,7 +15,10 @@ targets = [
 all-features = true
 
 [advisories]
-# Vulnerabilities, unmaintained and unsound crates are denied by default.
+# Vulnerabilities are denied by default; unmaintained and unsound crates are denied at any depth
+# (cargo-deny's default scope for those two is direct dependencies only).
+unmaintained = "all"
+unsound = "all"
 yanked = "deny"
 ignore = []
 

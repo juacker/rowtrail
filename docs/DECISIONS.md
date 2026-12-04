@@ -4,6 +4,7 @@ Product decisions are made by the Project Owner (see `CONTRIBUTING.md`). Newest 
 
 | Date | Decision | Alternatives considered |
 |---|---|---|
+| 2026-12-04 | **No crates.io publishing; binaries only** (`publish = false` in every crate). | Publish the crates |
 | 2026-12-04 | **`main` is protected by a ruleset:** changes only via pull request, required status check `CI result`, no force-push, no deletion, no bypass. | Leave unprotected |
 | 2026-12-04 | **GitHub Actions pinned to full commit SHAs**; Dependabot keeps actions, npm and cargo dependencies up to date. | Version tags |
 | 2026-12-04 | **Rust dependency gate in CI (cargo-deny):** advisories, licenses, bans/duplicates; in place before M1 adds dependencies. | No gate |
