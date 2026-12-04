@@ -5,7 +5,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
-| #2 Deterministic sample databases | `2-sample-databases` | #29 | Approved | Rust Architect; three approvals at `da9791a` and QA pass on k11 (comment 7420573636); branch updated with `main`, `dev/` unchanged; not merged yet, so the merge commit is recorded in the next progress update |
+| #2 Deterministic sample databases | `2-sample-databases` | #29 | Done | Merged as `2fe0dfa` after three approvals at `da9791a`, QA pass on k11 (comment 7420573636), and Codex and Claude approvals of the final update at `75d1088` |
 | #3 Web app scaffold | `3-web-scaffold` | #30 | Done | Merged as `e7d08fd` after three approvals and QA pass on k11; review follow-ups tracked in #33 |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
@@ -71,6 +71,7 @@ sees `cancelled` needs; here the decision is made by the `test "<result>" = succ
   not used yet. Residuals: the SQL Server reader can create `#temp` tables, and the PostgreSQL reader can persist its own
   role settings (`dev/README.md`).
 - Reviews: all three reviewers approved `da9791a` (Codex 7418105315, Claude 7418402446, GLM 7418707208).
+  Codex (7421169246) and Claude (7421141628) approved the final update at `75d1088`.
 - QA on k11 at `da9791a` (comment 7420573636): PASS. It covered the five hashes, determinism across hash seeds, the
   missing-dump precondition, startup of all three engines, the SQL Server import failure and skip-on-restart paths,
   `check.sql` on all four engines, and every README account check. No large objects were left behind.
