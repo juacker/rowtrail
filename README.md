@@ -6,7 +6,7 @@ Point it at one or more databases (PostgreSQL, MySQL/MariaDB, SQLite, SQL Server
 schema, discovers entities and the relations between them, and lets you search for any value — an email,
 an id, a name — and then explore outward, click by click, through related records on a GPU-rendered graph.
 
-> 🚧 Early development. See the [GitHub Project](https://github.com/users/juacker/projects) for the roadmap.
+> 🚧 Early development.
 
 ## Principles
 - **Strictly read-only.** Rowtrail cannot modify your data — enforced at several independent layers
