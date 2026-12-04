@@ -420,6 +420,7 @@ mod tests {
     #[tokio::test]
     async fn sqlite_uri_prefix_and_encoded_query_are_literal_filenames() {
         for suffix in [".db", ".db?mode=ro"] {
+            // Opening by basename from the current directory keeps `file:` at the start of the path.
             let file = tempfile::Builder::new()
                 .prefix("file:")
                 .suffix(suffix)
