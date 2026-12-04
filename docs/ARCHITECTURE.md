@@ -38,6 +38,7 @@ rowtrail/
    - PostgreSQL: `options=-c default_transaction_read_only=on` + every query inside `BEGIN READ ONLY` … `ROLLBACK`.
    - MySQL: `SET SESSION TRANSACTION READ ONLY` on connect + `START TRANSACTION READ ONLY` … `ROLLBACK`.
    - SQLite: open with `mode=ro` + `PRAGMA query_only = ON`.
+     When reading a WAL-mode database, SQLite may create `-wal` and `-shm` files alongside it as part of [normal reader behavior](https://www.sqlite.org/wal.html#read_only_databases), without changing the stored data.
    - SQL Server (no read-only transactions): `ApplicationIntent=ReadOnly` + every query inside
      `BEGIN TRAN` … `ROLLBACK` (any side effect is undone).
 4. **Privilege detection.** On connect we check whether the user has write privileges and warn in the UI
