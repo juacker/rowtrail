@@ -1,10 +1,21 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
-// The mock API is only bundled when VITE_MOCK=1 (see src/api/index.ts).
 export default defineConfig(({ mode }) => ({
   envDir: mode === 'test' ? false : undefined,
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'rowtrail-mock-build-policy',
+      apply: 'build',
+      configResolved(config) {
+        // Project Owner decision 3 permits mock bundles only in development mode.
+        if (config.mode !== 'development' && config.env.VITE_MOCK === '1') {
+          throw new Error('VITE_MOCK=1 is for development and tests only; production builds must not include the mock API');
+        }
+      },
+    },
+  ],
   server: {
     host: '127.0.0.1',
     port: 5173,

@@ -84,6 +84,20 @@ jobs:
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm run lint
+      - name: Reject mock builds outside development mode
+        run: |
+          expect_mock_rejection() {
+            if "$@" > "$RUNNER_TEMP/mock-build.log" 2>&1; then
+              echo 'Build unexpectedly accepted VITE_MOCK=1' >&2
+              return 1
+            fi
+            cat "$RUNNER_TEMP/mock-build.log"
+            grep -Fq 'VITE_MOCK=1 is for development and tests only' "$RUNNER_TEMP/mock-build.log"
+          }
+          expect_mock_rejection env VITE_MOCK=1 npm run build
+          trap 'rm -f .env.staging.local' EXIT
+          echo 'VITE_MOCK=1' > .env.staging.local
+          expect_mock_rejection npm run build -- --mode staging
       - name: Build and check for development values
         env:
           VITE_API_BASE: https://ci-dev-base.invalid

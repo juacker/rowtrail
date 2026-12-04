@@ -58,6 +58,12 @@ isolation. Comparing row identity instead of request identity failed the two res
 and failure). Removing the abort during unmount failed the pending-search test. Forcing development mode
 made the bundle check fail. [Verification commands and results](https://github.com/juacker/rowtrail/pull/34).
 
+Project Owner decision 3 excludes a hosted mock demo. Vite rejects `VITE_MOCK=1` in every build
+mode except `development`. The production and staging checks rejected both shell and env-file settings;
+removing the config guard caused CI's rejection check to fail. The local development build included
+the mock, and Chromium loaded the mock UI from development, staging and production-mode dev servers.
+Project Owner decision 5 retains the stored token after a 401.
+
 ## #10 — UI: connections and read-only status
 
 Pending.
