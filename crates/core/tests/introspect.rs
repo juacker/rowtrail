@@ -1,0 +1,156 @@
+use rowtrail_core::{
+    infer::infer_schema,
+    schema::{RawTable, RelationKind},
+    source::Source,
+};
+use sqlx::{ConnectOptions, Connection, Executor, sqlite::SqliteConnectOptions};
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+
+async fn read(path: &Path) -> Vec<RawTable> {
+    let spec = format!("sqlite://{}", path.display()).parse().unwrap();
+    Source::connect(&spec)
+        .await
+        .unwrap()
+        .introspect()
+        .await
+        .unwrap()
+}
+
+fn find<'a>(tables: &'a [RawTable], name: &str) -> &'a RawTable {
+    tables.iter().find(|t| t.name == name).unwrap()
+}
+
+#[tokio::test]
+async fn catalog_preserves_composite_keys_nullability_and_full_index_statistics() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("fixture.db");
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    for stmt in [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, name TEXT GENERATED ALWAYS AS (email) VIRTUAL)",
+        "CREATE TABLE products (id INTEGER PRIMARY KEY DESC, title TEXT)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES USERS(ID))",
+        "CREATE TABLE order_items (line INTEGER, order_id INTEGER REFERENCES orders, product_id INTEGER, PRIMARY KEY(order_id,line)) WITHOUT ROWID",
+        "CREATE TABLE notes (order_ref INTEGER, line_ref INTEGER, FOREIGN KEY(order_ref, line_ref) REFERENCES ORDER_ITEMS)",
+        "CREATE UNIQUE INDEX users_partial ON users(name) WHERE id = 1",
+        "CREATE UNIQUE INDEX users_expression ON users(lower(email))",
+        "CREATE VIEW order_view AS SELECT id FROM orders",
+        "INSERT INTO users(email) VALUES ('a'), ('b'), ('c')",
+        "INSERT INTO orders VALUES (1,1)",
+        "INSERT INTO order_items VALUES (1,1,1),(2,1,1)",
+        "INSERT INTO notes VALUES (1,1)",
+    ] {
+        conn.execute(stmt).await.unwrap();
+    }
+    let unanalyzed = read(&path).await;
+    assert!(unanalyzed.iter().all(|t| t.row_estimate.is_none()));
+    conn.execute("ANALYZE").await.unwrap();
+    conn.close().await.unwrap();
+    let tables = read(&path).await;
+    assert_eq!(tables.len(), 5);
+    let users = find(&tables, "users");
+    assert_eq!(users.unique_constraints, [vec!["email"]]);
+    assert_eq!(users.row_estimate, Some(3));
+    assert_eq!(
+        users
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.sql_type.as_str(), c.nullable))
+            .collect::<Vec<_>>(),
+        [
+            ("id", "INTEGER", false),
+            ("email", "TEXT", false),
+            ("name", "TEXT", true)
+        ]
+    );
+    assert!(find(&tables, "products").columns[0].nullable);
+    let lines = find(&tables, "order_items");
+    assert_eq!(lines.row_estimate, Some(2));
+    assert_eq!(lines.primary_key, ["order_id", "line"]);
+    assert!(lines.columns[..2].iter().all(|c| !c.nullable));
+    let notes = find(&tables, "notes");
+    assert_eq!(notes.row_estimate, Some(1));
+    assert!(notes.primary_key.is_empty());
+    assert_eq!(notes.foreign_keys[0].columns, ["order_ref", "line_ref"]);
+    assert_eq!(notes.foreign_keys[0].target_columns, ["order_id", "line"]);
+    let schema = infer_schema("c1", &tables);
+    assert_eq!(schema.relations.len(), 4);
+    for id in [
+        "c1:fk:orders.user_id->users.id",
+        "c1:fk:order_items.order_id->orders.id",
+        "c1:fk:notes.order_ref,line_ref->order_items.order_id,line",
+        "c1:inferred:order_items.product_id->products.id",
+    ] {
+        assert!(schema.relations.iter().any(|r| r.id == id), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn catalog_pages_include_columns_past_the_query_limit() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("wide.db");
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    let cols = (0..1002)
+        .map(|i| format!("c{i} INT"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    conn.execute(sqlx::AssertSqlSafe(format!("CREATE TABLE wide ({cols})")))
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let tables = read(&path).await;
+    assert_eq!(tables[0].columns.len(), 1002);
+    assert_eq!(tables[0].columns[1001].name, "c1001");
+}
+
+#[tokio::test]
+async fn sample_database_matches_relation_ground_truth_and_preserves_every_byte() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("sample.db");
+    let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/make_sample.py");
+    assert!(
+        Command::new("python3")
+            .arg(generator)
+            .args(["--scale", "0.1", "--out"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let before = fs::read(&path).unwrap();
+    let schema = infer_schema("c1", &read(&path).await);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(schema.entities.len(), 16);
+    assert_eq!(schema.relations.len(), 21);
+    let mut inferred: Vec<_> = schema
+        .relations
+        .iter()
+        .filter(|r| r.kind == RelationKind::Inferred)
+        .map(|r| r.id.as_str())
+        .collect();
+    inferred.sort_unstable();
+    assert_eq!(
+        inferred,
+        [
+            "c1:inferred:addresses.user_id->users.id",
+            "c1:inferred:order_items.product_id->products.id",
+            "c1:inferred:order_status_history.order_id->orders.id",
+            "c1:inferred:products.supplierId->suppliers.id",
+            "c1:inferred:reviews.ProductID->products.id",
+            "c1:inferred:shipments.order_id->orders.id",
+            "c1:inferred:stock.warehouse_id->warehouse.id",
+            "c1:inferred:support_tickets.account_id->accounts.id",
+            "c1:inferred:support_tickets.order_id->orders.id"
+        ]
+    );
+}

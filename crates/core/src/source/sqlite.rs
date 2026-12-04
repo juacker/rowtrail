@@ -1,10 +1,13 @@
+mod catalog;
+
 use super::{DatabaseErrorKind, Engine, Row, SourceError};
 use crate::{
     query::{ReadQuery, Value},
     readonly::assert_select,
 };
 use sqlx::{
-    AssertSqlSafe, Column, ConnectOptions, Row as _, SqlitePool, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, ConnectOptions, Row as _, SqliteConnection, SqlitePool, TypeInfo,
+    ValueRef,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
 };
 use std::{
@@ -58,47 +61,93 @@ impl Session {
         Ok(Self { pool, timeout })
     }
     pub(super) async fn execute(&self, query: &ReadQuery) -> Result<Vec<Row>, SourceError> {
-        let (sql, values) = query.render(Engine::Sqlite);
+        let query = CheckedRead::rows(query)?;
         let start = Instant::now();
         tokio::time::timeout(self.timeout, async {
-            assert_select(&sql, Engine::Sqlite)?;
-            let mut connection = self.pool.acquire().await.map_err(query_error)?;
-            let timeout = self.timeout;
-            let remaining = timeout.saturating_sub(start.elapsed()).min(MAX_BUSY_WAIT);
-            let pragma = format!("PRAGMA busy_timeout = {}", remaining.as_millis());
-            sqlx::query(AssertSqlSafe(pragma))
-                .persistent(false)
-                .execute(&mut *connection)
-                .await
-                .map_err(query_error)?;
-            connection
-                .lock_handle()
-                .await
-                .map_err(query_error)?
-                .set_progress_handler(1000, move || start.elapsed() < timeout);
-            let mut statement = sqlx::query(AssertSqlSafe(sql));
-            for v in values {
-                statement = match v {
-                    Value::Null => statement.bind(None::<i64>),
-                    Value::Integer(i) => statement.bind(i),
-                    Value::Float(x) => statement.bind(x),
-                    Value::Text(s) => statement.bind(s),
-                    Value::Bytes(b) => statement.bind(b),
-                };
-            }
-            let rows = statement.fetch_all(&mut *connection).await.map_err(|err| {
-                if start.elapsed() >= timeout {
-                    SourceError::Timeout
-                } else {
-                    SourceError::Query(database_error_kind(&err))
-                }
-            })?;
-            rows.iter().map(decode).collect()
+            let mut connection = self.acquire(start).await?;
+            query.fetch(&mut connection, start, self.timeout).await
         })
         .await
         .map_err(|_| SourceError::Timeout)?
     }
+
+    async fn acquire(
+        &self,
+        start: Instant,
+    ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, SourceError> {
+        let mut connection = self.pool.acquire().await.map_err(query_error)?;
+        let timeout = self.timeout;
+        let remaining = timeout.saturating_sub(start.elapsed()).min(MAX_BUSY_WAIT);
+        let pragma = format!("PRAGMA busy_timeout = {}", remaining.as_millis());
+        sqlx::query(AssertSqlSafe(pragma))
+            .persistent(false)
+            .execute(&mut *connection)
+            .await
+            .map_err(query_error)?;
+        connection
+            .lock_handle()
+            .await
+            .map_err(query_error)?
+            .set_progress_handler(1000, move || start.elapsed() < timeout);
+        Ok(connection)
+    }
 }
+
+struct CheckedRead {
+    sql: String,
+    values: Vec<Value>,
+}
+impl CheckedRead {
+    fn rows(query: &ReadQuery) -> Result<Self, SourceError> {
+        let (sql, values) = query.render(Engine::Sqlite);
+        assert_select(&sql, Engine::Sqlite)?;
+        Ok(Self { sql, values })
+    }
+
+    fn catalog(
+        page: crate::query::sqlite_catalog::CatalogPage,
+        name: &str,
+        offset: u32,
+    ) -> Result<Self, SourceError> {
+        let sql = page.sql();
+        assert_select(sql, Engine::Sqlite)?;
+        Ok(Self {
+            sql: sql.into(),
+            values: vec![
+                Value::Text(name.into()),
+                Value::Integer(crate::query::MAX_ROWS.into()),
+                Value::Integer(offset.into()),
+            ],
+        })
+    }
+
+    async fn fetch(
+        self,
+        connection: &mut SqliteConnection,
+        start: Instant,
+        timeout: Duration,
+    ) -> Result<Vec<Row>, SourceError> {
+        let mut statement = sqlx::query(AssertSqlSafe(self.sql));
+        for v in self.values {
+            statement = match v {
+                Value::Null => statement.bind(None::<i64>),
+                Value::Integer(i) => statement.bind(i),
+                Value::Float(x) => statement.bind(x),
+                Value::Text(s) => statement.bind(s),
+                Value::Bytes(b) => statement.bind(b),
+            };
+        }
+        let rows = statement.fetch_all(connection).await.map_err(|err| {
+            if start.elapsed() >= timeout {
+                SourceError::Timeout
+            } else {
+                query_error(err)
+            }
+        })?;
+        rows.iter().map(decode).collect()
+    }
+}
+
 fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
     let Some(database) = error.as_database_error() else {
         return DatabaseErrorKind::Other;
