@@ -90,7 +90,7 @@ Pending.
 
 ## Open items and decisions
 
-The [decision log](../../docs/DECISIONS.md) records the following decisions for M1.
+The [decision log](../../docs/DECISIONS.md) records six decisions from #37 that affect M1.
 
 - “No hosted mock demo” governs the mock build check in #33.
 - “The web UI keeps the stored token on a 401” applies to #10. Preserve the stored token and the
@@ -98,6 +98,8 @@ The [decision log](../../docs/DECISIONS.md) records the following decisions for 
 - “The required `CI result` check is accepted only from GitHub Actions” and “Pull-request branches
   must be up to date with `main` before merging” govern the merge flow.
 - “Sample-database accounts are locked down” applies to #29 only.
+- The PostgreSQL sample reader cannot create large objects, and PUBLIC cannot connect to the
+  `postgres` maintenance database or `template1`. This decision also applies only to #29.
 
 Issue #9 must build the UI in the default production mode, run `npm run check:no-mock` on that output,
 and embed the checked files. The guard checks Vite's mode name. Even with `NODE_ENV=production`,
