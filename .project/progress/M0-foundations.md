@@ -5,7 +5,7 @@ Owner: Principal Engineer. Issues: #1, #2, #3 (independent, worked in parallel o
 | Issue | Branch | PR | Status | Notes |
 |---|---|---|---|---|
 | #1 Cargo workspace, pinned toolchain and CI | `1-cargo-workspace-ci` | #28 | Done | Merged as `e6e9098` after review round 3 (3 approvals) and QA pass on k11 |
-| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; awaiting QA on k11: compose stack, MySQL/SQL Server imports and account checks, PostgreSQL large-object and `postgres`-database checks |
+| #2 Deterministic sample databases | `2-sample-databases` | #29 | In review | Rust Architect; awaiting QA on k11: compose stack, MySQL/SQL Server imports and account checks, PostgreSQL large-object, `postgres` and `template1` connection checks |
 | #3 Web app scaffold | `3-web-scaffold` | #30 | Done | Merged as `e7d08fd` after three approvals and QA pass on k11; review follow-ups tracked in #33 |
 
 ## #1 — Cargo workspace, pinned toolchain and CI
