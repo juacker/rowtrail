@@ -13,11 +13,14 @@
     "preview": "vite preview",
     "test": "vitest run",
     "shots": "node scripts/shots.mjs",
-    "check:no-mock": "node scripts/check-no-mock.mjs"
+    "check:no-mock": "node scripts/check-no-mock.mjs",
+    "check:graph": "node --experimental-strip-types scripts/check-graph.mjs"
   },
   "dependencies": {
+    "graphology": "^0.26.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "sigma": "^3.0.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

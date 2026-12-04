@@ -4,6 +4,7 @@ import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
 import { TopBar } from './components/TopBar';
+import { GraphStore } from './graph/store';
 import { strings } from './i18n/strings';
 
 type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
@@ -23,6 +24,7 @@ function errorMessage(e: unknown): string {
 }
 
 export function App() {
+  const [graph] = useState(() => new GraphStore());
   const [api, setApi] = useState<ApiClient | null>(null);
   const [load, setLoad] = useState<LoadState>({ status: 'loading' });
   const [version, setVersion] = useState<string | null>(null);
@@ -70,7 +72,7 @@ export function App() {
       setSearching(true);
       setResults(null);
       setActionError(null);
-      setSelection(null);
+      graph.select(null);
       try {
         const response = await api.search({ q }, controller.signal);
         if (generation === searchGeneration.current) setResults(response);
@@ -83,7 +85,7 @@ export function App() {
         }
       }
     },
-    [api],
+    [api, graph],
   );
 
   const select = useCallback(
@@ -105,6 +107,12 @@ export function App() {
     [api],
   );
 
+  useEffect(() => graph.subscribe((event) => {
+    if (event.type !== 'selection') return;
+    if (graph.selected === null) setSelection(null);
+    else void select(graph.graph.getNodeAttribute(graph.selected, 'row'));
+  }), [graph, select]);
+
   return (
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
       <title>{strings.appName}</title>
@@ -117,7 +125,7 @@ export function App() {
             <div>{load.message}</div>
           </div>
         ) : null}
-        <GraphCanvas selected={selection?.row ?? null} />
+        <GraphCanvas store={graph} />
       </main>
       <DetailsPanel
         results={results}
@@ -125,8 +133,8 @@ export function App() {
         error={actionError}
         entityNames={entityNames}
         relationNames={relationNames}
-        onSelect={(row) => void select(row)}
-        onBack={() => setSelection(null)}
+        onSelect={(row) => graph.addRow(row)}
+        onBack={() => graph.select(null)}
       />
     </div>
   );
