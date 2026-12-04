@@ -35,7 +35,7 @@ Use Node.js 22.12 or newer. From `web/`, run `npm ci` to install the locked depe
 then `npm run dev`. To work without a backend, put `VITE_MOCK=1` in `web/.env.local`.
 For a local backend, omit `VITE_MOCK`, set `VITE_API_BASE` to the server's loopback URL,
 and set `VITE_DEV_TOKEN` in `web/.env.local` to match the server's `ROWTRAIL_DEV_TOKEN`.
-Start the backend with `--dev-cors`. Restart Vite after editing the file.
+Start the backend with `--dev-cors`. The Vite dev server restarts automatically when you edit `web/.env.local`.
 
 The Project Owner decision “No hosted mock demo” is recorded in [the decision log](docs/DECISIONS.md).
 With `VITE_MOCK=1`, the Vite dev server
