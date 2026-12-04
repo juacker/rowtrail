@@ -81,7 +81,12 @@ stay in place. Foreign-key and inferred edges differ in width and colour.
 
 All 53 web tests passed in both CI configurations, and the production bundle passed `check:no-mock`.
 The placement tests verified distinct cells for a 10,000-node graph and for 10,101 nodes inserted
-across 100 parents. Chromium 158 with SwiftShader recorded 44–57 frames per two-second sample while
+across 100 parents. Every placement uses the same nearest-cell search. A 25-row expansion took
+350 rectangle probes at 1,000 nodes and 608 at 100,000. A linear scan exceeded the 1,000-node
+budget of 425 probes. Five store-only expansions of 25 rows took 1.80–3.98 ms at 10,000 nodes and
+3.44–7.30 ms at 300,000 nodes.
+
+Chromium 158 with SwiftShader recorded 44–57 frames per two-second sample while
 panning 10,000 nodes and 9,999 edges. The longest intervals were 81.4, 103.9 and 67.2 ms. A single
 injected one-second freeze produced a 1,005.1 ms interval and failed the 550 ms limit even though
 24 frames rendered and p95 was 109.1 ms. Disabling WebGL showed the fallback.

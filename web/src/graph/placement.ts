@@ -40,20 +40,9 @@ class Quadrant {
   }
 }
 
-// Ties on a square ring are visited in ascending (x, y) order.
-function nextOnRing(center: Point, previous: Point) {
-  const dx = previous.x - center.x, dy = previous.y - center.y;
-  const r = Math.max(Math.abs(dx), Math.abs(dy));
-  if (dx === r && dy === r) return { x: center.x - r - 1, y: center.y - r - 1 };
-  if (Math.abs(dx) === r && dy < r) return { x: previous.x, y: previous.y + 1 };
-  if (dy === r) return { x: previous.x + 1, y: center.y - r };
-  return { x: previous.x, y: center.y + r };
-}
-
 export class Placement {
   private quadrants = Array.from({ length: 4 }, () => new Quadrant());
   private occupied = new Set<string>();
-  private last?: { center: Point; target: Point };
 
   private update({ x, y }: Point, delta: number) {
     // Fold each quadrant to positive one-based Fenwick coordinates.
@@ -66,7 +55,6 @@ export class Placement {
   full(x: number, y: number, right: number, top: number) {
     const area = (right - x + 1) * (top - y + 1);
     if (area === 1) return this.occupied.has(`${x},${y}`);
-    if (area > this.occupied.size) return false;
     let count = 0;
     for (let q = 0; q < 4; q++) {
       const left = Math.max(1, q & 1 ? -right : x + 1);
@@ -79,14 +67,8 @@ export class Placement {
   }
 
   take(center: Point): Point {
-    let target: Point;
-    if (this.last && this.last.center.x === center.x && this.last.center.y === center.y) {
-      // Earlier cells in this order are still occupied until a removal.
-      const next = nextOnRing(center, this.last.target);
-      target = this.full(next.x, next.y, next.x, next.y) ? this.nearest(center) : next;
-    } else target = this.nearest(center);
+    const target = this.nearest(center);
     this.update(target, 1);
-    this.last = { center, target };
     return target;
   }
 
@@ -118,6 +100,5 @@ export class Placement {
 
   release(target: Point) {
     this.update(target, -1);
-    this.last = undefined;
   }
 }

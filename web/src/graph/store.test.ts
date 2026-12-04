@@ -61,10 +61,10 @@ it.each([1_000, 100_000])('bounds placement probes across interior parents among
   const index = store['placement'];
   const rectangles = vi.spyOn(index, 'full');
   const cells = vi.spyOn(index['occupied'], 'has');
-  // Each lookup bisects radius, column and row. It can also check one cached
-  // successor. Each rectangle uses at most 16 fixed-width Fenwick prefix sums.
+  // Each lookup bisects radius, column and row. Each rectangle uses at most
+  // sixteen Fenwick suffix sums across the four quadrants.
   const r = Math.ceil(Math.sqrt(count + 50) / 2);
-  const bound = 1 + Math.ceil(Math.log2(r + 1)) + 2 * Math.ceil(Math.log2(2 * r + 1));
+  const bound = Math.ceil(Math.log2(r + 1)) + 2 * Math.ceil(Math.log2(2 * r + 1));
   store.addRelated(parents[1]!, relation, 'outgoing', Array.from({ length: 25 }, (_, i) => row(count + i)));
   expect(rectangles.mock.calls.length).toBeLessThanOrEqual(25 * bound);
   expect(cells.mock.calls.length).toBeLessThanOrEqual(25 * bound);
