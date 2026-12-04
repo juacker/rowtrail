@@ -45,6 +45,7 @@ impl Session {
             .disable_statement_logging();
         let pool = SqlitePoolOptions::new()
             .max_connections(connections)
+            .after_connect(|conn, _| Box::pin(disable_attachments(conn)))
             // PoolConnection drops run this hook before the worker can be borrowed again.
             .after_release(|conn, _| {
                 Box::pin(async move {
@@ -99,6 +100,21 @@ impl Session {
         .map_err(|_| SourceError::Timeout)?
     }
 }
+
+#[expect(unsafe_code)]
+async fn disable_attachments(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    let mut handle = conn.lock_handle().await?;
+    // SAFETY: the live guard owns exclusive access to this connection throughout the call.
+    unsafe {
+        libsqlite3_sys::sqlite3_limit(
+            handle.as_raw_handle().as_ptr(),
+            libsqlite3_sys::SQLITE_LIMIT_ATTACHED,
+            0,
+        );
+    }
+    Ok(())
+}
+
 fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
     let Some(database) = error.as_database_error() else {
         return DatabaseErrorKind::Other;
@@ -212,15 +228,27 @@ mod tests {
                 assert!(conn.execute(write).await.is_err(), "{write}");
             }
             let attachment = dir.path().join("attachment.db");
-            if sqlx::query("ATTACH DATABASE ? AS extra")
+            let refusal = sqlx::query("ATTACH DATABASE ? AS extra")
                 .bind(attachment.to_str().unwrap())
                 .execute(&mut *conn)
                 .await
-                .is_ok()
-            {
-                assert!(conn.execute("CREATE TABLE extra.bad (x)").await.is_err());
-            }
+                .unwrap_err();
+            assert_eq!(
+                refusal.as_database_error().unwrap().message(),
+                "too many attached databases - max 0"
+            );
             assert!(!attachment.exists());
+            let copy = dir.path().join("copy.db");
+            let refusal = sqlx::query("VACUUM INTO ?")
+                .bind(copy.to_str().unwrap())
+                .execute(&mut *conn)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refusal.as_database_error().unwrap().message(),
+                "too many attached databases - max 0"
+            );
+            assert!(!copy.exists());
             conn.execute("PRAGMA query_only=OFF").await.unwrap();
             assert!(conn.execute("INSERT INTO t (id) VALUES (9)").await.is_err());
             held.push(conn);

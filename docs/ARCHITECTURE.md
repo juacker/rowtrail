@@ -37,7 +37,7 @@ rowtrail/
 3. **Read-only session at the engine level:**
    - PostgreSQL: `options=-c default_transaction_read_only=on` + every query inside `BEGIN READ ONLY` … `ROLLBACK`.
    - MySQL: `SET SESSION TRANSACTION READ ONLY` on connect + `START TRANSACTION READ ONLY` … `ROLLBACK`.
-   - SQLite: open with `mode=ro` + `PRAGMA query_only = ON`.
+   - SQLite: open with `mode=ro` + `PRAGMA query_only = ON` and set `SQLITE_LIMIT_ATTACHED` to zero on every connection to block `ATTACH` and `VACUUM INTO`.
    - SQL Server (no read-only transactions): `ApplicationIntent=ReadOnly` + every query inside
      `BEGIN TRAN` … `ROLLBACK` (any side effect is undone).
 4. **Privilege detection.** On connect we check whether the user has write privileges and warn in the UI
