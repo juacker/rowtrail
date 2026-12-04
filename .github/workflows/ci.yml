@@ -76,38 +76,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Temporary until the web app lands (#3), whose PR removes this skip and `--if-present`.
-      - name: Detect web app
-        id: detect
-        working-directory: .
-        run: |
-          if [ -f web/package.json ] && [ -f web/package-lock.json ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          elif [ -e web ]; then
-            echo "::error::web/ exists without package.json and package-lock.json."
-            exit 1
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::web/ not found; skipping web checks."
-          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.detect.outputs.present == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: npm ci
-        if: steps.detect.outputs.present == 'true'
-        run: npm ci
-      - name: npm run lint
-        if: steps.detect.outputs.present == 'true'
-        run: npm run lint
-      - name: npm run build
-        if: steps.detect.outputs.present == 'true'
-        run: npm run build
-      - name: npm test
-        if: steps.detect.outputs.present == 'true'
-        run: npm test --if-present
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+      # The production bundle must not contain the in-browser mock API or its fixtures.
+      - run: npm run check:no-mock
 
   ci-ok:
     # The single required check on `main` (ruleset "Protect main"); keep this name stable.
