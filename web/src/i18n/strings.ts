@@ -25,6 +25,10 @@ const en = {
 
   canvas: {
     title: 'Graph',
+    collapse: 'Collapse',
+    expand: 'Expand',
+    close: 'Close',
+    more: (count: number) => `+${count} more`,
     unavailable: 'WebGL is unavailable. You can still search and inspect rows.',
     hint: 'Search a value and pick a result to explore related records.',
   },

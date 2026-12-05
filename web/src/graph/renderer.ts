@@ -86,10 +86,12 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   if (store.selected) store.focus(store.selected);
   let alive = true;
   let stopStress: (() => void) | undefined;
+  let probeOnly = false;
   if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1' && new URLSearchParams(location.search).has('graph-stress')) {
+    probeOnly = new URLSearchParams(location.search).has('cards');
     void import('../mock/graph-stress').then(({ stressGraph }) => { if (alive) stopStress = stressGraph(store, renderer); });
   }
-  return () => {
+  function dispose() {
     alive = false;
     stopStress?.();
     unsubscribe();
@@ -99,5 +101,6 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     graph.off('cleared', reset);
     renderer.kill();
     store.hover(null);
-  };
+  }
+  return { renderer, moving, dispose, probeOnly };
 }

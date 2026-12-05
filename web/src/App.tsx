@@ -125,7 +125,7 @@ export function App() {
             <div>{load.message}</div>
           </div>
         ) : null}
-        <GraphCanvas store={graph} />
+        <GraphCanvas store={graph} entities={schema.entities} />
       </main>
       <DetailsPanel
         results={results}

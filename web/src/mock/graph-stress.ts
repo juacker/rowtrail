@@ -17,6 +17,13 @@ export function populateStressGraph(store: GraphStore, rowCount = 10_000) {
 }
 
 export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>) {
+  if (new URLSearchParams(location.search).has('tiers')) {
+    populateStressGraph(store, 1500);
+    store.fit();
+    const fixture = { store, renderer };
+    Object.assign(window, { cardFixture: fixture });
+    return () => { Reflect.deleteProperty(window, 'cardFixture'); };
+  }
   const cardCount = new URLSearchParams(location.search).get('cards');
   if (cardCount !== null) {
     let alive = true;

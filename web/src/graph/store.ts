@@ -3,7 +3,7 @@ import { MultiDirectedGraph } from 'graphology';
 import type { Direction, Relation, RelationKind, RowRef } from '../api';
 
 export interface Point { x: number; y: number }
-export interface RowNode extends Point { row: RowRef; label: string; target: Point; color: string; size: number }
+export interface RowNode extends Point { row: RowRef; label: string; target: Point; color: string; size: number; collapsed?: boolean }
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
 type ViewEvent = { type: 'selection' | 'hover' | 'content' } | { type: 'focus'; nodes: string[] };
 const origin = { x: 0, y: 0 };
@@ -48,7 +48,7 @@ export class GraphStore {
     }
     const anchor = parent === undefined ? undefined : this.graph.getNodeAttributes(parent);
     const center = anchor?.target ?? origin;
-    const cell = this.placement.take({ x: center.x / minimumSpacing, y: center.y / minimumSpacing });
+    const cell = this.placement.take({ x: center.x / minimumSpacing, y: center.y / minimumSpacing }, id);
     const target = { x: cell.x * minimumSpacing, y: cell.y * minimumSpacing };
     this.graph.addNode(id, { x: anchor?.x ?? target.x, y: anchor?.y ?? target.y, target, row, label: row.label, color: entityColor(row.entity), size: nodeSize });
     return id;
@@ -87,6 +87,12 @@ export class GraphStore {
     if (id === this.hovered || (id !== null && !this.graph.hasNode(id))) return;
     this.hovered = id;
     this.emit({ type: 'hover' });
+  }
+
+  nodeAtCell(x: number, y: number) { return this.placement.at(x, y); }
+
+  toggleCollapsed(id: string) {
+    this.graph.updateNodeAttribute(id, 'collapsed', value => !value);
   }
 
   focus(id: string) { if (this.graph.hasNode(id)) this.emit({ type: 'focus', nodes: [id] }); }

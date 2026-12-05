@@ -120,3 +120,26 @@ button:disabled { opacity: 0.5; cursor: default; }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'right' 'canvas' 'left'; grid-template-rows: auto auto minmax(10rem, 1fr) auto; }
   .panel-left { max-height: 30vh; }
 }
+
+.card-layer { position: absolute; inset: 0; pointer-events: none; transform-origin: 0 0; }
+.card-layer:not([data-tier=dot]) { will-change: transform; }
+.row-anchor { position: absolute; width: 0; height: 0; }
+.row-card, .row-chip {
+  position: absolute; pointer-events: auto; transform: translate(-50%, -50%) scale(var(--card-inverse));
+  background: var(--panel); border: 1px solid var(--border); border-inline-start: 3px solid var(--entity-color);
+  border-radius: 4px; padding: 6px 8px; width: 208px; line-height: 1.3;
+}
+.row-chip { width: max-content; max-width: 76px; padding: 3px 6px; }
+.row-chip:has(.row-actions) { max-width: 180px; }
+.row-card[data-selected=true], .row-chip[data-selected=true] { outline: 2px solid var(--accent); }
+.row-anchor:focus-within { z-index: 1; }
+.row-title, .row-actions button { background: transparent; border: 0; padding: 3px; color: var(--text); }
+.row-title { display: block; max-width: 100%; font-weight: 700; }
+.row-title, .row-entity, .row-card dt, .row-card dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-entity, .row-card dt, .row-card small { color: var(--muted); }
+.row-card dl { margin: 6px 0; font-size: 12px; }
+.row-card dl > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 4px; }
+.row-card dd { margin: 0; }
+.row-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.row-actions button { font-size: 12px; color: var(--accent); }
+.card-layer button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
