@@ -78,7 +78,7 @@ async fn exact_precedes_literal_prefix_across_connections() {
         .await
         .unwrap();
     assert_eq!(r.searched, 3);
-    assert!(r.truncated);
+    assert!(!r.truncated);
     assert!(r.errors.is_empty());
     let hits = to_value(&r.hits).unwrap();
     assert_eq!(
@@ -101,7 +101,8 @@ async fn limits_and_empty_query() {
     let (s, sc) = open(&path, "c").await;
     let sources = [(&s, &sc)];
     assert!(search(&sources, " \t", None).await.is_err());
-    for (limit, n) in [(None, 50), (Some(2000), 500), (Some(1), 1), (Some(0), 0)] {
+    assert!(search(&sources, "42", Some(0)).await.is_err());
+    for (limit, n) in [(None, 50), (Some(2000), 500), (Some(1), 1)] {
         let r = search(&sources, "42", limit).await.unwrap();
         assert_eq!(r.hits.len(), n);
         assert!(r.truncated);
@@ -262,6 +263,59 @@ async fn null_primary_keys_use_the_shortest_nonnullable_unique_key() {
         assert_eq!(
             to_value(hit.row.key).unwrap(),
             json!({"b":hit.row.row["b"]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn untyped_columns_match_the_bound_storage_class() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("untyped");
+    execute(&path,"CREATE TABLE un(email,name); INSERT INTO un VALUES ('a@example.org','Joseph'),('2001-02-03','ffffffff-ffff-ffff-ffff-ffffffffffff'),(42,1.25),('42','1.25');").await;
+    let (source, schema) = open(&path, "c").await;
+    for (q, col, value) in [
+        ("a@example.org", "email", json!("a@example.org")),
+        ("2001-02-03", "email", json!("2001-02-03")),
+        (
+            "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+            "name",
+            json!("ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        ),
+        ("Jos", "name", json!("Joseph")),
+        ("42", "email", json!(42)),
+        ("1.25", "name", json!(1.25)),
+    ] {
+        let r = search(&[(&source, &schema)], q, None).await.unwrap();
+        assert_eq!(r.searched, 2);
+        assert_eq!(r.hits.len(), 1, "{q}");
+        assert_eq!(r.hits[0].column, col);
+        assert_eq!(r.hits[0].row.row[col], value);
+    }
+}
+
+#[tokio::test]
+async fn uuid_spelling_passes_preserve_keyless_duplicates_under_collation() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("uuid");
+    execute(&path,"CREATE TABLE items(uuid TEXT); CREATE TABLE others(uuid TEXT COLLATE NOCASE);
+        INSERT INTO items VALUES ('ABcd0000-0000-0000-0000-000000000000'),('abcd0000-0000-0000-0000-000000000000'),('ABCD0000-0000-0000-0000-000000000000');
+        INSERT INTO others VALUES ('abcd0000-0000-0000-0000-000000000000'),('abcd0000-0000-0000-0000-000000000000');").await;
+    let (source, schema) = open(&path, "c").await;
+    for (q, count) in [
+        ("ABcd0000-0000-0000-0000-000000000000", 5),
+        ("ABCD0000-0000-0000-0000-000000000000", 4),
+    ] {
+        let r = search(&[(&source, &schema)], q, Some(count)).await.unwrap();
+        assert_eq!(r.hits.len(), count as usize);
+        assert!(!r.truncated);
+        assert!(r.errors.is_empty());
+        assert_eq!(r.searched, 2);
+        assert_eq!(
+            r.hits
+                .iter()
+                .filter(|h| h.entity == "c:main.others")
+                .count(),
+            2
         );
     }
 }

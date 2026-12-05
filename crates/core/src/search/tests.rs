@@ -57,6 +57,8 @@ fn compatible_columns_and_prefix_eligibility() {
         (Q::Text, S::Text, "TEXT", PrefixAndExact),
         (Q::Text, S::Other, "TEXT", PrefixAndExact),
         (Q::Text, S::Other, "BLOB", None),
+        (Q::Text, S::Other, "CUSTOM", None),
+        (Q::Integer, S::Other, "CUSTOM", None),
     ] {
         let col = Column {
             name: "c".into(),
@@ -69,5 +71,61 @@ fn compatible_columns_and_prefix_eligibility() {
             compatible(kind, &col) == expected,
             "{kind:?} {semantic:?} {sql_type}"
         );
+    }
+}
+
+#[tokio::test]
+async fn reads_at_most_three_columns_concurrently() {
+    use sqlx::{ConnectOptions, Executor, sqlite::SqliteConnectOptions};
+    use std::cell::Cell;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("concurrent");
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    conn.execute("CREATE TABLE t(a TEXT,b TEXT,c TEXT,d TEXT,e TEXT,f TEXT,g TEXT)")
+        .await
+        .unwrap();
+    let source = Source::connect(&format!("sqlite://{}", path.display()).parse().unwrap())
+        .await
+        .unwrap();
+    let schema = crate::infer::infer_schema("c", &source.introspect().await.unwrap());
+    let active = Cell::new(0);
+    let peak = Cell::new(0);
+    let result = search_with(
+        &[(&source, &schema)],
+        "name",
+        None,
+        async |source, query| {
+            active.set(active.get() + 1);
+            peak.set(peak.get().max(active.get()));
+            tokio::task::yield_now().await;
+            let rows = source.execute(query).await;
+            active.set(active.get() - 1);
+            rows
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.errors.is_empty());
+    assert_eq!(result.searched, 7);
+    assert_eq!(peak.get(), 3);
+}
+
+#[test]
+fn uuid_passes_only_query_distinct_spellings() {
+    for (q, expected) in [
+        ("12340000-0000-0000-0000-000000000000", 1),
+        ("ABCD0000-0000-0000-0000-000000000000", 2),
+        ("ABcd0000-0000-0000-0000-000000000000", 3),
+    ] {
+        let (kind, bound) = classify(q);
+        let passes = search_passes(kind, bound, q);
+        assert_eq!(passes.len(), expected);
+        assert!(passes.iter().all(Option::is_some));
+        assert_eq!(passes[0], Some(Value::Text(q.into())));
     }
 }

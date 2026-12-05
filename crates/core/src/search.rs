@@ -4,11 +4,11 @@ use crate::{
     query::{Predicate, ReadQuery, Value},
     row::RowRef,
     schema::{Column, Entity, Schema, Semantic},
-    source::{Source, SourceError},
+    source::{Row, Source, SourceError},
 };
 use futures_util::future::join_all;
 use serde::Serialize;
-use std::time::Instant;
+use std::{collections::HashSet, time::Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -22,8 +22,8 @@ pub enum QueryKind {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("search value is empty")]
-pub struct EmptyQuery;
+#[error("search requires a nonempty value and a positive limit")]
+pub struct InvalidSearch;
 
 fn date(s: &str) -> bool {
     let mut parts = s.split('-');
@@ -80,6 +80,22 @@ fn classify(q: &str) -> (QueryKind, Value) {
     (kind, Value::Text(q.into()))
 }
 
+// None selects the prefix pass after all equality results.
+fn search_passes(kind: QueryKind, bound: Value, q: &str) -> Vec<Option<Value>> {
+    let mut passes = vec![Some(bound)];
+    if kind == QueryKind::Uuid {
+        for form in [q.to_ascii_lowercase(), q.to_ascii_uppercase()] {
+            let form = Some(Value::Text(form));
+            if !passes.contains(&form) {
+                passes.push(form);
+            }
+        }
+    } else if kind == QueryKind::Text {
+        passes.push(None);
+    }
+    passes
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Matches {
     None,
@@ -109,6 +125,12 @@ fn compatible(kind: QueryKind, col: &Column) -> Matches {
         (QueryKind::Text, S::Name | S::Email | S::Text | S::Status | S::Other, F::Text) => {
             Matches::PrefixAndExact
         }
+        (QueryKind::Text, S::Name | S::Email | S::Text | S::Status | S::Other, F::Other)
+            if col.sql_type.trim().is_empty() =>
+        {
+            Matches::PrefixAndExact
+        }
+        (_, _, F::Other) if col.sql_type.trim().is_empty() => Matches::Exact,
         _ => Matches::None,
     }
 }
@@ -140,7 +162,7 @@ struct ColumnSearch<'a> {
     entity: &'a Entity,
     column: &'a Column,
     matches: Matches,
-    exact_values: std::collections::HashSet<String>,
+    exact_values: HashSet<String>,
     exact_count: u32,
 }
 
@@ -149,7 +171,8 @@ impl ColumnSearch<'_> {
         &self,
         predicate: Predicate,
         limit: u32,
-    ) -> Result<Vec<crate::source::Row>, SourceError> {
+        read: &impl AsyncFn(&Source, &ReadQuery) -> Result<Vec<Row>, SourceError>,
+    ) -> Result<Vec<Row>, SourceError> {
         // LIKE can stop at an embedded NUL and match an unrelated shorter value.
         if matches!(&predicate, Predicate::Prefix(_, text) if text.contains('\0')) {
             return Err(SourceError::Query(crate::source::DatabaseErrorKind::Other));
@@ -157,7 +180,7 @@ impl ColumnSearch<'_> {
         let columns = self.entity.columns.iter().map(|c| c.name.clone()).collect();
         let query = ReadQuery::rows(&self.entity.schema, &self.entity.table, columns, limit)
             .filter(predicate);
-        self.source.execute(&query).await
+        read(self.source, &query).await
     }
 }
 
@@ -165,11 +188,20 @@ pub async fn search(
     sources: &[(&Source, &Schema)],
     q: &str,
     limit: Option<u32>,
-) -> Result<SearchResult, EmptyQuery> {
+) -> Result<SearchResult, InvalidSearch> {
+    search_with(sources, q, limit, Source::execute).await
+}
+
+async fn search_with(
+    sources: &[(&Source, &Schema)],
+    q: &str,
+    limit: Option<u32>,
+    read: impl AsyncFn(&Source, &ReadQuery) -> Result<Vec<Row>, SourceError>,
+) -> Result<SearchResult, InvalidSearch> {
     let start = Instant::now();
     let q = q.trim();
-    if q.is_empty() {
-        return Err(EmptyQuery);
+    if q.is_empty() || limit == Some(0) {
+        return Err(InvalidSearch);
     }
     let (kind, bound) = classify(q);
     let limit = limit.unwrap_or(50).min(500);
@@ -199,47 +231,47 @@ pub async fn search(
             }
         }
     }
-    for prefix in [false, true] {
-        if prefix {
-            exact.retain(|job| job.matches == Matches::PrefixAndExact);
-        }
+    // One further distinct hit proves that returning the requested page cuts results.
+    let budget = limit + 1;
+    for (pass, value) in search_passes(kind, bound, q).into_iter().enumerate() {
+        exact.retain(|job| {
+            job.matches != Matches::None
+                && (value.is_some() || job.matches == Matches::PrefixAndExact)
+        });
         for batch in exact.chunks_mut(crate::source::POOL_SIZE as usize) {
-            let remaining = limit - result.hits.len() as u32;
+            let remaining = budget - result.hits.len() as u32;
             if remaining == 0 {
                 break;
             }
-            if !prefix {
+            if pass == 0 {
                 result.searched += batch.len();
             }
             let queries = batch.iter().map(|job| {
                 let name = job.column.name.clone();
-                if prefix {
-                    // Up to exact_count returned rows can overlap the first phase.
-                    job.execute(
-                        Predicate::Prefix(name, q.into()),
-                        remaining + job.exact_count,
-                    )
-                } else {
-                    job.execute(Predicate::Equal(name, bound.clone()), remaining)
-                }
+                let predicate = match &value {
+                    Some(v) => Predicate::Equal(name, v.clone()),
+                    None => Predicate::Prefix(name, q.into()),
+                };
+                job.execute(predicate, remaining + job.exact_count, &read)
             });
             let outcomes = join_all(queries).await;
             for (job, outcome) in batch.iter_mut().zip(outcomes) {
                 match outcome {
                     Ok(rows) => {
+                        let mut new_spellings = HashSet::new();
                         for row in rows {
-                            if result.hits.len() == limit as usize {
+                            if result.hits.len() == budget as usize {
                                 break;
                             }
                             let row = RowRef::from_row(job.entity, row);
-                            if job.matches == Matches::PrefixAndExact
+                            if (kind == QueryKind::Uuid || job.matches == Matches::PrefixAndExact)
                                 && let Some(s) = row.row[&job.column.name].as_str()
                             {
-                                if prefix && job.exact_values.contains(s) {
+                                if job.exact_values.contains(s) {
                                     continue;
                                 }
-                                if !prefix {
-                                    job.exact_values.insert(s.to_owned());
+                                if value.is_some() {
+                                    new_spellings.insert(s.to_owned());
                                     job.exact_count += 1;
                                 }
                             }
@@ -249,6 +281,7 @@ pub async fn search(
                                 row,
                             });
                         }
+                        job.exact_values.extend(new_spellings);
                     }
                     Err(e) => {
                         job.matches = Matches::None;
@@ -266,7 +299,8 @@ pub async fn search(
             }
         }
     }
-    result.truncated = result.hits.len() == limit as usize;
+    result.truncated = result.hits.len() > limit as usize;
+    result.hits.truncate(limit as usize);
     result.elapsed_ms = start.elapsed().as_millis();
     Ok(result)
 }
