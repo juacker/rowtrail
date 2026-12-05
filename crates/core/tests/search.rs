@@ -204,3 +204,64 @@ async fn integer_affinity_compares_integer_and_numeric_text_parameters() {
         assert_eq!(source.execute(&query).await.unwrap().len(), count);
     }
 }
+
+#[tokio::test]
+async fn every_key_finds_its_row_with_the_stored_timestamp() {
+    use rowtrail_core::query::{Predicate, ReadQuery, Value};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("keys");
+    execute(&path,"CREATE TABLE events(ts TIMESTAMP, code TEXT, email TEXT, PRIMARY KEY(ts,code)) WITHOUT ROWID;
+        INSERT INTO events VALUES ('2026-01-02 12:34:56','one','r@example.org'),('abcdefghij klm','two','r@example.org'),('2026-01-02 abc','three','r@example.org');").await;
+    let (source, schema) = open(&path, "c").await;
+    let hits = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 3);
+    for hit in hits {
+        let key = hit.row.key.unwrap();
+        assert_eq!(key.len(), 2);
+        let mut query = ReadQuery::rows("main", "events", vec!["code".into()], 2);
+        for (name, value) in &key {
+            query = query.filter(Predicate::Equal(
+                name.clone(),
+                Value::Text(value.as_str().unwrap().into()),
+            ));
+        }
+        let rows = source.execute(&query).await.unwrap();
+        assert_eq!(
+            rows,
+            vec![vec![(
+                "code".into(),
+                Value::Text(hit.row.row["code"].as_str().unwrap().into())
+            )]]
+        );
+        let expected = match hit.row.row["code"].as_str().unwrap() {
+            "one" => "2026-01-02T12:34:56",
+            "two" => "abcdefghij klm",
+            "three" => "2026-01-02 abc",
+            _ => unreachable!(),
+        };
+        assert_eq!(hit.row.row["ts"], expected);
+    }
+}
+
+#[tokio::test]
+async fn null_primary_keys_use_the_shortest_nonnullable_unique_key() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("unique");
+    execute(&path,"CREATE TABLE t(pk TEXT PRIMARY KEY, a TEXT UNIQUE, b TEXT NOT NULL UNIQUE, c TEXT NOT NULL, d TEXT NOT NULL, email TEXT, UNIQUE(c,d));
+        INSERT INTO t VALUES (NULL,'nullable1','one','x','1','r@example.org'),(NULL,'nullable2','two','x','2','r@example.org');").await;
+    let (source, schema) = open(&path, "c").await;
+    let hits = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 2);
+    for hit in hits {
+        assert_eq!(
+            to_value(hit.row.key).unwrap(),
+            json!({"b":hit.row.row["b"]})
+        );
+    }
+}

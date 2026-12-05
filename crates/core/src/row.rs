@@ -17,6 +17,17 @@ pub struct RowRef {
     pub row: Map<String, Json>,
 }
 
+fn timestamp_prefix(text: &str) -> bool {
+    let Some(prefix) = text.as_bytes().get(..12) else {
+        return false;
+    };
+    prefix.iter().enumerate().all(|(i, b)| match i {
+        4 | 7 => *b == b'-',
+        10 => *b == b' ',
+        _ => b.is_ascii_digit(),
+    })
+}
+
 fn cell(value: Value, ty: Family) -> Json {
     match value {
         Value::Null => Json::Null,
@@ -28,7 +39,7 @@ fn cell(value: Value, ty: Family) -> Json {
         Value::Float(x) => x.into(),
         Value::Text(s) if ty == Family::Json => serde_json::from_str(&s).unwrap_or(Json::String(s)),
         Value::Text(mut s) => {
-            if ty == Family::Datetime && s.as_bytes().get(10) == Some(&b' ') {
+            if ty == Family::Datetime && timestamp_prefix(&s) {
                 s.replace_range(10..11, "T");
             }
             s.into()
@@ -42,11 +53,6 @@ fn cell(value: Value, ty: Family) -> Json {
 impl RowRef {
     /// Assemble a row projected in schema column order.
     pub fn from_row(entity: &Entity, values: Row) -> Self {
-        let row: Map<_, _> = values
-            .into_iter()
-            .zip(&entity.columns)
-            .map(|((name, value), col)| (name, cell(value, family(&col.sql_type))))
-            .collect();
         let key = [&entity.primary_key, &entity.unique_key]
             .into_iter()
             .filter(|cols| !cols.is_empty())
@@ -55,11 +61,25 @@ impl RowRef {
                     .map(|name| {
                         Some((
                             name.clone(),
-                            row.get(name).filter(|v| !v.is_null())?.clone(),
+                            cell(
+                                values
+                                    .iter()
+                                    .find(|(column, value)| {
+                                        column == name && *value != Value::Null
+                                    })?
+                                    .1
+                                    .clone(),
+                                Family::Other,
+                            ),
                         ))
                     })
                     .collect()
             });
+        let row: Map<_, _> = values
+            .into_iter()
+            .zip(&entity.columns)
+            .map(|((name, value), col)| (name, cell(value, family(&col.sql_type))))
+            .collect();
         let label = entity
             .label_column
             .as_ref()
