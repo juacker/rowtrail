@@ -10,7 +10,7 @@ decimals → string, native JSON → JSON value.
 - `connection_id`: short server-generated string (e.g. "c1").
 - `entity_id`: `"<connection_id>:<schema>.<table>"` (for SQLite, schema = "main").
 - `relation_id`: stable server-generated string, e.g. `"c1:fk:orders.user_id->users.id"`.
-  Entity and relation IDs are opaque strings. Clients must use the returned IDs without building or parsing them.
+- Entity and relation IDs are opaque strings. Clients must use the returned IDs without building or parsing them.
   Within each component, `%`, `:`, `.`, `,`, `-`, and `>` are encoded as `%25`, `%3A`, `%2E`, `%2C`, `%2D`, and `%3E`, respectively.
   For example, the table `we.ird-na,me>` has entity ID `c1:main.we%2Eird%2Dna%2Cme%3E` on SQLite connection `c1`.
 - `RowKey`: object `{ <pk_col>: value, ... }` with the primary key values (or the columns of a unique
