@@ -248,6 +248,28 @@ async fn every_key_finds_its_row_with_the_stored_timestamp() {
 }
 
 #[tokio::test]
+async fn infinite_primary_keys_produce_keyless_hits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("infinities");
+    execute(
+        &path,
+        "CREATE TABLE t(k REAL PRIMARY KEY, email TEXT);
+         INSERT INTO t VALUES (9e999, 'r@example.org'), (-9e999, 'r@example.org');",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    let result = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap();
+    assert!(result.errors.is_empty());
+    assert_eq!(result.hits.len(), 2);
+    for hit in result.hits {
+        assert_eq!(hit.row.key, None);
+        assert_eq!(hit.row.row.get("k"), Some(&serde_json::Value::Null));
+    }
+}
+
+#[tokio::test]
 async fn null_primary_keys_use_the_shortest_nonnullable_unique_key() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("unique");

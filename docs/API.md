@@ -79,14 +79,14 @@ Body `{ "name"?: string, "url": string }`. Supported URLs:
 ### `GET /api/schema` → `Schema` (all connections combined)
 
 ### `POST /api/search`
-Body `{ "q": string, "limit"?: number (default 50, max 500), "connections"?: string[] }`
+Body `{ "q": string, "limit"?: number (minimum 1, default 50, values above 500 clamp to 500, 0 is invalid), "connections"?: string[] }`
 →
 ```ts
 {
   query_kind: "email"|"uuid"|"integer"|"number"|"date"|"text";
   hits: { entity: string; column: string; row: RowRef }[];
   searched: number;         // number of columns queried
-  truncated: boolean;       // limit reached
+  truncated: boolean;       // more hits exist than were returned; false when all hits exactly fill the limit
   elapsed_ms: number;
   errors: { entity: string; column: string; message: string }[];  // partial failures (e.g. timeout)
 }

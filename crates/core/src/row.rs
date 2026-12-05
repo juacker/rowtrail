@@ -59,19 +59,9 @@ impl RowRef {
             .find_map(|cols| {
                 cols.iter()
                     .map(|name| {
-                        Some((
-                            name.clone(),
-                            cell(
-                                values
-                                    .iter()
-                                    .find(|(column, value)| {
-                                        column == name && *value != Value::Null
-                                    })?
-                                    .1
-                                    .clone(),
-                                Family::Other,
-                            ),
-                        ))
+                        let (_, value) = values.iter().find(|(column, _)| column == name)?;
+                        let component = cell(value.clone(), Family::Other);
+                        (!component.is_null()).then(|| (name.clone(), component))
                     })
                     .collect()
             });
