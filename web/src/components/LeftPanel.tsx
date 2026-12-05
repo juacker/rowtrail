@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ConnectionInfo, Schema } from '../api';
 import { strings } from '../i18n/strings';
 
@@ -6,20 +6,43 @@ interface Props {
   connections: ConnectionInfo[];
   schema: Schema;
   busy: boolean;
+  catalogError: string | null;
+  onRetry: () => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
 }
 
-export function LeftPanel({ connections, schema, busy, onAdd, onRemove }: Props) {
+export function LeftPanel({ connections, schema, busy, catalogError, onRetry, onAdd, onRemove }: Props) {
   const s = strings.connections;
+  const panel = useRef<HTMLElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<number | 'add' | null>(null);
+  useLayoutEffect(() => {
+    const target = returnFocus.current;
+    if (busy || target === null) return;
+    const next = target === 'add' ? null : panel.current?.querySelectorAll<HTMLButtonElement>('.conn-toggle')[target];
+    (next ?? addButton.current)?.focus();
+    returnFocus.current = null;
+  }, [busy, connections]);
   return (
-    <aside className="panel panel-left" aria-label={s.title}>
+    <aside ref={panel} className="panel panel-left" aria-label={s.title}>
       <h2 className="panel-title">{s.title}</h2>
-      {connections.length > 0 && <button className="link" disabled={busy} onClick={onAdd}>{s.add}</button>}
+      {connections.length > 0 && <button ref={addButton} className="link" disabled={busy} onClick={() => {
+        returnFocus.current = 'add';
+        onAdd();
+      }}>{s.add}</button>}
       {connections.length === 0 ? <p className="muted">{s.empty}</p> : null}
+      {catalogError && <div className="banner banner-error" role="alert">
+        <strong>{s.refreshFailed}</strong>
+        <p>{catalogError}</p>
+        <button type="button" disabled={busy} onClick={onRetry}>{s.retry}</button>
+      </div>}
       <ul className="conn-list">
-        {connections.map((connection) => (
-          <ConnectionRow key={connection.id} connection={connection} schema={schema} busy={busy} onRemove={onRemove} />
+        {connections.map((connection, index) => (
+          <ConnectionRow key={connection.id} connection={connection} schema={schema} busy={busy} onRemove={(id) => {
+            returnFocus.current = index;
+            onRemove(id);
+          }} />
         ))}
       </ul>
     </aside>
@@ -57,7 +80,10 @@ function ConnectionRow({ connection: c, schema, busy, onRemove }: Pick<Props, 's
           {entities.map((e) => (
             <li key={e.id} className="entity" title={`${e.schema}.${e.table}`}>
               <span>{e.display_name}</span>
-              <span className="muted small">{s.rows(e.row_estimate)}</span>
+              <span className="muted small">
+                {e.row_estimate === null && <span className="sr-only">{s.unknownRows}</span>}
+                <span aria-hidden={e.row_estimate === null}>{s.rows(e.row_estimate)}</span>
+              </span>
             </li>
           ))}
         </ul>

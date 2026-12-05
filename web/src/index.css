@@ -59,6 +59,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .panel-title { font-size: 15px; margin: 4px 0 8px; word-break: break-word; }
 .section-title { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 16px 0 6px; }
 .muted { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .small { font-size: 12px; }
 
 .badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; }

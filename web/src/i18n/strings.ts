@@ -16,6 +16,9 @@ const en = {
   connections: {
     title: 'Connections',
     empty: 'No connections yet.',
+    refreshFailed: 'Could not refresh the connections panel.',
+    retry: 'Retry refresh',
+    unknownRows: 'Row count unknown',
     first: 'Connect your first database',
     intro: 'Open a SQLite database to explore its tables and rows.',
     add: 'Add connection',
@@ -38,7 +41,7 @@ const en = {
     readOnlyEnforced: 'Read-only session',
     readOnlyNotEnforced: 'Not read-only',
     userCanWrite: 'This user could write',
-    rows: (n: number | null) => (n === null ? '? rows' : `${n.toLocaleString('en-US')} rows`),
+    rows: (n: number | null) => (n === null ? '—' : `${n.toLocaleString('en-US')} rows`),
   },
 
   canvas: {

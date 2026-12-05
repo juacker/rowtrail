@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, isInaccessible, render, screen, within } from '@testing-library/react';
+import { act, cleanup, isInaccessible, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -144,6 +144,93 @@ it.each([
   await user.keyboard(' ');
   expect(row.getByRole('button', { name: 'Books', expanded: true })).toBe(toggle);
   expect(isInaccessible(row.getByText('People'))).toBe(false);
+});
+
+const privateUrl = 'postgres://reader:p%40ss%2Fword@db.invalid/books';
+
+it.each([
+  ['full URL', privateUrl, `Rejected ${privateUrl}`],
+  ['standalone password', privateUrl, 'Rejected p@ss/word'],
+  ['normalized URL', privateUrl, 'Rejected POSTGRES://reader:p%40ss%2fword@DB.INVALID/books'],
+  ['encoded password', privateUrl, 'Rejected p%40ss%2fword'],
+  ['query password', 'postgres://db.invalid/books?password=p%40ss%2Fword', 'Rejected p@ss/word'],
+])('redacts a %s in a connection error', async (_, url, message) => {
+  const { user } = open((path, init) => init.method === 'POST'
+    ? Response.json({ error: { code: 'connect_failed', message } }, { status: 502 })
+    : Response.json(path === '/api/schema' ? schema : []));
+  await user.type(await screen.findByLabelText('Connection URL'), url);
+  await user.click(screen.getByRole('button', { name: 'Add connection' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('•••');
+  expect(document.body.innerHTML).not.toMatch(/db\.invalid|p(?:@|%40)ss(?:\/|%2f)word/i);
+});
+
+it.each(['add', 'remove'])('retries the catalog refresh after a successful %s without repeating the action', async (action) => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const other = { ...info, id: 'c2', name: 'Movies' };
+  let connections = action === 'add' ? [info] : [info, other];
+  let writes = 0;
+  let failRefresh = true;
+  const { user, fetch } = open((path, init) => {
+    if (init.method === 'POST') { writes++; connections = [info, other]; return Response.json(other, { status: 201 }); }
+    if (init.method === 'DELETE') { writes++; connections = [info]; return new Response(null, { status: 204 }); }
+    if (path === '/api/schema') {
+      if (writes && failRefresh) return Response.json({ error: { code: 'unavailable', message: 'Try again later' } }, { status: 503 });
+      return Response.json(schema);
+    }
+    return Response.json(connections);
+  });
+  await screen.findByText('Books');
+  if (action === 'add') {
+    await user.click(screen.getByRole('button', { name: 'Add connection' }));
+    await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db');
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Add connection' }));
+  } else {
+    await user.click(screen.getByRole('button', { name: 'Remove Movies' }));
+  }
+  const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
+  expect((await panel.findByRole('alert')).textContent).toContain('Try again later');
+  expect(panel.queryByRole('button', { name: 'Movies' }) !== null).toBe(action === 'add');
+  expect(screen.getByRole<HTMLInputElement>('searchbox').disabled).toBe(false);
+  failRefresh = false;
+  const prior = fetch.mock.calls.length;
+  await user.click(panel.getByRole('button', { name: 'Retry refresh' }));
+  await waitFor(() => expect(panel.queryByRole('alert')).toBeNull());
+  expect(fetch.mock.calls.slice(prior).map(([path]) => path)).toEqual(['/api/connections', '/api/schema']);
+  expect(writes).toBe(1);
+});
+
+it('moves keyboard focus into the add form and to a neighbour or Add after removal', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  let connections = [info, { ...info, id: 'c2', name: 'Movies' }, { ...info, id: 'c3', name: 'Albums' }];
+  const { user } = open((path, init) => {
+    if (init.method === 'DELETE') {
+      connections = connections.filter((c) => !path.endsWith(`/${c.id}`));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(path === '/api/schema' ? schema : connections);
+  });
+  const add = await screen.findByRole('button', { name: 'Add connection' });
+  add.focus();
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(screen.getByLabelText('Connection name (optional)'));
+  screen.getByRole('button', { name: 'Cancel' }).focus();
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(add);
+  for (const [remove, next] of [['Movies', 'Albums'], ['Albums', 'Add connection']] as const) {
+    screen.getByRole('button', { name: `Remove ${remove}` }).focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: next })));
+  }
+});
+
+it('labels a missing row estimate and preserves a zero estimate', async () => {
+  const entities = [null, 0].map((row_estimate, i) => ({ id: `c1:main.t${i}`, connection_id: 'c1', display_name: `Table ${i}`, row_estimate }));
+  open((path) => Response.json(path === '/api/schema' ? { ...schema, entities } : [info]));
+  const dash = await screen.findByText('—');
+  expect(isInaccessible(dash)).toBe(true);
+  const entity = within(dash.closest('li')!);
+  expect(isInaccessible(entity.getByText('Row count unknown'))).toBe(false);
+  expect(isInaccessible(screen.getByText('0 rows'))).toBe(false);
 });
 
 it('confirms removal, drops only matching graph nodes, and refreshes both catalog endpoints', async () => {

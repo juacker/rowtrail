@@ -25,6 +25,30 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function redactConnectionError(message: string, url: string): string {
+  let redacted = message.replaceAll(url, '•••');
+  try {
+    const parsed = URL.canParse(url) ? new URL(url) : null;
+    if (!parsed && url.includes('@')) return '•••';
+    const passwords = new Set<string>();
+    if (parsed?.password) {
+      passwords.add(parsed.password);
+      passwords.add(decodeURIComponent(parsed.password));
+    }
+    for (const [key, value] of parsed?.searchParams ?? []) {
+      if (value && /^(password|pwd)$/i.test(key)) passwords.add(value);
+    }
+    for (const password of passwords) redacted = redacted.replaceAll(password, '•••');
+    // Drivers may normalize a URL or use different percent escapes in a password.
+    const decoded = redacted.replace(/(?:%[0-9a-f]{2})+/gi, decodeURIComponent);
+    if (/\b[a-z][a-z0-9+.-]*:\/\//i.test(decoded)) return '•••';
+    for (const password of passwords) if (decoded.includes(password)) return '•••';
+    return redacted;
+  } catch {
+    return '•••';
+  }
+}
+
 export function App() {
   const [session, setSession] = useState(0);
   useEffect(() => {
@@ -47,6 +71,7 @@ function Explorer() {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const activeSearch = useRef<AbortController | null>(null);
   const searchGeneration = useRef(0);
   const [searching, setSearching] = useState(false);
@@ -82,8 +107,19 @@ function Explorer() {
       const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
       setConnections(conns);
       setSchema(sch);
+      setCatalogError(null);
     } catch (e) {
-      setLoad({ status: 'error', message: errorMessage(e) });
+      setCatalogError(errorMessage(e));
+    }
+  }
+
+  async function retryCatalog() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await refreshCatalog();
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -92,12 +128,13 @@ function Explorer() {
     setSaving(true);
     setConnectionError(null);
     try {
-      await api.addConnection(body);
+      const added = await api.addConnection(body);
+      setConnections((current) => [...current, added]);
       await refreshCatalog();
       setEditing(false);
     } catch (e) {
       const message = e instanceof ApiError && (e.code === 'unsupported_url' || e.code === 'connect_failed') ? e.message : errorMessage(e);
-      setConnectionError(message.replaceAll(body.url, '•••'));
+      setConnectionError(redactConnectionError(message, body.url));
     } finally {
       setSaving(false);
     }
@@ -109,6 +146,7 @@ function Explorer() {
     setActionError(null);
     try {
       await api.deleteConnection(id);
+      setConnections((current) => current.filter((connection) => connection.id !== id));
       for (const node of graph.graph.filterNodes((_, { row }) => row.entity.startsWith(`${id}:`))) graph.remove(node);
       ++searchGeneration.current;
       activeSearch.current?.abort();
@@ -181,6 +219,7 @@ function Explorer() {
       <title>{strings.appName}</title>
       <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
       <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready' || editing}
+        catalogError={catalogError} onRetry={() => void retryCatalog()}
         onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">
         {load.status === 'error' ? (

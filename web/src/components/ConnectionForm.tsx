@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { AddConnectionRequest } from '../api';
 import { strings } from '../i18n/strings';
 
@@ -14,6 +14,14 @@ export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props
   const s = strings.connections;
   const heading = useId();
   const urlInput = useRef<HTMLInputElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const needsFocus = useRef(true);
+  useEffect(() => {
+    if (!busy && needsFocus.current) {
+      nameInput.current?.focus();
+      needsFocus.current = false;
+    }
+  }, [busy]);
   return (
     <section className="connection-editor" aria-labelledby={heading}>
       <h1 id={heading}>{first ? s.first : s.add}</h1>
@@ -28,7 +36,7 @@ export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props
         input.value = '';
         onSubmit(name ? { name, url } : { url });
       }}>
-        <label>{s.name}<input name="name" disabled={busy} /></label>
+        <label>{s.name}<input ref={nameInput} name="name" disabled={busy} /></label>
         <label>{s.url}<input ref={urlInput} type="text" required disabled={busy} spellCheck={false} autoComplete="off" /></label>
         {error && <div role="alert" className="banner-error banner">{error}</div>}
         <div className="form-actions">
