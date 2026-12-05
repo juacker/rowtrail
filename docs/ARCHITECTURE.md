@@ -59,7 +59,9 @@ rowtrail/
 - Connection strings are never returned to the frontend nor written to logs (passwords masked).
 
 ## Intelligence (MVP)
-- **Entities:** tables only; views are not included in the MVP.
+- **Entities:** tables only; views are not included in the MVP. Virtual tables that Rowtrail's SQLite build cannot open
+  (for example, because their module or tokenizer is unavailable) are omitted, along with foreign keys
+  that reference them.
 - **Relations:** real foreign keys (`kind: "fk"`), plus relations inferred from naming conventions
   (`user_id` / `userId` / `UserID` → `users.id`, singular/plural) with compatible types (`kind: "inferred"`, `confidence`).
 - **Semantic column types:** by name + SQL type: `email`, `url`, `uuid`, `datetime`, `money`,
