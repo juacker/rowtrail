@@ -84,6 +84,7 @@ fn only_single_plain_reads_are_accepted() {
         "SELECT 1; DROP TABLE t",
         "WITH x AS (DELETE FROM t RETURNING x) SELECT * FROM x",
         "SELECT * FROM (WITH x AS (DELETE FROM t RETURNING x) SELECT * FROM x) s",
+        "SELECT * FROM a JOIN (b JOIN series(1) AS c ON b.id = c.id) ON a.id = b.id",
         "SELECT 1 INTO t",
         "SELECT 1 UNION SELECT 1 INTO t",
         "SELECT * FROM t FOR UPDATE",
