@@ -164,6 +164,7 @@ fn entity(connection: &str, table: &RawTable) -> Entity {
             label = Some((rank, &col.name));
         }
         columns.push(Column {
+            mixed_integer_text_storage: col.mixed_integer_text_storage,
             name: col.name.clone(),
             sql_type: col.sql_type.clone(),
             nullable: col.nullable,

@@ -1,10 +1,11 @@
-use super::{CheckedRead, Session};
+use super::{CheckedRead, Session, query_error};
 use crate::query::sqlite_catalog::CatalogPage;
 use crate::query::{Direction, MAX_ROWS, Predicate, ReadQuery, Value};
 use crate::schema::{RawColumn, RawForeignKey, RawTable};
 use crate::source::{DatabaseErrorKind, Row, SourceError};
 use sqlx::{Connection, SqliteConnection};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::CString;
 use std::time::{Duration, Instant};
 
 fn invalid_catalog() -> SourceError {
@@ -82,6 +83,24 @@ impl Snapshot<'_> {
         } else {
             HashMap::new()
         };
+        let strict_tables = self
+            .pages(0, |offset| {
+                CheckedRead::rows(
+                    &ReadQuery::rows("temp", "pragma_table_list", vec!["name".into()], MAX_ROWS)
+                        .filter(Predicate::Equal(
+                            "schema".into(),
+                            Value::Text("main".into()),
+                        ))
+                        .filter(Predicate::Equal("strict".into(), Value::Integer(1)))
+                        .order_by("name", Direction::Asc)
+                        .offset(offset),
+                )
+            })
+            .await?;
+        let strict_names = strict_tables
+            .iter()
+            .map(|row| text(&row[0].1))
+            .collect::<Result<HashSet<_>, _>>()?;
         for (name, rootpage) in entries {
             if name.to_ascii_lowercase().starts_with("sqlite_") {
                 continue;
@@ -107,8 +126,13 @@ impl Snapshot<'_> {
                 );
             }
             tables.push(
-                self.table(name, columns, stats.remove(name).unwrap_or_default())
-                    .await?,
+                self.table(
+                    name,
+                    columns,
+                    stats.remove(name).unwrap_or_default(),
+                    strict_names.contains(name),
+                )
+                .await?,
             );
         }
         resolve_foreign_keys(&mut tables);
@@ -156,11 +180,42 @@ impl Snapshot<'_> {
         }
         Ok(stats)
     }
+    // table_xinfo returns an empty string for both absent and explicitly empty type names.
+    #[expect(unsafe_code)]
+    async fn has_no_declared_type(
+        &mut self,
+        table: &str,
+        column: &str,
+    ) -> Result<bool, SourceError> {
+        let table = CString::new(table).map_err(|_| invalid_catalog())?;
+        let column = CString::new(column).map_err(|_| invalid_catalog())?;
+        let mut handle = self.conn.lock_handle().await.map_err(query_error)?;
+        let mut decl = std::ptr::null();
+        // SAFETY: the guard owns the connection, both names are live C strings and decl is writable.
+        let rc = unsafe {
+            libsqlite3_sys::sqlite3_table_column_metadata(
+                handle.as_raw_handle().as_ptr(),
+                c"main".as_ptr(),
+                table.as_ptr(),
+                column.as_ptr(),
+                &mut decl,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != libsqlite3_sys::SQLITE_OK {
+            return Err(invalid_catalog());
+        }
+        Ok(decl.is_null())
+    }
     async fn table(
         &mut self,
         name: &str,
         columns: Vec<Row>,
         mut stats: HashMap<Option<String>, u64>,
+        strict: bool,
     ) -> Result<RawTable, SourceError> {
         let mut table = RawTable {
             schema: "main".into(),
@@ -182,9 +237,23 @@ impl Snapshot<'_> {
             if pos > 0 {
                 pk.insert(pos, column.to_owned());
             }
+            let sql_type = text(&row[1].1)?;
+            let mixed_integer_text_storage = if sql_type.is_empty() {
+                self.has_no_declared_type(name, column).await?
+            } else if strict {
+                sql_type.eq_ignore_ascii_case("ANY")
+            } else {
+                let ty = sql_type.to_ascii_uppercase();
+                // INT and text affinities take precedence over BLOB in compound type names.
+                ty.contains("BLOB")
+                    && !["INT", "CHAR", "CLOB", "TEXT"]
+                        .iter()
+                        .any(|part| ty.contains(part))
+            };
             table.columns.push(RawColumn {
+                mixed_integer_text_storage,
                 name: column.into(),
-                sql_type: text(&row[1].1)?.into(),
+                sql_type: sql_type.into(),
                 nullable: integer(&row[2].1)? == 0,
             });
         }

@@ -86,7 +86,7 @@ Body `{ "q": string, "limit"?: number (minimum 1, default 50, values above 500 c
   query_kind: "email"|"uuid"|"integer"|"number"|"date"|"text";
   hits: { entity: string; column: string; row: RowRef }[];
   searched: number;         // number of columns queried
-  truncated: boolean;       // more hits exist than were returned; false when all hits exactly fill the limit
+  truncated: boolean;       // completed queries found more hits than returned. See errors for failed column queries.
   elapsed_ms: number;
   errors: { entity: string; column: string; message: string }[];  // partial failures (e.g. timeout)
 }

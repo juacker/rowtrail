@@ -8,6 +8,7 @@ fn table(name: &str, columns: &[(&str, &str)], pk: &[&str]) -> RawTable {
         columns: columns
             .iter()
             .map(|(name, ty)| RawColumn {
+                mixed_integer_text_storage: ty.is_empty(),
                 name: (*name).into(),
                 sql_type: (*ty).into(),
                 nullable: !pk.contains(name),

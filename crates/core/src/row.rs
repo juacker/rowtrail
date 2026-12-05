@@ -28,10 +28,12 @@ fn timestamp_prefix(text: &str) -> bool {
     })
 }
 
+const MAX_EXACT_INTEGER: u64 = 1 << 53;
+
 fn cell(value: Value, ty: Family) -> Json {
     match value {
         Value::Null => Json::Null,
-        Value::Integer(i) if i.unsigned_abs() > 1 << 53 || ty == Family::Decimal => {
+        Value::Integer(i) if i.unsigned_abs() > MAX_EXACT_INTEGER || ty == Family::Decimal => {
             i.to_string().into()
         }
         Value::Integer(i) => i.into(),
@@ -59,8 +61,19 @@ impl RowRef {
             .find_map(|cols| {
                 cols.iter()
                     .map(|name| {
-                        let (_, value) = values.iter().find(|(column, _)| column == name)?;
+                        let ((_, value), column) = values
+                            .iter()
+                            .zip(&entity.columns)
+                            .find(|((n, _), _)| n == name)?;
                         let component = cell(value.clone(), Family::Other);
+                        if column.mixed_integer_text_storage
+                            && let Some(s) = component.as_str()
+                            && let Ok(i) = s.parse::<i64>()
+                            && i.unsigned_abs() > MAX_EXACT_INTEGER
+                            && i.to_string() == s
+                        {
+                            return None;
+                        }
                         (!component.is_null()).then(|| (name.clone(), component))
                     })
                     .collect()

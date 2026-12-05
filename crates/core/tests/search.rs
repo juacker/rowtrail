@@ -248,6 +248,116 @@ async fn every_key_finds_its_row_with_the_stored_timestamp() {
 }
 
 #[tokio::test]
+async fn mixed_storage_big_integer_and_text_keys_are_ambiguous() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("mixed");
+    execute(&path, "CREATE TABLE untyped(k PRIMARY KEY, email TEXT);
+        CREATE TABLE blobs(k BLOB PRIMARY KEY, email TEXT);
+        CREATE TABLE anything(k ANY PRIMARY KEY, email TEXT) STRICT;
+        INSERT INTO untyped VALUES (9007199254740993,'r@example.org'),('9007199254740993','r@example.org');
+        INSERT INTO blobs SELECT * FROM untyped;
+        INSERT INTO anything SELECT * FROM untyped;").await;
+    let (source, schema) = open(&path, "c").await;
+    let result = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap();
+    assert!(result.errors.is_empty());
+    for table in ["untyped", "blobs", "anything"] {
+        let hits: Vec<_> = result
+            .hits
+            .iter()
+            .filter(|h| h.entity == format!("c:main.{table}"))
+            .collect();
+        assert_eq!(hits.len(), 2);
+        for hit in hits {
+            assert_eq!(hit.row.key, None, "{table}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn integer_affinity_retains_big_integer_keys() {
+    use rowtrail_core::query::{Predicate, ReadQuery, Value};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("integers");
+    execute(
+        &path,
+        "CREATE TABLE integers(k INTEGER PRIMARY KEY, email TEXT);
+        CREATE TABLE numeric_keys(k NUMERIC PRIMARY KEY, email TEXT);
+        CREATE TABLE ordinary_any(k ANY PRIMARY KEY, email TEXT);
+        CREATE TABLE explicit_empty(k \"\" PRIMARY KEY, email TEXT);
+        INSERT INTO integers VALUES ('9007199254740993','r@example.org');
+        INSERT INTO numeric_keys VALUES ('9007199254740993','r@example.org');
+        INSERT INTO explicit_empty SELECT * FROM integers;
+        INSERT INTO ordinary_any VALUES ('9007199254740993','r@example.org');",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    let result = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap();
+    assert!(result.errors.is_empty());
+    assert_eq!(result.hits.len(), 4);
+    for hit in result.hits {
+        let key = hit.row.key.unwrap();
+        assert_eq!(key["k"], "9007199254740993");
+        let table = hit.entity.strip_prefix("c:main.").unwrap();
+        let query = ReadQuery::rows("main", table, vec!["k".into()], 2).filter(Predicate::Equal(
+            "k".into(),
+            Value::Text(key["k"].as_str().unwrap().into()),
+        ));
+        assert_eq!(
+            source.execute(&query).await.unwrap(),
+            vec![vec![("k".into(), Value::Integer(9007199254740993))]]
+        );
+    }
+}
+
+#[tokio::test]
+async fn integral_real_and_integer_keys_round_trip() {
+    use rowtrail_core::query::{Predicate, ReadQuery, Value};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("numeric");
+    execute(
+        &path,
+        "CREATE TABLE reals(k PRIMARY KEY, email TEXT);
+        CREATE TABLE integers(k PRIMARY KEY, email TEXT);
+        INSERT INTO reals VALUES (1.0, 'r@example.org');
+        INSERT OR IGNORE INTO reals VALUES (1, 'other@example.org');
+        INSERT INTO integers VALUES (1, 'r@example.org');
+        INSERT OR IGNORE INTO integers VALUES (1.0, 'other@example.org');",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    let result = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap();
+    assert_eq!(result.hits.len(), 2);
+    for hit in result.hits {
+        let table = hit.entity.strip_prefix("c:main.").unwrap();
+        let stored = source
+            .execute(&ReadQuery::rows("main", table, vec!["k".into()], 2))
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1, "equal integer and real keys must conflict");
+        let key = hit.row.key.unwrap();
+        let literal = key["k"].to_string();
+        let (expected, value) = match table {
+            "reals" => ("1.0", Value::Float(key["k"].as_f64().unwrap())),
+            "integers" => ("1", Value::Integer(key["k"].as_i64().unwrap())),
+            _ => unreachable!(),
+        };
+        assert_eq!(literal, expected);
+        let query = ReadQuery::rows("main", table, vec!["k".into()], 2)
+            .filter(Predicate::Equal("k".into(), value.clone()));
+        assert_eq!(
+            source.execute(&query).await.unwrap(),
+            vec![vec![("k".into(), value)]]
+        );
+    }
+}
+
+#[tokio::test]
 async fn infinite_primary_keys_produce_keyless_hits() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("infinities");

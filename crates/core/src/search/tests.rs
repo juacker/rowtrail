@@ -61,6 +61,7 @@ fn compatible_columns_and_prefix_eligibility() {
         (Q::Integer, S::Other, "CUSTOM", None),
     ] {
         let col = Column {
+            mixed_integer_text_storage: sql_type.is_empty(),
             name: "c".into(),
             sql_type: sql_type.into(),
             semantic,
