@@ -20,7 +20,7 @@ import type {
 import { classifyQuery } from './classify';
 import { buildDataset, MOCK_DATASET_MARKER, SLOW_ENTITIES, type MockConnection, type MockDataset, type MockRow, type MockTable } from './dataset';
 
-export const MOCK_TOKEN = 'rowtrail-browser-mock';
+export const MOCK_TOKEN = import.meta.env.VITE_DEV_TOKEN || 'rowtrail-browser-mock';
 
 export interface MockOptions {
   token?: string;
@@ -370,3 +370,6 @@ export function createMockFetch(opts: MockOptions = {}): FetchFn {
     return server.handle(method, url.pathname, body);
   };
 }
+
+// Keep connections for the lifetime of the tab, including token changes.
+export const mockFetch = createMockFetch();
