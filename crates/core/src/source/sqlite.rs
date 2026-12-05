@@ -542,6 +542,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn last_wal_reader_preserves_uncheckpointed_frames() {
+        let (dir, path, mut writer) = fixture().await;
+        writer.execute("PRAGMA journal_mode=WAL").await.unwrap();
+        let main_before = fs::read(&path).unwrap();
+
+        // Hold the original snapshot so the writer cannot checkpoint its final insert on close.
+        let mut reader = SqliteConnectOptions::new()
+            .filename(&path)
+            .read_only(true)
+            .connect()
+            .await
+            .unwrap();
+        reader.execute("BEGIN").await.unwrap();
+        let original: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+            .fetch_one(&mut reader)
+            .await
+            .unwrap();
+        assert_eq!(original, 3);
+        writer
+            .execute("INSERT INTO t (id) VALUES (4)")
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        reader.close().await.unwrap();
+
+        let wal_path = dir.path().join("fixture.db-wal");
+        let wal_before = fs::read(&wal_path).unwrap();
+        assert!(!wal_before.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), main_before);
+        let session = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        let rows = session
+            .execute(&ReadQuery::count("main", "t"))
+            .await
+            .unwrap();
+        assert_eq!(rows[0][0].1, Value::Integer(4));
+        session.pool.close().await;
+
+        assert_eq!(fs::read(path).unwrap(), main_before);
+        assert_eq!(fs::read(wal_path).unwrap(), wal_before);
+        assert!(dir.path().join("fixture.db-shm").exists());
+    }
+
+    #[tokio::test]
     async fn wal_reads_committed_frames_then_checkpointed_database() {
         let (dir, path, mut writer) = fixture().await;
         writer.execute("PRAGMA journal_mode=WAL").await.unwrap();
