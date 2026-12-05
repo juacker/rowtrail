@@ -8,6 +8,7 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
+use std::collections::HashMap;
 
 #[derive(Debug, Serialize)]
 pub struct RowRef {
@@ -53,18 +54,21 @@ fn cell(value: Value, ty: Family) -> Json {
 }
 
 impl RowRef {
-    /// Assemble a row projected in schema column order.
+    /// Assemble the projected columns of a row.
     pub fn from_row(entity: &Entity, values: Row) -> Self {
+        let columns: HashMap<_, _> = entity
+            .columns
+            .iter()
+            .map(|col| (col.name.as_str(), col))
+            .collect();
         let key = [&entity.primary_key, &entity.unique_key]
             .into_iter()
             .filter(|cols| !cols.is_empty())
             .find_map(|cols| {
                 cols.iter()
                     .map(|name| {
-                        let ((_, value), column) = values
-                            .iter()
-                            .zip(&entity.columns)
-                            .find(|((n, _), _)| n == name)?;
+                        let (_, value) = values.iter().find(|(column, _)| column == name)?;
+                        let column = columns.get(name.as_str())?;
                         let component = cell(value.clone(), Family::Other);
                         if column.mixed_integer_text_storage
                             && let Some(s) = component.as_str()
@@ -80,8 +84,12 @@ impl RowRef {
             });
         let row: Map<_, _> = values
             .into_iter()
-            .zip(&entity.columns)
-            .map(|((name, value), col)| (name, cell(value, family(&col.sql_type))))
+            .map(|(name, value)| {
+                let ty = columns
+                    .get(name.as_str())
+                    .map_or(Family::Other, |col| family(&col.sql_type));
+                (name, cell(value, ty))
+            })
             .collect();
         let label = entity
             .label_column

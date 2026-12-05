@@ -253,8 +253,10 @@ async fn mixed_storage_big_integer_and_text_keys_are_ambiguous() {
     let path = dir.path().join("mixed");
     execute(&path, "CREATE TABLE untyped(k PRIMARY KEY, email TEXT);
         CREATE TABLE blobs(k BLOB PRIMARY KEY, email TEXT);
+        CREATE TABLE explicit_empty(k \"\" PRIMARY KEY, email TEXT);
         CREATE TABLE anything(k ANY PRIMARY KEY, email TEXT) STRICT;
         INSERT INTO untyped VALUES (9007199254740993,'r@example.org'),('9007199254740993','r@example.org');
+        INSERT INTO explicit_empty VALUES (9007199254740993,'r@example.org');
         INSERT INTO blobs SELECT * FROM untyped;
         INSERT INTO anything SELECT * FROM untyped;").await;
     let (source, schema) = open(&path, "c").await;
@@ -262,16 +264,51 @@ async fn mixed_storage_big_integer_and_text_keys_are_ambiguous() {
         .await
         .unwrap();
     assert!(result.errors.is_empty());
-    for table in ["untyped", "blobs", "anything"] {
+    for (table, count) in [
+        ("untyped", 2),
+        ("blobs", 2),
+        ("anything", 2),
+        ("explicit_empty", 1),
+    ] {
         let hits: Vec<_> = result
             .hits
             .iter()
             .filter(|h| h.entity == format!("c:main.{table}"))
             .collect();
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), count);
         for hit in hits {
             assert_eq!(hit.row.key, None, "{table}");
         }
+    }
+}
+
+#[tokio::test]
+async fn reordered_partial_projection_uses_each_columns_metadata() {
+    use rowtrail_core::{query::ReadQuery, row::RowRef};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("projected");
+    execute(
+        &path,
+        "CREATE TABLE mixed(unused TEXT, decoy INTEGER, k PRIMARY KEY, ts DATETIME);
+        CREATE TABLE integers(unused TEXT, decoy, k INTEGER PRIMARY KEY, ts DATETIME);
+        INSERT INTO mixed(k, ts) VALUES (9007199254740993, '2026-01-02 12:34:56');
+        INSERT INTO integers(k, ts) SELECT k, ts FROM mixed;",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    assert_eq!(schema.entities.len(), 2);
+    for entity in &schema.entities {
+        let query = ReadQuery::rows("main", &entity.table, vec!["ts".into(), "k".into()], 1);
+        let values = source.execute(&query).await.unwrap().pop().unwrap();
+        let row = RowRef::from_row(entity, values);
+        let expected = match entity.table.as_str() {
+            "integers" => json!({"k":"9007199254740993"}),
+            "mixed" => json!(null),
+            _ => unreachable!(),
+        };
+        assert_eq!(to_value(row.key).unwrap(), expected, "{}", entity.table);
+        assert_eq!(row.row.len(), 2);
+        assert_eq!(row.row["ts"], "2026-01-02T12:34:56");
     }
 }
 
@@ -285,10 +322,8 @@ async fn integer_affinity_retains_big_integer_keys() {
         "CREATE TABLE integers(k INTEGER PRIMARY KEY, email TEXT);
         CREATE TABLE numeric_keys(k NUMERIC PRIMARY KEY, email TEXT);
         CREATE TABLE ordinary_any(k ANY PRIMARY KEY, email TEXT);
-        CREATE TABLE explicit_empty(k \"\" PRIMARY KEY, email TEXT);
         INSERT INTO integers VALUES ('9007199254740993','r@example.org');
         INSERT INTO numeric_keys VALUES ('9007199254740993','r@example.org');
-        INSERT INTO explicit_empty SELECT * FROM integers;
         INSERT INTO ordinary_any VALUES ('9007199254740993','r@example.org');",
     )
     .await;
@@ -297,7 +332,7 @@ async fn integer_affinity_retains_big_integer_keys() {
         .await
         .unwrap();
     assert!(result.errors.is_empty());
-    assert_eq!(result.hits.len(), 4);
+    assert_eq!(result.hits.len(), 3);
     for hit in result.hits {
         let key = hit.row.key.unwrap();
         assert_eq!(key["k"], "9007199254740993");

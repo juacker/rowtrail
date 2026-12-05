@@ -1,11 +1,10 @@
-use super::{CheckedRead, Session, query_error};
+use super::{CheckedRead, Session};
 use crate::query::sqlite_catalog::CatalogPage;
 use crate::query::{Direction, MAX_ROWS, Predicate, ReadQuery, Value};
 use crate::schema::{RawColumn, RawForeignKey, RawTable};
 use crate::source::{DatabaseErrorKind, Row, SourceError};
 use sqlx::{Connection, SqliteConnection};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::CString;
 use std::time::{Duration, Instant};
 
 fn invalid_catalog() -> SourceError {
@@ -180,36 +179,6 @@ impl Snapshot<'_> {
         }
         Ok(stats)
     }
-    // table_xinfo returns an empty string for both absent and explicitly empty type names.
-    #[expect(unsafe_code)]
-    async fn has_no_declared_type(
-        &mut self,
-        table: &str,
-        column: &str,
-    ) -> Result<bool, SourceError> {
-        let table = CString::new(table).map_err(|_| invalid_catalog())?;
-        let column = CString::new(column).map_err(|_| invalid_catalog())?;
-        let mut handle = self.conn.lock_handle().await.map_err(query_error)?;
-        let mut decl = std::ptr::null();
-        // SAFETY: the guard owns the connection, both names are live C strings and decl is writable.
-        let rc = unsafe {
-            libsqlite3_sys::sqlite3_table_column_metadata(
-                handle.as_raw_handle().as_ptr(),
-                c"main".as_ptr(),
-                table.as_ptr(),
-                column.as_ptr(),
-                &mut decl,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        if rc != libsqlite3_sys::SQLITE_OK {
-            return Err(invalid_catalog());
-        }
-        Ok(decl.is_null())
-    }
     async fn table(
         &mut self,
         name: &str,
@@ -239,7 +208,8 @@ impl Snapshot<'_> {
             }
             let sql_type = text(&row[1].1)?;
             let mixed_integer_text_storage = if sql_type.is_empty() {
-                self.has_no_declared_type(name, column).await?
+                // table_xinfo reports both absent and explicitly empty type names as empty.
+                true
             } else if strict {
                 sql_type.eq_ignore_ascii_case("ANY")
             } else {
