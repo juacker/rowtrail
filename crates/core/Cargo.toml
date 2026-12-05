@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
 sqlparser = { version = "0.64", features = ["visitor"] }
 tokio = { version = "1", features = ["time"] }
@@ -17,6 +18,7 @@ url = "2"
 percent-encoding = "2"
 
 [dev-dependencies]
+serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
