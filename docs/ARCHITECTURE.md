@@ -58,6 +58,7 @@ rowtrail/
 - Connection strings are never returned to the frontend nor written to logs (passwords masked).
 
 ## Intelligence (MVP)
+- **Entities:** tables only; views are not included in the MVP.
 - **Relations:** real foreign keys (`kind: "fk"`), plus relations inferred from naming conventions
   (`user_id` / `userId` / `UserID` → `users.id`, singular/plural) with compatible types (`kind: "inferred"`, `confidence`).
 - **Semantic column types:** by name + SQL type: `email`, `url`, `uuid`, `datetime`, `money`,
@@ -66,24 +67,25 @@ rowtrail/
   title shows "juan@…" rather than "id=4821".
 - **Search:** the value is classified (email, uuid, integer, date, text) and only compatible columns are
   queried, in parallel (bounded concurrency), exact equality first (index-friendly).
-- **Grouping:** when a relation has more than 25 rows, the UI shows a group card ("1,243 orders") that pages
-  through them 25 at a time, instead of 1,243 cards.
-- **Link tables:** a table whose primary key is exactly its two foreign keys is a link table. The UI detects
-  link tables from the schema (`primary_key` and `relations`) and can hop through one in a single step
-  (accounts → space members → spaces) using the existing endpoints, showing the link row's other fields on
-  the connector between the two cards.
+- **Grouping:** when a relation has more than 25 rows, or an unknown count (counting timed out), the UI shows a
+  group card ("1,243 orders", or "count unavailable") that pages through the rows 25 at a time, instead of
+  1,243 cards.
+- **Link tables:** a table whose primary key is exactly its two declared foreign keys (`kind: "fk"`) is a link
+  table; inferred relations do not count. The UI detects link tables from the schema (`primary_key` and
+  `relations`) and can hop through one in a single step (accounts → space members → spaces) using the
+  existing endpoints, showing the link row's other fields on the connector between the two cards.
 
 ## Frontend
 - React + TypeScript + Vite. Canvas: **graphology** holds the graph state, the placement code computes the
   layout, and **sigma.js v3 (WebGL)** renders it. Zoomed in, each row is an HTML card positioned over the
   canvas (a title from the label column and 2–3 key fields, at most 5), and related cards are joined by
   connectors, with inferred relations drawn differently; at middle zoom levels cards become title chips;
-  zoomed out, rows are WebGL dots and relations are edges. Incremental layout: new rows spawn at the parent's position and animate outward;
-  the camera eases to the selection. Later: cosmos.gl for million-node graphs, Glide Data Grid for tables,
-  deck.gl for maps/charts.
+  zoomed out, rows are WebGL dots and relations are edges. Incremental layout: new rows spawn at the
+  parent's position and animate outward; the camera eases to the selection. Later: cosmos.gl for
+  million-node graphs, Glide Data Grid for tables, deck.gl for maps/charts.
 - UI language: English; all strings in a single module so other languages can be added.
 - Screen layout: search bar on top · left panel (collapsible connections and their schema) · canvas ·
-  optional right-hand details panel. A card expands in place to show all of the row's fields, formatted by
+  right-hand details panel. A card expands in place to show all of the row's fields, formatted by
   semantic type, and its relations with counts (click = open); this is the primary details view. The details
   panel shows the same for the selected row as a fallback.
 
