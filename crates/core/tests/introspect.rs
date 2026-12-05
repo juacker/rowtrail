@@ -72,6 +72,32 @@ async fn unreadable_ordinary_table_metadata_fails_introspection() {
 }
 
 #[tokio::test]
+async fn latin1_default_preserves_ordinary_table_metadata() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("latin1.db");
+    fixture(&path, "CREATE TABLE users (id INTEGER PRIMARY KEY, label TEXT DEFAULT 'placeholder');
+        PRAGMA writable_schema = ON;
+        UPDATE sqlite_schema SET sql = replace(sql, 'placeholder', CAST(x'e9' AS TEXT)) WHERE name = 'users';").await;
+    let tables = read(&path).await;
+    let users = find(&tables, "users");
+    assert_eq!(users.primary_key, ["id"]);
+    assert_eq!(users.columns[1].name, "label");
+}
+
+#[tokio::test]
+async fn virtual_column_conversion_error_fails_introspection() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("virtual-column.db");
+    fixture(&path, "CREATE VIRTUAL TABLE boxes USING rtree(id, low, high);
+        PRAGMA writable_schema = ON;
+        UPDATE sqlite_schema SET sql = replace(sql, 'low', CAST(x'ff' AS TEXT)) WHERE name = 'boxes';").await;
+    assert_eq!(
+        try_read(&path).await.unwrap_err(),
+        SourceError::Query(DatabaseErrorKind::Other)
+    );
+}
+
+#[tokio::test]
 async fn malformed_statistics_do_not_hide_valid_estimates() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("stats.db");
@@ -79,7 +105,7 @@ async fn malformed_statistics_do_not_hide_valid_estimates() {
         &path,
         "CREATE TABLE users (id INT);
         ANALYZE;
-        INSERT INTO sqlite_stat1 VALUES (NULL, NULL, '2'), ('users', x'01', '3'), ('users', NULL, '7');",
+        INSERT INTO sqlite_stat1 VALUES ('users', NULL, '7'), (NULL, NULL, '2'), ('users', x'01', '3');",
     ).await;
     assert_eq!(find(&read(&path).await, "users").row_estimate, Some(7));
 }

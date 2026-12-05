@@ -23,11 +23,9 @@ fn integer(value: &Value) -> Result<i64, SourceError> {
     }
 }
 
-fn is_virtual_table(sql: &str) -> bool {
-    const PREFIX: &str = "CREATE VIRTUAL TABLE";
-    sql.trim_start()
-        .get(..PREFIX.len())
-        .is_some_and(|s| s.eq_ignore_ascii_case(PREFIX))
+fn skip_column_read(rootpage: i64, error: &SourceError) -> bool {
+    // Among sqlite_schema table entries, only virtual tables have no b-tree root.
+    rootpage == 0 && matches!(error, SourceError::Query(DatabaseErrorKind::Other))
 }
 
 struct Snapshot<'a> {
@@ -38,11 +36,11 @@ struct Snapshot<'a> {
 impl Snapshot<'_> {
     async fn pages(
         &mut self,
+        mut offset: u32,
         page: impl Fn(u32) -> Result<CheckedRead, SourceError>,
     ) -> Result<Vec<Row>, SourceError> {
         let mut all = Vec::new();
         loop {
-            let offset = u32::try_from(all.len()).map_err(|_| invalid_catalog())?;
             let batch = page(offset)?
                 .fetch(self.conn, self.start, self.timeout)
                 .await?;
@@ -51,21 +49,22 @@ impl Snapshot<'_> {
             if finished {
                 return Ok(all);
             }
+            offset = offset.checked_add(MAX_ROWS).ok_or_else(invalid_catalog)?;
         }
     }
     async fn metadata(&mut self, page: CatalogPage, name: &str) -> Result<Vec<Row>, SourceError> {
-        self.pages(|offset| CheckedRead::catalog(page, name, offset))
+        self.pages(0, |offset| CheckedRead::catalog(page, name, offset))
             .await
     }
     async fn read(&mut self) -> Result<Vec<RawTable>, SourceError> {
         let mut tables = Vec::new();
         let entries = self
-            .pages(|offset| {
+            .pages(0, |offset| {
                 CheckedRead::rows(
                     &ReadQuery::rows(
                         "main",
                         "sqlite_schema",
-                        vec!["name".into(), "sql".into()],
+                        vec!["name".into(), "rootpage".into()],
                         MAX_ROWS,
                     )
                     .filter(Predicate::Equal("type".into(), Value::Text("table".into())))
@@ -76,27 +75,41 @@ impl Snapshot<'_> {
             .await?;
         let entries = entries
             .iter()
-            .map(|row| Ok((text(&row[0].1)?, text(&row[1].1)?)))
+            .map(|row| Ok((text(&row[0].1)?, integer(&row[1].1)?)))
             .collect::<Result<Vec<_>, SourceError>>()?;
         let mut stats = if entries.iter().any(|(name, _)| *name == "sqlite_stat1") {
             self.statistics().await?
         } else {
             HashMap::new()
         };
-        for (name, sql) in entries {
+        for (name, rootpage) in entries {
             if name.to_ascii_lowercase().starts_with("sqlite_") {
                 continue;
             }
-            match self
-                .table(name, stats.remove(name).unwrap_or_default())
-                .await
-            {
-                Ok(table) => tables.push(table),
-                Err(SourceError::Query(DatabaseErrorKind::Other)) if is_virtual_table(sql) => {
-                    continue;
-                }
+            let first_page = CheckedRead::catalog(CatalogPage::Columns, name, 0)?
+                .fetch_raw(self.conn, self.start, self.timeout)
+                .await;
+            let raw = match first_page {
+                Ok(rows) => rows,
+                Err(error) if skip_column_read(rootpage, &error) => continue,
                 Err(error) => return Err(error),
+            };
+            let mut columns = raw
+                .iter()
+                .map(super::decode)
+                .collect::<Result<Vec<_>, _>>()?;
+            if columns.len() == MAX_ROWS as usize {
+                columns.extend(
+                    self.pages(MAX_ROWS, |offset| {
+                        CheckedRead::catalog(CatalogPage::Columns, name, offset)
+                    })
+                    .await?,
+                );
             }
+            tables.push(
+                self.table(name, columns, stats.remove(name).unwrap_or_default())
+                    .await?,
+            );
         }
         resolve_foreign_keys(&mut tables);
         Ok(tables)
@@ -106,7 +119,7 @@ impl Snapshot<'_> {
     ) -> Result<HashMap<String, HashMap<Option<String>, u64>>, SourceError> {
         let mut stats = HashMap::new();
         let rows = self
-            .pages(|offset| {
+            .pages(0, |offset| {
                 CheckedRead::rows(
                     &ReadQuery::rows(
                         "main",
@@ -146,6 +159,7 @@ impl Snapshot<'_> {
     async fn table(
         &mut self,
         name: &str,
+        columns: Vec<Row>,
         mut stats: HashMap<Option<String>, u64>,
     ) -> Result<RawTable, SourceError> {
         let mut table = RawTable {
@@ -158,7 +172,7 @@ impl Snapshot<'_> {
             row_estimate: stats.remove(&None),
         };
         let mut pk = BTreeMap::new();
-        for row in self.metadata(CatalogPage::Columns, name).await? {
+        for row in columns {
             // Hidden implementation columns of virtual tables are excluded.
             if integer(&row[4].1)? == 1 {
                 continue;
@@ -304,5 +318,22 @@ impl Session {
         })
         .await
         .map_err(|_| SourceError::Timeout)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_column_read_skips_only_other_errors_on_virtual_tables() {
+        let error = SourceError::Query(DatabaseErrorKind::Other);
+        assert!(skip_column_read(0, &error));
+        assert!(!skip_column_read(2, &error));
+        assert!(!skip_column_read(
+            0,
+            &SourceError::Query(DatabaseErrorKind::Busy)
+        ));
+        assert!(!skip_column_read(0, &SourceError::Timeout));
     }
 }

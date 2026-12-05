@@ -127,6 +127,16 @@ impl CheckedRead {
         start: Instant,
         timeout: Duration,
     ) -> Result<Vec<Row>, SourceError> {
+        let rows = self.fetch_raw(connection, start, timeout).await?;
+        rows.iter().map(decode).collect()
+    }
+
+    async fn fetch_raw(
+        self,
+        connection: &mut SqliteConnection,
+        start: Instant,
+        timeout: Duration,
+    ) -> Result<Vec<SqliteRow>, SourceError> {
         let mut statement = sqlx::query(AssertSqlSafe(self.sql));
         for v in self.values {
             statement = match v {
@@ -137,14 +147,13 @@ impl CheckedRead {
                 Value::Bytes(b) => statement.bind(b),
             };
         }
-        let rows = statement.fetch_all(connection).await.map_err(|err| {
+        statement.fetch_all(connection).await.map_err(|err| {
             if start.elapsed() >= timeout {
                 SourceError::Timeout
             } else {
                 query_error(err)
             }
-        })?;
-        rows.iter().map(decode).collect()
+        })
     }
 }
 
