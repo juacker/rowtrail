@@ -1,5 +1,5 @@
 import { createApiClient, type ApiClient } from './client';
-import { initToken } from './token';
+import { initToken, TOKEN_STORAGE_KEY } from './token';
 
 export { ApiError } from './errors';
 export type { ApiClient } from './client';
@@ -18,13 +18,12 @@ const developmentMode = import.meta.env.MODE === 'development';
  */
 export async function createApi(): Promise<ApiClient> {
   const devToken = developmentMode ? import.meta.env.VITE_DEV_TOKEN : undefined;
-  const token = initToken({ location: window.location, history: window.history, storage: window.sessionStorage }, devToken);
-  const getToken = () => token;
+  initToken({ location: window.location, history: window.history, storage: window.sessionStorage }, devToken);
+  const getToken = () => window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || devToken || null;
 
   if (MOCK_MODE) {
-    const { createMockFetch, MOCK_TOKEN } = await import('../mock/server');
-    const mockToken = token ?? MOCK_TOKEN;
-    return createApiClient({ baseUrl: '', getToken: () => mockToken, fetchFn: createMockFetch({ token: mockToken }) });
+    const { mockFetch, MOCK_TOKEN } = await import('../mock/server');
+    return createApiClient({ baseUrl: '', getToken: () => getToken() ?? MOCK_TOKEN, fetchFn: mockFetch });
   }
 
   return createApiClient({
