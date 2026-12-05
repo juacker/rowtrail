@@ -25,27 +25,6 @@ pub enum QueryKind {
 #[error("search requires a nonempty value and a positive limit")]
 pub struct InvalidSearch;
 
-fn date(s: &str) -> bool {
-    let mut parts = s.split('-');
-    let mut digits = |width| {
-        parts
-            .next()
-            .filter(|part| part.len() == width && part.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|part| part.parse::<u32>().ok())
-    };
-    let (Some(year), Some(month), Some(day)) = (digits(4), digits(2), digits(2)) else {
-        return false;
-    };
-    let last = match month {
-        2 if year.is_multiple_of(400) || year.is_multiple_of(4) && !year.is_multiple_of(100) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        _ => return false,
-    };
-    parts.next().is_none() && (1..=last).contains(&day)
-}
-
 fn classify(q: &str) -> (QueryKind, Value) {
     let kind = if q.split_once('@').is_some_and(|(local, domain)| {
         !local.is_empty()
@@ -72,7 +51,7 @@ fn classify(q: &str) -> (QueryKind, Value) {
         && q.contains(['.', 'e', 'E'])
     {
         return (QueryKind::Number, Value::Float(n));
-    } else if date(q) {
+    } else if crate::datetime::date(q) {
         QueryKind::Date
     } else {
         QueryKind::Text
@@ -90,7 +69,7 @@ fn search_passes(kind: QueryKind, bound: Value, q: &str) -> Vec<Option<Value>> {
                 passes.push(form);
             }
         }
-    } else if kind == QueryKind::Text {
+    } else if matches!(kind, QueryKind::Text | QueryKind::Date) {
         passes.push(None);
     }
     passes
@@ -101,20 +80,27 @@ enum Matches {
     None,
     Exact,
     PrefixAndExact,
+    DayPrefix,
+    DigitText,
 }
 
 // Compatibility is shared by planning both search phases.
-fn compatible(kind: QueryKind, col: &Column) -> Matches {
+fn compatible(kind: QueryKind, col: &Column, digits: bool) -> Matches {
     use Family as F;
     use Semantic as S;
-    match (kind, col.semantic, family(&col.sql_type)) {
+    let family = family(&col.sql_type);
+    if digits && family == F::Text {
+        return Matches::DigitText;
+    }
+    match (kind, col.semantic, family) {
+        (QueryKind::Date, S::Datetime, F::Text | F::Datetime) => Matches::DayPrefix,
         (QueryKind::Email, S::Email, F::Text)
         | (QueryKind::Uuid, S::Uuid | S::Id, F::Text | F::Uuid)
         | (QueryKind::Date, S::Date | S::Datetime, F::Text | F::Date | F::Datetime)
         | (
             QueryKind::Integer,
-            S::Id | S::Number | S::Money | S::Latitude | S::Longitude | S::Boolean,
-            F::Integer | F::Boolean,
+            S::Id | S::Number | S::Money | S::Latitude | S::Longitude,
+            F::Integer,
         )
         | (
             QueryKind::Integer | QueryKind::Number,
@@ -204,6 +190,7 @@ async fn search_with(
         return Err(InvalidSearch);
     }
     let (kind, bound) = classify(q);
+    let digits = q.bytes().all(|b| b.is_ascii_digit());
     let limit = limit.unwrap_or(50).min(500);
     let mut result = SearchResult {
         query_kind: kind,
@@ -217,7 +204,7 @@ async fn search_with(
     for &(source, schema) in sources {
         for entity in &schema.entities {
             for col in &entity.columns {
-                let matches = compatible(kind, col);
+                let matches = compatible(kind, col, digits);
                 if matches != Matches::None {
                     exact.push(ColumnSearch {
                         source,
@@ -234,21 +221,30 @@ async fn search_with(
     // One further distinct hit proves that returning the requested page cuts results.
     let budget = limit + 1;
     for (pass, value) in search_passes(kind, bound, q).into_iter().enumerate() {
-        exact.retain(|job| {
-            job.matches != Matches::None
-                && (value.is_some() || job.matches == Matches::PrefixAndExact)
-        });
-        for batch in exact.chunks_mut(crate::source::POOL_SIZE as usize) {
+        let mut jobs: Vec<_> = exact
+            .iter_mut()
+            .filter(|job| match job.matches {
+                Matches::None => false,
+                Matches::DayPrefix => value.is_none(),
+                Matches::PrefixAndExact => true,
+                Matches::Exact | Matches::DigitText => value.is_some(),
+            })
+            .collect();
+        for batch in jobs.chunks_mut(crate::source::POOL_SIZE as usize) {
             let remaining = budget - result.hits.len() as u32;
             if remaining == 0 {
                 break;
             }
-            if pass == 0 {
-                result.searched += batch.len();
-            }
+            result.searched += batch
+                .iter()
+                .filter(|job| pass == 0 || job.matches == Matches::DayPrefix)
+                .count();
             let queries = batch.iter().map(|job| {
                 let name = job.column.name.clone();
                 let predicate = match &value {
+                    Some(_) if job.matches == Matches::DigitText => {
+                        Predicate::Equal(name, Value::Text(q.into()))
+                    }
                     Some(v) => Predicate::Equal(name, v.clone()),
                     None => Predicate::Prefix(name, q.into()),
                 };

@@ -18,18 +18,61 @@ pub struct RowRef {
     pub row: Map<String, Json>,
 }
 
-fn timestamp_prefix(text: &str) -> bool {
-    let Some(prefix) = text.as_bytes().get(..12) else {
-        return false;
-    };
-    prefix.iter().enumerate().all(|(i, b)| match i {
-        4 | 7 => *b == b'-',
-        10 => *b == b' ',
-        _ => b.is_ascii_digit(),
-    })
-}
-
 const MAX_EXACT_INTEGER: u64 = 1 << 53;
+const BLOB_PREVIEW: usize = 64;
+
+// Validate before quoting integer tokens so malformed JSON stays stored text.
+fn json_cell(text: String) -> Json {
+    if serde_json::from_str::<serde::de::IgnoredAny>(&text).is_err() {
+        return Json::String(text);
+    }
+    let bytes = text.as_bytes();
+    let mut rewritten = String::new();
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                i += 1;
+                while bytes
+                    .get(i)
+                    .is_some_and(|b| matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'))
+                {
+                    i += 1;
+                }
+                let token = &text[start..i];
+                if !token.contains(['.', 'e', 'E'])
+                    && token
+                        .trim_start_matches('-')
+                        .parse::<u64>()
+                        .map_or(true, |n| n > MAX_EXACT_INTEGER)
+                {
+                    rewritten.push_str(&text[copied..start]);
+                    rewritten.push('"');
+                    rewritten.push_str(token);
+                    rewritten.push('"');
+                    copied = i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    let input = if copied == 0 {
+        &text
+    } else {
+        rewritten.push_str(&text[copied..]);
+        &rewritten
+    };
+    serde_json::from_str(input).unwrap_or(Json::String(text))
+}
 
 fn cell(value: Value, ty: Family) -> Json {
     match value {
@@ -38,17 +81,25 @@ fn cell(value: Value, ty: Family) -> Json {
             i.to_string().into()
         }
         Value::Integer(i) => i.into(),
+        Value::Float(x) if x.is_infinite() && matches!(ty, Family::Float | Family::Decimal) => {
+            if x.is_sign_negative() {
+                "-Infinity"
+            } else {
+                "Infinity"
+            }
+            .into()
+        }
         Value::Float(x) if ty == Family::Decimal => x.to_string().into(),
         Value::Float(x) => x.into(),
-        Value::Text(s) if ty == Family::Json => serde_json::from_str(&s).unwrap_or(Json::String(s)),
+        Value::Text(s) if ty == Family::Json => json_cell(s),
         Value::Text(mut s) => {
-            if ty == Family::Datetime && timestamp_prefix(&s) {
+            if ty == Family::Datetime && crate::datetime::timestamp(&s) {
                 s.replace_range(10..11, "T");
             }
             s.into()
         }
         Value::Bytes(b) => {
-            json!({"$bytes": STANDARD.encode(&b[..b.len().min(64)]), "len": b.len()})
+            json!({"$bytes": STANDARD.encode(&b[..b.len().min(BLOB_PREVIEW)]), "len": b.len()})
         }
     }
 }
@@ -69,6 +120,12 @@ impl RowRef {
                     .map(|name| {
                         let (_, value) = values.iter().find(|(column, _)| column == name)?;
                         let column = columns.get(name.as_str())?;
+                        match value {
+                            Value::Null => return None,
+                            Value::Float(x) if !x.is_finite() => return None,
+                            Value::Bytes(b) if b.len() > BLOB_PREVIEW => return None,
+                            _ => {}
+                        }
                         let component = cell(value.clone(), Family::Other);
                         if column.mixed_integer_text_storage
                             && let Some(s) = component.as_str()
@@ -78,7 +135,7 @@ impl RowRef {
                         {
                             return None;
                         }
-                        (!component.is_null()).then(|| (name.clone(), component))
+                        Some((name.clone(), component))
                     })
                     .collect()
             });

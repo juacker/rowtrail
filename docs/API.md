@@ -2,9 +2,19 @@
 
 All routes live under `/api` and require `Authorization: Bearer <token>` (401 if missing/wrong), except `/api/health`.
 Errors: status 4xx/5xx with body `{"error": {"code": string, "message": string}}`.
-Cell values are serialized to JSON as: numbers → number (integers > 2^53 → string), text → string,
-binary → `{"$bytes": <base64, truncated to 64 bytes>, "len": n}`, dates/times → ISO-8601 string, NULL → null,
-decimals → string, native JSON → JSON value.
+Ordinary numeric cells serialize as JSON numbers. Integers with magnitude greater than 2^53 serialize
+as decimal strings. JSON cells contain parsed JSON values. The same integer rule applies to
+integer literals anywhere in parsed JSON cells, including nested objects and arrays. Fractional and
+exponential JSON numbers remain numbers. Invalid JSON text is returned as stored.
+
+Text serializes as a string, NULL as `null`, and binary values as `{"$bytes": <base64 preview>, "len": n}`.
+The preview contains at most 64 bytes. A longer binary component disqualifies a candidate row key.
+Finite decimal values serialize as strings. Stored REAL infinities in float and decimal columns serialize
+as `"Infinity"` or `"-Infinity"`. In other column families they serialize as `null`.
+
+In datetime columns, a valid Gregorian `YYYY-MM-DD HH:MM:SS` with hours 00–23 and minutes and seconds
+00–59 displays with `T` in place of the space. All other text, including fractional seconds and zone
+suffixes, and numeric Unix or Julian times are returned as stored. Keys retain the stored separator.
 
 ## Identifiers
 - `connection_id`: short server-generated string (e.g. "c1").
@@ -91,8 +101,14 @@ Body `{ "q": string, "limit"?: number (minimum 1, default 50, values above 500 c
   errors: { entity: string; column: string; message: string }[];  // partial failures (e.g. timeout)
 }
 ```
-Strategy: exact equality on compatible columns; for `text`, additionally a prefix match `LIKE 'q%'`
-(case-insensitive where the engine allows) only on text columns with semantic name/email/text/status/other.
+| Search input | Columns and matching behaviour |
+|---|---|
+| Digits only (`0`–`9`) | Exact text equality in declared text-family columns preserves leading zeros. Numeric matching keeps the parsed value and untyped columns keep the classified binding. |
+| Integer or number | Exact equality in compatible numeric columns. Boolean columns are excluded. |
+| Date | Exact equality in date-only columns. Datetime columns match the `YYYY-MM-DD` text prefix for the whole day. Numeric Unix and Julian times do not match. |
+| Other text | Exact equality in compatible columns, then an escaped prefix match on columns with name/email/text/status/other semantics. |
+
+Email and UUID queries use equality on compatible columns.
 
 ### `POST /api/row`
 Body `{ "entity": string, "key": object }` → `RowRef` (404 if not found).

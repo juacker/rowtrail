@@ -398,8 +398,8 @@ async fn infinite_primary_keys_produce_keyless_hits() {
     let path = dir.path().join("infinities");
     execute(
         &path,
-        "CREATE TABLE t(k REAL PRIMARY KEY, email TEXT);
-         INSERT INTO t VALUES (9e999, 'r@example.org'), (-9e999, 'r@example.org');",
+        "CREATE TABLE t(k REAL PRIMARY KEY, d DECIMAL, u, tag TEXT, email TEXT DEFAULT 'r@example.org');
+         INSERT INTO t(k,d,u,tag) VALUES (9e999,9e999,9e999,'positive'), (-9e999,-9e999,-9e999,'negative'), ('Infinity',NULL,NULL,'text');",
     )
     .await;
     let (source, schema) = open(&path, "c").await;
@@ -407,10 +407,22 @@ async fn infinite_primary_keys_produce_keyless_hits() {
         .await
         .unwrap();
     assert!(result.errors.is_empty());
-    assert_eq!(result.hits.len(), 2);
+    assert_eq!(result.hits.len(), 3);
     for hit in result.hits {
-        assert_eq!(hit.row.key, None);
-        assert_eq!(hit.row.row.get("k"), Some(&serde_json::Value::Null));
+        if hit.row.row["tag"] == "text" {
+            assert_eq!(hit.row.row["k"], "Infinity");
+            assert_eq!(to_value(hit.row.key).unwrap(), json!({"k":"Infinity"}));
+        } else {
+            assert_eq!(hit.row.key, None);
+            let spelling = if hit.row.row["tag"] == "positive" {
+                "Infinity"
+            } else {
+                "-Infinity"
+            };
+            assert_eq!(hit.row.row["k"], spelling);
+            assert_eq!(hit.row.row["d"], spelling);
+            assert_eq!(hit.row.row["u"], json!(null));
+        }
     }
 }
 
@@ -485,4 +497,172 @@ async fn uuid_spelling_passes_preserve_keyless_duplicates_under_collation() {
             2
         );
     }
+}
+
+#[tokio::test]
+async fn binary_keys_must_fit_the_preview() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use rowtrail_core::query::{Predicate, ReadQuery, Value};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("binary");
+    execute(
+        &path,
+        "CREATE TABLE t(k BLOB PRIMARY KEY, email TEXT);
+        INSERT INTO t VALUES (zeroblob(64), 'r@example.org'), (zeroblob(65), 'r@example.org');",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    let hits = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 2);
+    for hit in hits {
+        let preview = &hit.row.row["k"];
+        assert_eq!(
+            STANDARD
+                .decode(preview["$bytes"].as_str().unwrap())
+                .unwrap(),
+            [0; 64]
+        );
+        if preview["len"] == 65 {
+            assert_eq!(hit.row.key, None);
+        } else {
+            assert_eq!(preview["len"], 64);
+            let key = hit.row.key.unwrap();
+            let bytes = STANDARD
+                .decode(key["k"]["$bytes"].as_str().unwrap())
+                .unwrap();
+            let query = ReadQuery::rows("main", "t", vec!["k".into()], 2)
+                .filter(Predicate::Equal("k".into(), Value::Bytes(bytes)));
+            assert_eq!(
+                source.execute(&query).await.unwrap(),
+                vec![vec![("k".into(), Value::Bytes(vec![0; 64]))]]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_complete_calendar_timestamps_change_separator() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("times");
+    execute(
+        &path,
+        "CREATE TABLE t(k DATETIME PRIMARY KEY, email TEXT DEFAULT 'r@example.org');
+        INSERT INTO t(k) VALUES ('2000-02-29 23:59:59'),
+        ('2024-01-01 10:00'),
+        ('2024-02-30 10:00:00'),
+        ('1900-02-29 00:00:00'),
+        ('2024-01-01 24:00:00'),
+        ('2024-01-01 10:60:00'),
+        ('2024-01-01 10:00:60'),
+        ('2024-01-01 10:00:00.123'),
+        ('2024-01-01 10:00:00Z'),
+        ('2024-01-01 10:00:00 extra'),
+        ('2024-01-01'),(1704067200),(2460310.5);",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    let hits = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 13);
+    for hit in hits {
+        let raw = &hit.row.key.unwrap()["k"];
+        if raw == "2000-02-29 23:59:59" {
+            assert_eq!(hit.row.row["k"], "2000-02-29T23:59:59");
+        } else {
+            assert_eq!(&hit.row.row["k"], raw);
+        }
+    }
+}
+
+#[tokio::test]
+async fn nested_json_integers_keep_their_exact_digits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("json");
+    execute(&path,r#"CREATE TABLE t(id INTEGER PRIMARY KEY, v JSON, email TEXT DEFAULT 'r@example.org');
+        INSERT INTO t(v) VALUES ('{"a":[9007199254740992,9007199254740993,-9007199254740993,-9223372036854775808,18446744073709551615,{"n":123456789012345678901234567890}],"b":[1e20,2.0]}'),
+        ('{123456789012345678901234567890:0}');"#).await;
+    let (source, schema) = open(&path, "c").await;
+    let hits = search(&[(&source, &schema)], "r@example.org", None)
+        .await
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 2);
+    for hit in hits {
+        if hit.row.row["id"] == 1 {
+            assert_eq!(
+                hit.row.row["v"],
+                json!({"a":[9007199254740992i64,"9007199254740993","-9007199254740993","-9223372036854775808","18446744073709551615",{"n":"123456789012345678901234567890"}],"b":[1e20,2.0]})
+            );
+        } else {
+            assert_eq!(hit.row.row["v"], "{123456789012345678901234567890:0}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn digits_match_original_text_and_numeric_value() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("digits");
+    execute(&path,"CREATE TABLE t(code TEXT, n INTEGER, u);
+        INSERT INTO t VALUES ('0042',42,'0042'),
+        ('0042x',NULL,NULL),('-5',NULL,NULL),('3.14',NULL,NULL),('123456789012345678901',NULL,NULL),('123456789012345678901x',NULL,NULL);").await;
+    let (s, sc) = open(&path, "c").await;
+    for (q, expected) in [
+        (" 0042 ", vec!["code", "n"]),
+        ("42", vec!["n"]),
+        ("-5", vec![]),
+        ("3.14", vec![]),
+        ("123456789012345678901", vec!["code"]),
+    ] {
+        let r = search(&[(&s, &sc)], q, None).await.unwrap();
+        let mut cols: Vec<_> = r.hits.iter().map(|h| h.column.as_str()).collect();
+        cols.sort();
+        assert_eq!(cols, expected, "{q}");
+    }
+}
+
+#[tokio::test]
+async fn numeric_queries_skip_booleans() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("bool");
+    execute(
+        &path,
+        "CREATE TABLE t(b BOOLEAN, active INTEGER, n INTEGER);
+        INSERT INTO t VALUES (1,1,1);",
+    )
+    .await;
+    let (s, sc) = open(&path, "c").await;
+    let r = search(&[(&s, &sc)], "1", None).await.unwrap();
+    assert_eq!(
+        r.hits.iter().map(|h| h.column.as_str()).collect::<Vec<_>>(),
+        ["n"]
+    );
+}
+
+#[tokio::test]
+async fn date_matches_whole_day_in_datetime_columns() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("day");
+    execute(&path,"CREATE TABLE t(id INTEGER PRIMARY KEY, ts DATETIME COLLATE RTRIM, d DATE);
+        INSERT INTO t(ts,d) VALUES ('2024-01-01 00:00:00','2024-01-01'),
+        ('2024-01-01T23:59:59','2024-01-01T23:59:59'),
+        ('2024-01-01',NULL),('2024-01-02 00:00:00',NULL),('2023-12-31 23:59:59',NULL),(1704067200,NULL),(2460310.5,NULL);").await;
+    let (s, sc) = open(&path, "c").await;
+    let r = search(&[(&s, &sc)], "2024-01-01", None).await.unwrap();
+    assert_eq!(r.searched, 2);
+    assert_eq!(r.hits[0].column, "d");
+    let mut ids: Vec<_> = r
+        .hits
+        .iter()
+        .filter(|h| h.column == "ts")
+        .map(|h| h.row.row["id"].as_i64().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [1, 2, 3]);
+    assert_eq!(r.hits.len(), 4);
 }

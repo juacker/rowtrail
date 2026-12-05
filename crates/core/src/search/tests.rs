@@ -45,7 +45,7 @@ fn compatible_columns_and_prefix_eligibility() {
         (Q::Integer, S::Id, "CHAR(36)", None),
         (Q::Number, S::Latitude, "DOUBLE PRECISION", Exact),
         (Q::Number, S::Id, "BIGINT", None),
-        (Q::Date, S::Datetime, "TIMESTAMP", Exact),
+        (Q::Date, S::Datetime, "TIMESTAMP", DayPrefix),
         (Q::Date, S::Date, "TEXT", Exact),
         (Q::Date, S::Text, "TEXT", None),
         (Q::Text, S::Url, "TEXT", Exact),
@@ -69,7 +69,7 @@ fn compatible_columns_and_prefix_eligibility() {
             is_pk: false,
         };
         assert!(
-            compatible(kind, &col) == expected,
+            compatible(kind, &col, false) == expected,
             "{kind:?} {semantic:?} {sql_type}"
         );
     }
