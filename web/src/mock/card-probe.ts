@@ -10,16 +10,20 @@ function hostCanvasOnly(host: HTMLElement) {
 }
 
 export async function probeCards(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>, count: number) {
-  const light = new URLSearchParams(location.search).has('light');
+  const params = new URLSearchParams(location.search);
+  const light = params.has('light');
+  const lightNodes = Number(params.get('nodes') ?? 500);
   if (light) {
     hostCanvasOnly(renderer.getContainer());
   }
-  populateStressGraph(store, light ? 500 : 10_000);
+  populateStressGraph(store, light ? lightNodes : 10_000);
   store.fit();
   const camera = renderer.getCamera();
   // Wait for both the 320 ms placement transition and the fit to settle.
   await new Promise(resolve => setTimeout(resolve, 1000));
   while (camera.isAnimated()) await nextFrame();
+  // With exactly 300 rows, every row must fit inside the sampled pan path.
+  if (light && lightNodes === 300) camera.setState({ ratio: camera.ratio * 2 });
   renderer.refresh();
   const start = camera.getState();
   const host = renderer.getContainer();

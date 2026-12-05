@@ -10,6 +10,7 @@ process.env.VITE_MOCK = '1';
 if (process.platform === 'linux') process.env.TMPDIR = '/tmp';
 const outDir = await mkdtemp(join(tmpdir(), 'rowtrail-cards-'));
 const light = process.argv.includes('--light');
+const lightNodes = Number(process.env.CARD_LIGHT_NODES ?? 500);
 let server, browser;
 try {
   await build({ mode: 'development', build: { outDir }, logLevel: 'error' });
@@ -23,12 +24,12 @@ try {
   // Latin square: every count occupies every position once.
   for (const counts of [[0, 50, 300, 150], [50, 150, 0, 300], [150, 300, 50, 0], [300, 0, 150, 50]]) {
     for (const count of counts) {
-      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?graph-stress&cards=${count}${light ? '&light' : ''}`);
+      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?graph-stress&cards=${count}${light ? `&light&nodes=${lightNodes}` : ''}`);
       const json = await page.locator('[data-card-result]').getAttribute('data-card-result', { timeout: 60000 });
       const result = JSON.parse(json);
       console.log(json);
       assert.deepEqual(errors, []);
-      assert.equal(result.nodes, light ? 500 : 10000);
+      assert.equal(result.nodes, light ? lightNodes : 10000);
       assert.equal(result.edges, result.nodes - 1);
       if (light) assert.ok(result.overlayMs.length >= 2);
       assert.equal(result.minVisible, count);
