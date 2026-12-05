@@ -53,6 +53,21 @@ async fn unavailable_virtual_table_preserves_later_tables_and_their_statistics()
 }
 
 #[tokio::test]
+async fn missing_rtree_node_table_fails_introspection() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("missing-node.db");
+    fixture(
+        &path,
+        "CREATE VIRTUAL TABLE boxes USING rtree(id, lo, hi); DROP TABLE boxes_node;",
+    )
+    .await;
+    assert_eq!(
+        try_read(&path).await.unwrap_err(),
+        SourceError::Query(DatabaseErrorKind::MissingTable)
+    );
+}
+
+#[tokio::test]
 async fn unreadable_ordinary_table_metadata_fails_introspection() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("invalid-index.db");
@@ -189,7 +204,7 @@ async fn catalog_pages_include_columns_past_the_query_limit() {
         .connect()
         .await
         .unwrap();
-    let cols = (0..1002)
+    let cols = (0..2000)
         .map(|i| format!("c{i} INT"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -198,8 +213,8 @@ async fn catalog_pages_include_columns_past_the_query_limit() {
         .unwrap();
     conn.close().await.unwrap();
     let tables = read(&path).await;
-    assert_eq!(tables[0].columns.len(), 1002);
-    assert_eq!(tables[0].columns[1001].name, "c1001");
+    assert_eq!(tables[0].columns.len(), 2000);
+    assert_eq!(tables[0].columns[1999].name, "c1999");
 }
 
 #[tokio::test]
