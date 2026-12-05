@@ -28,8 +28,12 @@ function errorMessage(e: unknown): string {
 function redactConnectionError(message: string, url: string): string {
   let redacted = message.replaceAll(url, '•••');
   try {
-    const parsed = URL.canParse(url) ? new URL(url) : null;
-    if (!parsed && url.includes('@')) return '•••';
+    let parsed: URL | undefined;
+    try {
+      parsed = new URL(url);
+    } catch {
+      if (url.includes('@')) return strings.connections.hiddenAddError;
+    }
     const passwords = new Set<string>();
     if (parsed?.password) {
       passwords.add(parsed.password);
@@ -41,11 +45,11 @@ function redactConnectionError(message: string, url: string): string {
     for (const password of passwords) redacted = redacted.replaceAll(password, '•••');
     // Drivers may normalize a URL or use different percent escapes in a password.
     const decoded = redacted.replace(/(?:%[0-9a-f]{2})+/gi, decodeURIComponent);
-    if (/\b[a-z][a-z0-9+.-]*:\/\//i.test(decoded)) return '•••';
-    for (const password of passwords) if (decoded.includes(password)) return '•••';
-    return redacted;
+    if (/\b[a-z][a-z0-9+.-]*:\/\//i.test(decoded)) return strings.connections.hiddenAddError;
+    for (const password of passwords) if (decoded.includes(password)) return strings.connections.hiddenAddError;
+    return redacted.trim() === '•••' ? strings.connections.hiddenAddError : redacted;
   } catch {
-    return '•••';
+    return strings.connections.hiddenAddError;
   }
 }
 

@@ -11,7 +11,7 @@ const info: ConnectionInfo = { id: 'c1', name: 'Books', engine: 'sqlite', databa
   readonly: { session_enforced: true, user_can_write: false, notes: ['Opened in read-only mode.'] } };
 const schema = { entities: [], relations: [] };
 
-function open(handler: (path: string, init: RequestInit) => Response) {
+function open(handler: (path: string, init: RequestInit) => Response | Promise<Response>) {
   const fetch = vi.fn((path: string, init: RequestInit) => Promise.resolve(path === '/api/health'
     ? Response.json({ ok: true, version: 'test' }) : handler(path, init)));
   vi.stubGlobal('fetch', fetch);
@@ -146,22 +146,37 @@ it.each([
   expect(isInaccessible(row.getByText('People'))).toBe(false);
 });
 
+const hiddenError = 'Could not add the connection. Details were hidden because they may include the URL.';
 const privateUrl = 'postgres://reader:p%40ss%2Fword@db.invalid/books';
 
 it.each([
-  ['full URL', privateUrl, `Rejected ${privateUrl}`],
-  ['standalone password', privateUrl, 'Rejected p@ss/word'],
-  ['normalized URL', privateUrl, 'Rejected POSTGRES://reader:p%40ss%2fword@DB.INVALID/books'],
-  ['encoded password', privateUrl, 'Rejected p%40ss%2fword'],
-  ['query password', 'postgres://db.invalid/books?password=p%40ss%2Fword', 'Rejected p@ss/word'],
-])('redacts a %s in a connection error', async (_, url, message) => {
+  ['full URL', privateUrl, `Rejected ${privateUrl}`, 'Rejected •••'],
+  ['standalone password', privateUrl, 'Rejected p@ss/word', 'Rejected •••'],
+  ['normalized URL', privateUrl, 'Rejected POSTGRES://reader:p%40ss%2fword@DB.INVALID/books', hiddenError],
+  ['encoded password', privateUrl, 'Rejected p%40ss%2fword', hiddenError],
+  ['normalized passwordless URL', 'postgres://reader@db.invalid/books', 'Rejected POSTGRES://reader@DB.INVALID/books', hiddenError],
+  ['URL-only message', privateUrl, privateUrl, hiddenError],
+  ['query password', 'postgres://db.invalid/books?password=p%40ss%2Fword', 'Rejected p@ss/word', 'Rejected •••'],
+])('redacts a %s in a connection error', async (_, url, message, expected) => {
   const { user } = open((path, init) => init.method === 'POST'
     ? Response.json({ error: { code: 'connect_failed', message } }, { status: 502 })
     : Response.json(path === '/api/schema' ? schema : []));
   await user.type(await screen.findByLabelText('Connection URL'), url);
   await user.click(screen.getByRole('button', { name: 'Add connection' }));
-  expect((await screen.findByRole('alert')).textContent).toContain('•••');
+  expect((await screen.findByRole('alert')).textContent).toBe(expected);
   expect(document.body.innerHTML).not.toMatch(/db\.invalid|p(?:@|%40)ss(?:\/|%2f)word/i);
+});
+
+it('focuses the URL field and shows a safe error when URL.canParse is unavailable', async () => {
+  const { user } = open((path, init) => init.method === 'POST'
+    ? Response.json({ error: { code: 'connect_failed', message: 'Connection refused' } }, { status: 502 })
+    : Response.json(path === '/api/schema' ? schema : []));
+  const url = await screen.findByLabelText('Connection URL');
+  vi.stubGlobal('URL', Object.defineProperty(class extends URL {}, 'canParse', { value: undefined }));
+  await user.type(url, 'sqlite://books.db');
+  await user.click(screen.getByRole('button', { name: 'Add connection' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Connection refused');
+  expect(document.activeElement).toBe(url);
 });
 
 it.each(['add', 'remove'])('retries the catalog refresh after a successful %s without repeating the action', async (action) => {
@@ -170,11 +185,15 @@ it.each(['add', 'remove'])('retries the catalog refresh after a successful %s wi
   let connections = action === 'add' ? [info] : [info, other];
   let writes = 0;
   let failRefresh = true;
+  let finishRetry: () => void = () => { throw new Error('Retry did not request the schema'); };
   const { user, fetch } = open((path, init) => {
     if (init.method === 'POST') { writes++; connections = [info, other]; return Response.json(other, { status: 201 }); }
     if (init.method === 'DELETE') { writes++; connections = [info]; return new Response(null, { status: 204 }); }
     if (path === '/api/schema') {
       if (writes && failRefresh) return Response.json({ error: { code: 'unavailable', message: 'Try again later' } }, { status: 503 });
+      if (writes) return new Promise<Response>((resolve) => {
+        finishRetry = () => resolve(Response.json(schema));
+      });
       return Response.json(schema);
     }
     return Response.json(connections);
@@ -194,7 +213,11 @@ it.each(['add', 'remove'])('retries the catalog refresh after a successful %s wi
   failRefresh = false;
   const prior = fetch.mock.calls.length;
   await user.click(panel.getByRole('button', { name: 'Retry refresh' }));
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Add connection' }).disabled).toBe(true);
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Remove Books' }).disabled).toBe(true);
+  finishRetry();
   await waitFor(() => expect(panel.queryByRole('alert')).toBeNull());
+  expect(document.activeElement).toBe(panel.getByRole('heading', { name: 'Connections' }));
   expect(fetch.mock.calls.slice(prior).map(([path]) => path)).toEqual(['/api/connections', '/api/schema']);
   expect(writes).toBe(1);
 });

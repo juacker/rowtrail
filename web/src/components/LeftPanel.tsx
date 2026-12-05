@@ -15,10 +15,16 @@ interface Props {
 export function LeftPanel({ connections, schema, busy, catalogError, onRetry, onAdd, onRemove }: Props) {
   const s = strings.connections;
   const panel = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef<number | 'add' | null>(null);
+  const returnFocus = useRef<number | 'add' | 'retry' | null>(null);
   useLayoutEffect(() => {
     if (busy) return;
+    if (returnFocus.current === 'retry') {
+      (retryButton.current ?? heading.current)?.focus();
+      returnFocus.current = null;
+    }
     if (connections.length === 0) {
       // The first-run form has no Add button to return to when it closes.
       returnFocus.current = 0;
@@ -32,7 +38,7 @@ export function LeftPanel({ connections, schema, busy, catalogError, onRetry, on
   }, [busy, connections]);
   return (
     <aside ref={panel} className="panel panel-left" aria-label={s.title}>
-      <h2 className="panel-title">{s.title}</h2>
+      <h2 ref={heading} tabIndex={-1} className="panel-title">{s.title}</h2>
       {connections.length > 0 && <button ref={addButton} className="link" disabled={busy} onClick={() => {
         returnFocus.current = 'add';
         onAdd();
@@ -41,7 +47,10 @@ export function LeftPanel({ connections, schema, busy, catalogError, onRetry, on
       {catalogError && <div className="banner banner-error" role="alert">
         <strong>{s.refreshFailed}</strong>
         <p>{catalogError}</p>
-        <button type="button" disabled={busy} onClick={onRetry}>{s.retry}</button>
+        <button ref={retryButton} type="button" disabled={busy} onClick={() => {
+          returnFocus.current = 'retry';
+          onRetry();
+        }}>{s.retry}</button>
       </div>}
       <ul className="conn-list">
         {connections.map((connection, index) => (

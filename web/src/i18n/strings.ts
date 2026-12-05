@@ -18,6 +18,7 @@ const en = {
     empty: 'No connections yet.',
     refreshFailed: 'Could not refresh the connections panel.',
     retry: 'Retry refresh',
+    hiddenAddError: 'Could not add the connection. Details were hidden because they may include the URL.',
     unknownRows: 'Row count unknown',
     first: 'Connect your first database',
     intro: 'Open a SQLite database to explore its tables and rows.',

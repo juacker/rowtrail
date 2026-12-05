@@ -17,11 +17,14 @@ export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props
   const nameInput = useRef<HTMLInputElement>(null);
   const needsFocus = useRef(true);
   useEffect(() => {
-    if (!busy && needsFocus.current) {
+    if (busy) return;
+    if (error) {
+      urlInput.current?.focus();
+    } else if (needsFocus.current) {
       nameInput.current?.focus();
       needsFocus.current = false;
     }
-  }, [busy]);
+  }, [busy, error]);
   return (
     <section className="connection-editor" aria-labelledby={heading}>
       <h1 id={heading}>{first ? s.first : s.add}</h1>
