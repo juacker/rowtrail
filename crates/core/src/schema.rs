@@ -70,6 +70,8 @@ pub struct Entity {
     pub display_name: String,
     pub columns: Vec<Column>,
     pub primary_key: Vec<String>,
+    #[serde(skip)]
+    pub(crate) unique_key: Vec<String>,
     pub label_column: Option<String>,
     pub row_estimate: Option<u64>,
 }

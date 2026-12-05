@@ -2,7 +2,9 @@
 pub mod infer;
 pub mod query;
 pub mod readonly;
+pub mod row;
 pub mod schema;
+pub mod search;
 pub mod source;
 
 /// Version of the Rowtrail core library.

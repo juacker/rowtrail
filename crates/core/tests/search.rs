@@ -1,0 +1,206 @@
+use rowtrail_core::{
+    infer::infer_schema,
+    schema::Schema,
+    search::{QueryKind, search},
+    source::Source,
+};
+use serde_json::{json, to_value};
+use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
+use std::{path::Path, process::Command};
+use tempfile::tempdir;
+
+async fn open(path: &Path, id: &str) -> (Source, Schema) {
+    let source = Source::connect(&format!("sqlite://{}", path.display()).parse().unwrap())
+        .await
+        .unwrap();
+    let schema = infer_schema(id, &source.introspect().await.unwrap());
+    (source, schema)
+}
+async fn execute(path: &Path, sql: &'static str) {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn known_sample_email() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("sample.db");
+    let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/make_sample.py");
+    assert!(
+        Command::new("python3")
+            .arg(generator)
+            .args(["--scale", "0.1", "--out"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (source, schema) = open(&path, "c1").await;
+    let result = search(&[(&source, &schema)], " juan.perez@example.com ", None)
+        .await
+        .unwrap();
+    assert_eq!(result.query_kind, QueryKind::Email);
+    assert!(result.errors.is_empty());
+    assert!(!result.truncated);
+    let mut found: Vec<_> = result
+        .hits
+        .iter()
+        .map(|h| (h.entity.as_str(), h.column.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("c1:main.accounts", "email"),
+            ("c1:main.support_tickets", "contact_email"),
+            ("c1:main.support_tickets", "contact_email"),
+            ("c1:main.support_tickets", "contact_email")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn exact_precedes_literal_prefix_across_connections() {
+    let dir = tempdir().unwrap();
+    let p = dir.path().join("a");
+    let q = dir.path().join("b");
+    execute(&p,"CREATE TABLE letters(name TEXT); INSERT INTO letters VALUES ('a%_bc'),('abc'),('aZQ'),('a%_bc');").await;
+    execute(&q,"CREATE TABLE codes(name TEXT COLLATE NOCASE, code TEXT NOT NULL UNIQUE); INSERT INTO codes VALUES ('A%_', 'exact');").await;
+    let (a, sa) = open(&p, "a").await;
+    let (b, sb) = open(&q, "b").await;
+    let r = search(&[(&a, &sa), (&b, &sb)], "a%_", Some(3))
+        .await
+        .unwrap();
+    assert_eq!(r.searched, 3);
+    assert!(r.truncated);
+    assert!(r.errors.is_empty());
+    let hits = to_value(&r.hits).unwrap();
+    assert_eq!(
+        hits[0],
+        json!({"entity":"b:main.codes","column":"name","row":{"entity":"b:main.codes","key":{"code":"exact"},"label":"A%_","row":{"code":"exact","name":"A%_"}}})
+    );
+    assert_eq!(hits[1], hits[2]);
+    assert_eq!(hits[1]["row"]["key"], json!(null));
+    assert_eq!(hits[1]["row"]["label"], "a%_bc");
+    let all = search(&[(&a, &sa), (&b, &sb)], "a%_", None).await.unwrap();
+    assert_eq!(all.hits.len(), 3);
+    assert!(!all.truncated);
+}
+
+#[tokio::test]
+async fn limits_and_empty_query() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("limits");
+    execute(&path,"CREATE TABLE t(val INTEGER); WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501) INSERT INTO t SELECT 42 FROM n;").await;
+    let (s, sc) = open(&path, "c").await;
+    let sources = [(&s, &sc)];
+    assert!(search(&sources, " \t", None).await.is_err());
+    for (limit, n) in [(None, 50), (Some(2000), 500), (Some(1), 1), (Some(0), 0)] {
+        let r = search(&sources, "42", limit).await.unwrap();
+        assert_eq!(r.hits.len(), n);
+        assert!(r.truncated);
+        assert_eq!(r.searched, usize::from(n != 0));
+    }
+}
+
+#[tokio::test]
+async fn isolates_stale_table_and_invalid_text() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("private.db");
+    execute(&path,"CREATE TABLE a(email TEXT); CREATE TABLE b(email TEXT, name TEXT); INSERT INTO b VALUES ('secret@example.com',cast(x'ff' as text)); CREATE TABLE c(email TEXT); INSERT INTO c VALUES ('secret@example.com');").await;
+    let (s, sc) = open(&path, "db").await;
+    execute(&path, "DROP TABLE a;").await;
+    let r = search(&[(&s, &sc)], "secret@example.com", None)
+        .await
+        .unwrap();
+    assert_eq!(r.searched, 3);
+    assert_eq!(r.hits.len(), 1);
+    assert_eq!(r.hits[0].entity, "db:main.c");
+    assert_eq!(
+        to_value(r.errors).unwrap(),
+        json!([{"entity":"db:main.a","column":"email","message":"query failed"},{"entity":"db:main.b","column":"email","message":"query failed"}])
+    );
+}
+
+#[tokio::test]
+async fn row_cells_keys_and_labels() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("cells");
+    execute(&path,"CREATE TABLE t(id INTEGER, seq INTEGER, email TEXT, name TEXT, a BIGINT,b BIGINT,c BIGINT,payload BLOB,cost DECIMAL(8,2), created TIMESTAMP, meta JSON, PRIMARY KEY(id,seq)); INSERT INTO t VALUES (9007199254740993,1,'r@example.org',NULL,-9007199254740993,9007199254740992,-9007199254740992,zeroblob(70),7.25,'2026-01-02 12:34:56','{\"key\":true}');").await;
+    let (s, sc) = open(&path, "db").await;
+    let r = search(&[(&s, &sc)], "r@example.org", None).await.unwrap();
+    let hit = &r.hits[0].row;
+    assert_eq!(hit.label, "T");
+    assert_eq!(
+        to_value(&hit.key).unwrap(),
+        json!({"id":"9007199254740993","seq":1})
+    );
+    assert_eq!(hit.row["a"], "-9007199254740993");
+    assert_eq!(hit.row["b"], json!(9007199254740992_i64));
+    assert_eq!(hit.row["c"], json!(-9007199254740992_i64));
+    assert_eq!(
+        hit.row["payload"],
+        json!({"$bytes":format!("{}==","A".repeat(86)),"len":70})
+    );
+    assert_eq!(hit.row["name"], json!(null));
+    assert_eq!(hit.row["cost"], "7.25");
+    assert_eq!(hit.row["created"], "2026-01-02T12:34:56");
+    assert_eq!(hit.row["meta"], json!({"key":true}));
+}
+
+#[tokio::test]
+async fn prefix_page_allows_for_rows_already_returned() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("overlap");
+    execute(&path,"CREATE TABLE t(name TEXT COLLATE NOCASE); INSERT INTO t VALUES ('A'), ('a'), ('aaa'), ('abc');").await;
+    let (s, sc) = open(&path, "c").await;
+    let r = search(&[(&s, &sc)], "a", Some(3)).await.unwrap();
+    assert!(r.truncated);
+    assert_eq!(r.hits.len(), 3);
+    assert_eq!(r.hits[2].row.label, "aaa");
+    assert_eq!(r.searched, 1);
+}
+
+#[tokio::test]
+async fn nul_in_prefix_reports_partial_failure_and_preserves_exact_hits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("nul");
+    execute(
+        &path,
+        "CREATE TABLE t(name TEXT); INSERT INTO t VALUES ('name'),('name'||char(0)||'suffix');",
+    )
+    .await;
+    let (s, sc) = open(&path, "c").await;
+    let r = search(&[(&s, &sc)], "name\0suffix", None).await.unwrap();
+    assert_eq!(r.hits.len(), 1);
+    assert_eq!(r.hits[0].row.label, "name\0suffix");
+    assert_eq!(r.errors.len(), 1);
+}
+
+#[tokio::test]
+async fn integer_affinity_compares_integer_and_numeric_text_parameters() {
+    use rowtrail_core::query::{Predicate, ReadQuery, Value};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("affinity");
+    execute(
+        &path,
+        "CREATE TABLE numbers(n INTEGER); INSERT INTO numbers VALUES (42);",
+    )
+    .await;
+    let (source, _) = open(&path, "c").await;
+    for (value, count) in [
+        (Value::Integer(42), 1),
+        (Value::Text("0042".into()), 1),
+        (Value::Text("42x".into()), 0),
+    ] {
+        let query = ReadQuery::rows("main", "numbers", vec!["n".into()], 1)
+            .filter(Predicate::Equal("n".into(), value));
+        assert_eq!(source.execute(&query).await.unwrap().len(), count);
+    }
+}
