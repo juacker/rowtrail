@@ -4,8 +4,17 @@ import { populateStressGraph } from './graph-stress';
 
 const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
 
+function hostCanvasOnly(host: HTMLElement) {
+  const canvas = host.closest<HTMLElement>('.canvas-area');
+  if (canvas) canvas.style.cssText = 'position:fixed;inset:0;z-index:10';
+}
+
 export async function probeCards(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>, count: number) {
-  populateStressGraph(store);
+  const light = new URLSearchParams(location.search).has('light');
+  if (light) {
+    hostCanvasOnly(renderer.getContainer());
+  }
+  populateStressGraph(store, light ? 500 : 10_000);
   store.fit();
   const camera = renderer.getCamera();
   // Wait for both the 320 ms placement transition and the fit to settle.
@@ -78,7 +87,22 @@ export async function probeCards(store: GraphStore, renderer: Sigma<RowNode, Rel
   observer.disconnect();
   verify();
   renderer.off('afterRender', sync);
-  host.dataset.cardResult = JSON.stringify({ count, nodes: store.graph.order, edges: store.graph.size, width, height, minVisible, maxDrift, motion,
+  const overlayMs: number[] = [];
+  if (light) {
+    // Repeat the path separately so forced layout cannot alter the frame-time sample.
+    const sample = () => {
+      const begin = performance.now();
+      if (count) sync();
+      (cards[0]?.card ?? host).getBoundingClientRect();
+      overlayMs.push(performance.now() - begin);
+    };
+    renderer.on('afterRender', sample);
+    await camera.animate(target, { duration: 3000, easing: 'linear' });
+    await nextFrame();
+    renderer.off('afterRender', sample);
+    verify();
+  }
+  host.dataset.cardResult = JSON.stringify({ count, nodes: store.graph.order, edges: store.graph.size, width, height, overlayMs, minVisible, maxDrift, motion,
     intervals: times.slice(1).map((t, i) => t - times[i]!),
     longTasks: tasks.filter(t => t.startTime < times.at(-1)! && t.startTime + t.duration > times[0]!).map(t => t.duration) });
 }
