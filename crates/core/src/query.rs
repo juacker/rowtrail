@@ -1,4 +1,6 @@
 //! Structured reads. Identifiers are quoted and all data and pagination values are bound.
+pub(crate) mod sqlite_catalog;
+
 use crate::source::Engine;
 
 #[derive(Clone, Debug, PartialEq)]

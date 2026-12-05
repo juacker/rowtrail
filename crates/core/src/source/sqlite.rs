@@ -1,10 +1,13 @@
+mod catalog;
+
 use super::{DatabaseErrorKind, Engine, Row, SourceError};
 use crate::{
     query::{ReadQuery, Value},
     readonly::assert_select,
 };
 use sqlx::{
-    AssertSqlSafe, Column, ConnectOptions, Row as _, SqlitePool, TypeInfo, ValueRef,
+    AssertSqlSafe, Column, ConnectOptions, Row as _, SqliteConnection, SqlitePool, TypeInfo,
+    ValueRef,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
 };
 use std::{
@@ -45,6 +48,7 @@ impl Session {
             .disable_statement_logging();
         let pool = SqlitePoolOptions::new()
             .max_connections(connections)
+            .after_connect(|conn, _| Box::pin(disable_attachments(conn)))
             // PoolConnection drops run this hook before the worker can be borrowed again.
             .after_release(|conn, _| {
                 Box::pin(async move {
@@ -58,47 +62,116 @@ impl Session {
         Ok(Self { pool, timeout })
     }
     pub(super) async fn execute(&self, query: &ReadQuery) -> Result<Vec<Row>, SourceError> {
-        let (sql, values) = query.render(Engine::Sqlite);
+        let query = CheckedRead::rows(query)?;
         let start = Instant::now();
         tokio::time::timeout(self.timeout, async {
-            assert_select(&sql, Engine::Sqlite)?;
-            let mut connection = self.pool.acquire().await.map_err(query_error)?;
-            let timeout = self.timeout;
-            let remaining = timeout.saturating_sub(start.elapsed()).min(MAX_BUSY_WAIT);
-            let pragma = format!("PRAGMA busy_timeout = {}", remaining.as_millis());
-            sqlx::query(AssertSqlSafe(pragma))
-                .persistent(false)
-                .execute(&mut *connection)
-                .await
-                .map_err(query_error)?;
-            connection
-                .lock_handle()
-                .await
-                .map_err(query_error)?
-                .set_progress_handler(1000, move || start.elapsed() < timeout);
-            let mut statement = sqlx::query(AssertSqlSafe(sql));
-            for v in values {
-                statement = match v {
-                    Value::Null => statement.bind(None::<i64>),
-                    Value::Integer(i) => statement.bind(i),
-                    Value::Float(x) => statement.bind(x),
-                    Value::Text(s) => statement.bind(s),
-                    Value::Bytes(b) => statement.bind(b),
-                };
-            }
-            let rows = statement.fetch_all(&mut *connection).await.map_err(|err| {
-                if start.elapsed() >= timeout {
-                    SourceError::Timeout
-                } else {
-                    SourceError::Query(database_error_kind(&err))
-                }
-            })?;
-            rows.iter().map(decode).collect()
+            let mut connection = self.acquire(start).await?;
+            query.fetch(&mut connection, start, self.timeout).await
         })
         .await
         .map_err(|_| SourceError::Timeout)?
     }
+
+    async fn acquire(
+        &self,
+        start: Instant,
+    ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, SourceError> {
+        let mut connection = self.pool.acquire().await.map_err(query_error)?;
+        let timeout = self.timeout;
+        let remaining = timeout.saturating_sub(start.elapsed()).min(MAX_BUSY_WAIT);
+        let pragma = format!("PRAGMA busy_timeout = {}", remaining.as_millis());
+        sqlx::query(AssertSqlSafe(pragma))
+            .persistent(false)
+            .execute(&mut *connection)
+            .await
+            .map_err(query_error)?;
+        connection
+            .lock_handle()
+            .await
+            .map_err(query_error)?
+            .set_progress_handler(1000, move || start.elapsed() < timeout);
+        Ok(connection)
+    }
 }
+
+struct CheckedRead {
+    sql: String,
+    values: Vec<Value>,
+}
+impl CheckedRead {
+    fn rows(query: &ReadQuery) -> Result<Self, SourceError> {
+        let (sql, values) = query.render(Engine::Sqlite);
+        assert_select(&sql, Engine::Sqlite)?;
+        Ok(Self { sql, values })
+    }
+
+    fn catalog(
+        page: crate::query::sqlite_catalog::CatalogPage,
+        name: &str,
+        offset: u32,
+    ) -> Result<Self, SourceError> {
+        let sql = page.sql();
+        assert_select(sql, Engine::Sqlite)?;
+        Ok(Self {
+            sql: sql.into(),
+            values: vec![
+                Value::Text(name.into()),
+                Value::Integer(crate::query::MAX_ROWS.into()),
+                Value::Integer(offset.into()),
+            ],
+        })
+    }
+
+    async fn fetch(
+        self,
+        connection: &mut SqliteConnection,
+        start: Instant,
+        timeout: Duration,
+    ) -> Result<Vec<Row>, SourceError> {
+        let rows = self.fetch_raw(connection, start, timeout).await?;
+        rows.iter().map(decode).collect()
+    }
+
+    async fn fetch_raw(
+        self,
+        connection: &mut SqliteConnection,
+        start: Instant,
+        timeout: Duration,
+    ) -> Result<Vec<SqliteRow>, SourceError> {
+        let mut statement = sqlx::query(AssertSqlSafe(self.sql));
+        for v in self.values {
+            statement = match v {
+                Value::Null => statement.bind(None::<i64>),
+                Value::Integer(i) => statement.bind(i),
+                Value::Float(x) => statement.bind(x),
+                Value::Text(s) => statement.bind(s),
+                Value::Bytes(b) => statement.bind(b),
+            };
+        }
+        statement.fetch_all(connection).await.map_err(|err| {
+            if start.elapsed() >= timeout {
+                SourceError::Timeout
+            } else {
+                query_error(err)
+            }
+        })
+    }
+}
+
+#[expect(unsafe_code)]
+async fn disable_attachments(conn: &mut sqlx::SqliteConnection) -> Result<(), sqlx::Error> {
+    let mut handle = conn.lock_handle().await?;
+    // SAFETY: the live guard owns exclusive access to this connection throughout the call.
+    unsafe {
+        libsqlite3_sys::sqlite3_limit(
+            handle.as_raw_handle().as_ptr(),
+            libsqlite3_sys::SQLITE_LIMIT_ATTACHED,
+            0,
+        );
+    }
+    Ok(())
+}
+
 fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
     let Some(database) = error.as_database_error() else {
         return DatabaseErrorKind::Other;
@@ -212,15 +285,27 @@ mod tests {
                 assert!(conn.execute(write).await.is_err(), "{write}");
             }
             let attachment = dir.path().join("attachment.db");
-            if sqlx::query("ATTACH DATABASE ? AS extra")
+            let refusal = sqlx::query("ATTACH DATABASE ? AS extra")
                 .bind(attachment.to_str().unwrap())
                 .execute(&mut *conn)
                 .await
-                .is_ok()
-            {
-                assert!(conn.execute("CREATE TABLE extra.bad (x)").await.is_err());
-            }
+                .unwrap_err();
+            assert_eq!(
+                refusal.as_database_error().unwrap().message(),
+                "too many attached databases - max 0"
+            );
             assert!(!attachment.exists());
+            let copy = dir.path().join("copy.db");
+            let refusal = sqlx::query("VACUUM INTO ?")
+                .bind(copy.to_str().unwrap())
+                .execute(&mut *conn)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refusal.as_database_error().unwrap().message(),
+                "too many attached databases - max 0"
+            );
+            assert!(!copy.exists());
             conn.execute("PRAGMA query_only=OFF").await.unwrap();
             assert!(conn.execute("INSERT INTO t (id) VALUES (9)").await.is_err());
             held.push(conn);
@@ -454,6 +539,49 @@ mod tests {
                 Value::Integer(0)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn last_wal_reader_preserves_uncheckpointed_frames() {
+        let (dir, path, mut writer) = fixture().await;
+        writer.execute("PRAGMA journal_mode=WAL").await.unwrap();
+        let main_before = fs::read(&path).unwrap();
+
+        // Hold the original snapshot so the writer cannot checkpoint its final insert on close.
+        let mut reader = SqliteConnectOptions::new()
+            .filename(&path)
+            .read_only(true)
+            .connect()
+            .await
+            .unwrap();
+        reader.execute("BEGIN").await.unwrap();
+        let original: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+            .fetch_one(&mut reader)
+            .await
+            .unwrap();
+        assert_eq!(original, 3);
+        writer
+            .execute("INSERT INTO t (id) VALUES (4)")
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        reader.close().await.unwrap();
+
+        let wal_path = dir.path().join("fixture.db-wal");
+        let wal_before = fs::read(&wal_path).unwrap();
+        assert!(!wal_before.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), main_before);
+        let session = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+        let rows = session
+            .execute(&ReadQuery::count("main", "t"))
+            .await
+            .unwrap();
+        assert_eq!(rows[0][0].1, Value::Integer(4));
+        session.pool.close().await;
+
+        assert_eq!(fs::read(path).unwrap(), main_before);
+        assert_eq!(fs::read(wal_path).unwrap(), wal_before);
+        assert!(dir.path().join("fixture.db-shm").exists());
     }
 
     #[tokio::test]

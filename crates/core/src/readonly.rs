@@ -61,12 +61,17 @@ pub fn assert_select(sql: &str, engine: Engine) -> Result<(), Rejected> {
     let [Statement::Query(query)] = statements.as_slice() else {
         return Err(Rejected);
     };
-    match query.visit(&mut Guard) {
+    match query.visit(&mut Guard {
+        catalog_select: engine == Engine::Sqlite
+            && crate::query::sqlite_catalog::is_catalog_select(sql),
+    }) {
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(()) => Err(Rejected),
     }
 }
-struct Guard;
+struct Guard {
+    catalog_select: bool,
+}
 fn require(allowed: bool) -> ControlFlow<()> {
     if allowed {
         ControlFlow::Continue(())
@@ -99,7 +104,7 @@ impl Visitor for Guard {
         require(match t {
             TableFactor::Table {
                 args, with_hints, ..
-            } => with_hints.is_empty() && args.is_none(),
+            } => with_hints.is_empty() && (args.is_none() || self.catalog_select),
             TableFactor::Derived { .. } | TableFactor::NestedJoin { .. } => true,
             _ => false,
         })

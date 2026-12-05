@@ -4,7 +4,8 @@
 
 Point it at one or more databases (PostgreSQL, MySQL/MariaDB, SQLite, SQL Server). Rowtrail analyzes the
 schema, discovers entities and the relations between them, and lets you search for any value — an email,
-an id, a name — and then explore outward, click by click, through related records on a GPU-rendered graph.
+an id, a name — and then explore outward, click by click, through related records shown as cards, with a
+GPU-rendered overview when zoomed out.
 
 > 🚧 Early development.
 

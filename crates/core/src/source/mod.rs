@@ -126,6 +126,10 @@ impl Source {
             Target::Server(engine, _) => Err(SourceError::UnsupportedEngine(*engine)),
         }
     }
+    /// Read table metadata from a consistent catalog snapshot, including candidate unique keys.
+    pub async fn introspect(&self) -> Result<Vec<crate::schema::RawTable>, SourceError> {
+        self.0.introspect().await
+    }
     pub async fn execute(&self, query: &ReadQuery) -> Result<Vec<Row>, SourceError> {
         self.0.execute(query).await
     }

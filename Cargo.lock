@@ -680,7 +680,10 @@ dependencies = [
 name = "rowtrail-core"
 version = "0.1.0"
 dependencies = [
+ "libsqlite3-sys",
  "percent-encoding",
+ "serde",
+ "serde_json",
  "sqlparser",
  "sqlx",
  "tempfile",
