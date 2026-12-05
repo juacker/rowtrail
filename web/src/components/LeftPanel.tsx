@@ -18,8 +18,14 @@ export function LeftPanel({ connections, schema, busy, catalogError, onRetry, on
   const addButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<number | 'add' | null>(null);
   useLayoutEffect(() => {
+    if (busy) return;
+    if (connections.length === 0) {
+      // The first-run form has no Add button to return to when it closes.
+      returnFocus.current = 0;
+      return;
+    }
     const target = returnFocus.current;
-    if (busy || target === null) return;
+    if (target === null) return;
     const next = target === 'add' ? null : panel.current?.querySelectorAll<HTMLButtonElement>('.conn-toggle')[target];
     (next ?? addButton.current)?.focus();
     returnFocus.current = null;

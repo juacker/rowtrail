@@ -199,6 +199,20 @@ it.each(['add', 'remove'])('retries the catalog refresh after a successful %s wi
   expect(writes).toBe(1);
 });
 
+it('focuses the new connection after submitting the first-run form', async () => {
+  let added = false;
+  const { user } = open((path, init) => {
+    if (init.method === 'POST') {
+      added = true;
+      return Response.json(info, { status: 201 });
+    }
+    return Response.json(path === '/api/schema' ? schema : added ? [info] : []);
+  });
+  await user.type(await screen.findByLabelText('Connection URL'), 'sqlite://books.db{Enter}');
+  const toggle = await screen.findByRole('button', { name: 'Books', expanded: true });
+  expect(document.activeElement).toBe(toggle);
+});
+
 it('moves keyboard focus into the add form and to a neighbour or Add after removal', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   let connections = [info, { ...info, id: 'c2', name: 'Movies' }, { ...info, id: 'c3', name: 'Albums' }];
