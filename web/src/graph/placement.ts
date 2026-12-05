@@ -42,14 +42,12 @@ class Quadrant {
 
 export class Placement {
   private quadrants = Array.from({ length: 4 }, () => new Quadrant());
-  private occupied = new Set<string>();
+  private occupied = new Map<string, string>();
 
   private update({ x, y }: Point, delta: number) {
     // Fold each quadrant to positive one-based Fenwick coordinates.
     this.quadrants[Number(x < 0) + 2 * Number(y < 0)]!.update(x < 0 ? -x : x + 1, y < 0 ? -y : y + 1, delta);
-    const key = `${x},${y}`;
-    if (delta > 0) this.occupied.add(key);
-    else this.occupied.delete(key);
+
   }
 
   full(x: number, y: number, right: number, top: number) {
@@ -66,8 +64,11 @@ export class Placement {
     return count === area;
   }
 
-  take(center: Point): Point {
+  at(x: number, y: number) { return this.occupied.get(`${x},${y}`); }
+
+  take(center: Point, id: string): Point {
     const target = this.nearest(center);
+    this.occupied.set(`${target.x},${target.y}`, id);
     this.update(target, 1);
     return target;
   }
@@ -99,6 +100,7 @@ export class Placement {
   }
 
   release(target: Point) {
+    this.occupied.delete(`${target.x},${target.y}`);
     this.update(target, -1);
   }
 }
