@@ -41,7 +41,7 @@ it('shows the label and three ranked fields with the omitted count', () => {
   expect(screen.queryByRole('region', { name: 'Relations' })).toBeNull();
 });
 
-it('expands to every field, formatted by semantic type, each non-null value with a copy control', async () => {
+it('expands to every field, formatted by semantic type, each with a copy control', async () => {
   // user-event installs a clipboard stub on setup.
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, 'writeText');
@@ -50,9 +50,12 @@ it('expands to every field, formatted by semantic type, each non-null value with
   expect(screen.getByRole('link', { name: 'a@example.test' }).getAttribute('href')).toBe('mailto:a@example.test');
   expect(screen.getByText('NULL').className).toBe('value-null');
   expect(screen.getByText(/"size": 2/).tagName).toBe('PRE');
-  expect(screen.queryByRole('button', { name: 'Copy notes' })).toBeNull();
+  expect(screen.getAllByRole('button', { name: /^Copy / })).toHaveLength(Object.keys(values).length);
+  await user.click(screen.getByRole('button', { name: 'Copy notes' }));
+  expect(writeText).toHaveBeenLastCalledWith('NULL');
+  expect(await screen.findByText('Copied notes')).toBeDefined();
   await user.click(screen.getByRole('button', { name: 'Copy payload' }));
-  expect(writeText).toHaveBeenCalledWith('{"size":2}');
+  expect(writeText).toHaveBeenLastCalledWith('{"size":2}');
   expect(await screen.findByText('Copied payload')).toBeDefined();
   await user.click(screen.getByRole('button', { name: 'Show fewer fields', expanded: true }));
   expect(actions.details).toHaveBeenCalledOnce();

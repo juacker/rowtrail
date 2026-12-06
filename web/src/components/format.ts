@@ -17,8 +17,8 @@ export function formatCell(v: unknown): string {
 
 export interface Formatted {
   text: string;
-  /** Exact value for the clipboard; null when there is nothing to copy. */
-  copy: string | null;
+  /** Exact value for the clipboard; NULL copies its displayed representation. */
+  copy: string;
   href?: string;
   /** Raw value when the display text differs from it. */
   raw?: string;
@@ -68,7 +68,7 @@ function httpUrl(value: string): string | undefined {
 
 /** Formats a cell for display by its column's semantic type, keeping the exact value for copying. */
 export function formatValue(value: unknown, semantic?: Semantic): Formatted {
-  if (value === null || value === undefined) return { text: strings.details.nullValue, copy: null, kind: 'null' };
+  if (value === null || value === undefined) return { text: strings.details.nullValue, copy: strings.details.nullValue, kind: 'null' };
   if (isBinary(value)) {
     const note = value.len > 64 ? strings.details.binaryPreview(value.$bytes) : value.$bytes;
     return { text: strings.details.bytes(value.len), copy: value.$bytes, note, kind: 'mono' };

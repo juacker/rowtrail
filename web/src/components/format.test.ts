@@ -2,8 +2,8 @@ import { expect, it } from 'vitest';
 import type { Semantic } from '../api';
 import { formatValue } from './format';
 
-it.each<[unknown, Semantic | undefined, string, string | null]>([
-  [null, 'email', 'NULL', null],
+it.each<[unknown, Semantic | undefined, string, string]>([
+  [null, 'email', 'NULL', 'NULL'],
   ['ana@example.test', 'email', 'ana@example.test', 'ana@example.test'],
   ['1234567.5', 'money', '1,234,567.5', '1234567.5'],
   ['-98765432109876543210.0100', 'money', '-98,765,432,109,876,543,210.0100', '-98765432109876543210.0100'],

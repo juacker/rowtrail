@@ -95,5 +95,20 @@ export async function checkRelations(page, url, shots) {
   await unknown.getByRole('status').filter({ hasText: /^Showing \d+$/ }).waitFor();
   await settled(unknown);
   await shot('06-unknown-count-group');
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group passed');
+
+  // A NULL field copies its displayed representation.
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
+  await page.getByRole('button', { name: '← Results' }).click().catch(() => {});
+  await page.getByRole('searchbox').fill('Electronics');
+  await page.getByRole('searchbox').press('Enter');
+  await results.getByRole('button', { name: /categories/i }).first().click();
+  const category = page.locator('article[data-selected=true]');
+  await category.getByRole('button', { name: /more$|Show all/ }).click();
+  const parent = category.locator('.field-list > div').filter({ has: page.getByRole('term').filter({ hasText: /^parent_id$/ }) });
+  assert.equal(await parent.locator('dd').textContent(), 'NULL');
+  await page.evaluate(() => navigator.clipboard.writeText('sentinel'));
+  await parent.getByRole('button', { name: 'Copy parent_id' }).click();
+  await category.getByRole('status').filter({ hasText: 'Copied parent_id' }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'NULL');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy passed');
 }
