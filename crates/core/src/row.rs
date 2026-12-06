@@ -19,7 +19,7 @@ pub struct RowRef {
 }
 
 const MAX_EXACT_INTEGER: u64 = 1 << 53;
-const BLOB_PREVIEW: usize = 64;
+pub(crate) const BLOB_PREVIEW: usize = 64;
 
 // Validate before quoting integer tokens so malformed JSON stays stored text.
 fn json_cell(text: String) -> Json {

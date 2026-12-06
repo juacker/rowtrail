@@ -1,5 +1,6 @@
 //! Rowtrail core: pure logic with no HTTP.
 mod datetime;
+pub mod explore;
 pub mod infer;
 pub mod query;
 pub mod readonly;

@@ -11,7 +11,8 @@ publish = false
 [dependencies]
 base64 = "=0.22.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
-serde_json = "=1.0.154"
+# Keys come back as JSON numbers; they must parse to the exact double that was serialized.
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
 libsqlite3-sys = { version = "=0.40.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
