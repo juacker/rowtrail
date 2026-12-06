@@ -110,6 +110,7 @@ pub enum SourceError {
     Guard(#[from] crate::readonly::Rejected),
 }
 
+pub(crate) const POOL_SIZE: u32 = 3;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 pub type Row = Vec<(String, Value)>;
 pub struct Source(sqlite::Session);
