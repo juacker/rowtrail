@@ -82,8 +82,9 @@ async function main() {
     await page.fill('input[name="q"]', 'juan.perez@example.com');
     await page.press('input[name="q"]', 'Enter');
     const hits = page.getByTestId('search-results').getByRole('button');
-    await hits.filter({ hasText: 'matched in email' }).first().waitFor();
-    await hits.filter({ hasText: 'matched in contact_email' }).first().waitFor();
+    for (const column of ['email', 'contact_email']) {
+      await hits.filter({ has: page.locator('mark').getByText(column, { exact: true }) }).first().waitFor();
+    }
     await shot('02-search');
 
     await page.click('[data-testid="search-results"] .hit >> nth=0');

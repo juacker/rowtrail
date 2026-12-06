@@ -41,8 +41,14 @@ html, body, #root { height: 100%; margin: 0; }
 }
 .brand { font-weight: 700; letter-spacing: 0.02em; width: 248px; }
 .search { flex: 1; display: flex; gap: 8px; max-width: 720px; }
+.search-field { position: relative; flex: 1; display: flex; min-width: 0; }
+.search-field kbd {
+  position: absolute; inset-inline-end: 8px; top: 50%; transform: translateY(-50%); pointer-events: none;
+  padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font-family: inherit; font-size: 12px; line-height: 18px;
+}
+.search-field:focus-within kbd, .search-field input:not(:placeholder-shown) + kbd { display: none; }
 .search input {
-  flex: 1; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border);
+  flex: 1; padding: 7px 32px 7px 10px; border-radius: 6px; border: 1px solid var(--border);
   background: var(--bg); color: var(--text); font: inherit;
 }
 .search input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -98,6 +104,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 .hit:hover { background: var(--panel-2); border-color: var(--border); }
 .hit-label { font-weight: 600; word-break: break-word; }
+.hit[data-open=true] { border-inline-start: 2px solid var(--accent); }
+.hit-match { display: block; align-self: stretch; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hit-match mark { padding: 0 4px; border-radius: 3px; background: #24344f; color: var(--text); }
+.hit-group { margin-top: 12px; }
+.hit-group-title { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 13px; }
+.hit-group-title::before { content: ''; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--entity-color); }
+.notice { margin: 8px 0; padding: 8px 10px; border: 1px solid #5c4818; border-radius: 6px; background: #2e2410; color: #f3d9a4; font-size: 12px; }
+.notice ul { margin: 4px 0; padding-inline-start: 16px; overflow-wrap: anywhere; }
+.notice p { margin: 4px 0 0; }
 .link { background: none; border: none; color: var(--accent); padding: 0; }
 
 .fields { margin: 0; }

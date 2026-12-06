@@ -305,7 +305,7 @@ it('labels a missing row estimate and preserves a zero estimate', async () => {
 
 it('confirms removal, drops only matching graph nodes, and refreshes both catalog endpoints', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const other = { ...info, id: 'c10', name: 'Movies' };
   const entities = [
     { connection_id: info.id, id: 'opaque-people', display_name: 'People', row_estimate: null },
@@ -326,7 +326,7 @@ it('confirms removal, drops only matching graph nodes, and refreshes both catalo
     await user.click(await screen.findByRole('button', { name: new RegExp(row.label) }));
     await user.click(screen.getByRole('button', { name: '← Results' }));
   }
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   const graph = store.graph;
   expect(graph.order).toBe(2);
@@ -367,7 +367,7 @@ it('removes a connection from an empty canvas while schema reads keep failing', 
 
 it('retries removal with fresh ownership after a failed add refresh, keeping search available', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const movies = { ...info, id: 'c2', name: 'Movies' };
   const booksEntity = { connection_id: info.id, id: 'c2:books', display_name: 'Books table', row_estimate: null };
   const moviesEntity = { connection_id: movies.id, id: 'opaque-films', display_name: 'Films table', row_estimate: null };
@@ -401,7 +401,7 @@ it('retries removal with fresh ownership after a failed add refresh, keeping sea
   await user.type(search, 'row{Enter}');
   await user.click(await screen.findByRole('button', { name: /Books table row/ }));
   await user.click(screen.getByRole('button', { name: '← Results' }));
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   const remove = screen.getByRole('button', { name: 'Remove Movies' });
   await user.click(remove);
@@ -463,7 +463,7 @@ it('keeps the owner of a plotted row after its table disappears from the schema'
 
 it('keeps search usable during DELETE and excludes unowned and late results from the graph', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const movies = { ...info, id: 'c2', name: 'Movies' };
   const books = { connection_id: info.id, id: 'c2:books', display_name: 'Book', row_estimate: null };
   const film = { connection_id: movies.id, id: 'opaque-film', display_name: 'Film', row_estimate: null };
@@ -514,7 +514,7 @@ it('keeps search usable during DELETE and excludes unowned and late results from
   await user.type(search, '{Enter}');
   finishDelete();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   expect(store.graph.mapNodes((_, { row }) => row.entity)).toEqual([books.id]);
   await act(() => { finishSearch(); return lateSearch; });

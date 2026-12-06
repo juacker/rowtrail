@@ -192,6 +192,15 @@ function Explorer() {
 
   const entityNames = useMemo(() => new Map(schema.entities.map((e) => [e.id, e.display_name])), [schema]);
   const relationNames = useMemo(() => new Map(schema.relations.map((r) => [r.id, r.name])), [schema]);
+  const entityConnections = useMemo(() => {
+    const names = new Map(connections.map((c) => [c.id, c.name]));
+    const result = new Map<string, string>();
+    for (const e of schema.entities) {
+      const name = names.get(e.connection_id);
+      if (name !== undefined) result.set(e.id, name);
+    }
+    return result;
+  }, [connections, schema]);
 
   const runSearch = useCallback(
     async (q: string) => {
@@ -267,14 +276,16 @@ function Explorer() {
         results={results}
         selection={selection}
         error={actionError}
+        store={graph}
         entityNames={entityNames}
+        entityConnections={entityConnections}
         relationNames={relationNames}
-        onSelect={(row) => {
-          if (deleting.current && !owners.current.has(row.entity)) {
+        onOpen={(hit) => {
+          if (deleting.current && !owners.current.has(hit.row.entity)) {
             setActionError(strings.connections.waitForRemoval);
             return;
           }
-          graph.addRow(row);
+          graph.openHit(hit);
         }}
         onBack={() => graph.select(null)}
       />

@@ -1,8 +1,8 @@
 import Sigma from 'sigma';
 import { NodePointProgram } from 'sigma/rendering';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
-import { focusRatio } from './focus-ratio';
-import type { GraphStore, Point, RelationEdge, RowNode } from './store';
+import { cardRatio, focusRatio } from './focus-ratio';
+import { minimumSpacing, type GraphStore, type Point, type RelationEdge, type RowNode } from './store';
 
 // A constant frame keeps Sigma from rescaling existing nodes after each insertion.
 const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [number, number] };
@@ -65,6 +65,29 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   graph.on('cleared', reset);
   graph.forEachNode((key, attributes) => move({ key, attributes }));
 
+  const camera = renderer.getCamera();
+  /** The largest ratio that shows full cards. */
+  function cardLimit() {
+    // Sigma refreshes its projection and normalisation only when it renders a non-empty graph, and
+    // layout may have resized the container since. Project with the laid-out size and the fixed frame.
+    renderer.resize();
+    // A changed size clears the canvases; the camera may not move to redraw them.
+    renderer.scheduleRender();
+    const state = camera.getState();
+    const project = (x: number) => renderer.framedGraphToViewport(normalize({ x, y: 0 }), { cameraState: state }).x;
+    return cardRatio(project(minimumSpacing) - project(0), state.ratio);
+  }
+  // The camera framing a search hit's card, until the selection changes or the user zooms or drags the camera.
+  let cardTarget: { x: number; y: number; ratio: number } | null = null;
+  // The camera animation this module started, until it ends or another animation replaces it.
+  let framing: object | null = null;
+  const animateTo = (target: { x: number; y: number; ratio: number }) => {
+    const token = {};
+    framing = token;
+    void camera.animate(target, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' })
+      .then(() => { if (framing === token) framing = null; });
+  };
+
   const unsubscribe = store.subscribe((event) => {
     if (event.type !== 'focus') {
       // Sigma already consumes Graphology mutations. Only external display state needs a refresh.
@@ -78,12 +101,43 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
       left = Math.min(left, x); right = Math.max(right, x);
       bottom = Math.min(bottom, y); top = Math.max(top, y);
     }
-    const camera = renderer.getCamera();
-    const ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
+    let ratio = event.preserveZoom ? camera.ratio : event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
-    void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
+    if (event.showCard) ratio = Math.min(ratio, cardLimit());
+    const target = { x: (left + right) / 2, y: (bottom + top) / 2, ratio };
+    cardTarget = event.showCard ? target : null;
+    animateTo(target);
   });
-  if (store.selected) store.focus(store.selected);
+  // Opening a hit can change the panels, and with them the canvas size, after the camera was framed.
+  const resized = new ResizeObserver(() => {
+    if (cardTarget === null || !store.selectedAsCard) return;
+    const limit = cardLimit();
+    if (limit >= cardTarget.ratio) return;
+    cardTarget = { ...cardTarget, ratio: limit };
+    animateTo(cardTarget);
+  });
+  resized.observe(container);
+  // Zooming or dragging the camera takes it over from a search hit's framing; a click or tap on the empty canvas
+  // does not.
+  const mouse = renderer.getMouseCaptor(), touch = renderer.getTouchCaptor();
+  const release = () => { cardTarget = null; };
+  // The captors emit these before animating the zoom.
+  mouse.on('wheel', release).on('doubleClick', release);
+  touch.on('doubletap', release);
+  // The captors set isMoving just before a drag, pan or pinch moves the camera. The drag also stops
+  // a framing animation, which would otherwise keep moving the camera back; an empty animation
+  // replaces it without moving the camera. That holds only while cameraPanBoundaries is unset:
+  // with it, Sigma 3.0.3 fills the empty target with the full state and a zero-length animation
+  // can write NaN into the camera.
+  const dragged = () => {
+    if (!mouse.isMoving && !touch.isMoving) return;
+    release();
+    if (framing === null) return;
+    framing = null;
+    void camera.animate({}, { duration: 0 });
+  };
+  camera.on('updated', dragged);
+  if (store.selected) store.focus(store.selected, { showCard: store.selectedAsCard });
   let alive = true;
   let stopStress: (() => void) | undefined;
   let probeOnly = false;
@@ -95,6 +149,8 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     alive = false;
     stopStress?.();
     unsubscribe();
+    resized.disconnect();
+    camera.off('updated', dragged);
     cancelAnimationFrame(tick);
     graph.off('nodeAdded', move);
     graph.off('nodeDropped', forget);
