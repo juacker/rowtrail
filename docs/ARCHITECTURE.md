@@ -45,7 +45,7 @@ rowtrail/
      `BEGIN TRAN` … `ROLLBACK` (any side effect is undone).
 4. **Privilege detection.** On connect we check whether the user has write privileges and warn in the UI
    ("this user could write; we recommend a SELECT-only user").
-5. **Limits.** Per-query timeout (5 s default), LIMIT always present, small pool per connection.
+5. **Limits.** Per-query timeout (5 s by default, including each catalog statement), 30 s overall for schema introspection, LIMIT always present, small pool per connection.
 
 ## Local server — security
 - Listens only on `127.0.0.1` (random free port or `--port`).
