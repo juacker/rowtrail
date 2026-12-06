@@ -12,7 +12,8 @@ cargo test --workspace --locked
 cargo deny --locked check   # dependency advisories and licenses (cargo-deny)
 ```
 
-The web app needs Node.js 22.12 or newer. From `web/`:
+CI uses the Node.js version in [`web/.nvmrc`](web/.nvmrc). From `web/`, `nvm install` selects the same version.
+Run the web checks from that directory:
 
 ```sh
 npm ci
