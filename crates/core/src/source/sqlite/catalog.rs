@@ -58,6 +58,12 @@ impl Snapshot<'_> {
     }
     async fn read(&mut self) -> Result<Vec<RawTable>, SourceError> {
         let mut tables = Vec::new();
+        // A fixed statement outside the generated-read guard, like the session's busy_timeout.
+        let encoding: String = sqlx::query_scalar("PRAGMA encoding")
+            .fetch_one(&mut *self.conn)
+            .await
+            .map_err(super::query_error)?;
+        let utf16_text = encoding.starts_with("UTF-16");
         let entries = self
             .pages(0, |offset| {
                 CheckedRead::rows(
@@ -130,6 +136,7 @@ impl Snapshot<'_> {
                     columns,
                     stats.remove(name).unwrap_or_default(),
                     strict_names.contains(name),
+                    utf16_text,
                 )
                 .await?,
             );
@@ -185,6 +192,7 @@ impl Snapshot<'_> {
         columns: Vec<Row>,
         mut stats: HashMap<Option<String>, u64>,
         strict: bool,
+        utf16_text: bool,
     ) -> Result<RawTable, SourceError> {
         let mut table = RawTable {
             schema: "main".into(),
@@ -194,6 +202,7 @@ impl Snapshot<'_> {
             unique_constraints: vec![],
             foreign_keys: vec![],
             row_estimate: stats.remove(&None),
+            utf16_text,
         };
         let mut pk = BTreeMap::new();
         for row in columns {

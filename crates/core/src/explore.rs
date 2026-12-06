@@ -2,7 +2,7 @@
 use crate::{
     query::{Direction as Order, Join, Predicate, ReadQuery, Value},
     row::{BLOB_PREVIEW, RowRef, exact_integer, row_key},
-    schema::{Entity, Relation, RelationEnd, Schema},
+    schema::{Entity, Relation, RelationEnd, RelationKind, Schema},
     source::{DatabaseErrorKind, POOL_SIZE, Row, Source, SourceError},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -55,6 +55,8 @@ pub enum ExploreError {
     UnknownEntity,
     #[error("unknown relation for this entity and direction")]
     UnknownRelation,
+    #[error("navigation unavailable for this relation")]
+    NavigationUnavailable,
     #[error("key does not match the entity's key columns and values")]
     InvalidKey,
     #[error("limit must be positive")]
@@ -147,28 +149,11 @@ fn ends(relation: &Relation, direction: Direction) -> (&RelationEnd, &RelationEn
     }
 }
 
-enum Match {
-    /// A NULL component matches no rows.
-    Nothing,
-    /// Target rows equal to `values` and, through `join`, to the row's own columns.
-    Rows {
-        /// An outgoing component's value, bound so it takes the referenced column's affinity and
-        /// collation, as the foreign key check applies them.
-        values: Vec<Predicate>,
-        /// The other components, compared with the referenced column on the left so its collation
-        /// applies. Outgoing, these hold text that is not valid UTF-8: it cannot be bound and never
-        /// reads as a number, so affinity cannot change it. The joined row must still store every
-        /// bound value, so all components come from one version of it. Incoming, where the two
-        /// columns' affinities differ, SQL comparison rules apply instead of the check's.
-        join: Option<Join>,
-    },
-}
-
 struct Traversal<'a> {
     relation: &'a Relation,
     direction: Direction,
     target: &'a Entity,
-    matching: Match,
+    join: Join,
 }
 
 impl<'a> Traversal<'a> {
@@ -180,81 +165,39 @@ impl<'a> Traversal<'a> {
         direction: Direction,
     ) -> Result<Self, ExploreError> {
         let (here, there) = ends(relation, direction);
-        let pairs = here
-            .columns
-            .iter()
-            .zip(&there.columns)
-            .map(|(column, target)| {
-                Ok((
-                    column,
-                    target,
-                    cell_of(values, column).ok_or(ExploreError::UnknownRelation)?,
-                ))
-            })
-            .collect::<Result<Vec<_>, ExploreError>>()?;
-        let matching = if pairs.iter().any(|(_, _, v)| matches!(v, Value::Null)) {
-            Match::Nothing
-        } else {
-            let (bound, joined): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|(_, _, v)| {
-                direction == Direction::Outgoing && !matches!(v, Value::NonUtf8Text(_))
-            });
-            let join = if joined.is_empty() {
-                None
-            } else {
-                Some(Join {
-                    schema: entity.schema.clone(),
-                    table: entity.table.clone(),
-                    columns: joined
-                        .into_iter()
-                        .map(|(column, target, _)| (target.clone(), column.clone()))
-                        .collect(),
-                    joined_left: direction == Direction::Incoming,
-                    key: key
-                        .iter()
-                        .map(|name| {
-                            let value = cell_of(values, name).ok_or(ExploreError::InvalidKey)?;
-                            Ok(Predicate::Identical(name.clone(), value.clone()))
-                        })
-                        .chain(bound.iter().map(|(column, _, v)| {
-                            Ok(Predicate::Same((*column).clone(), (*v).clone()))
-                        }))
-                        .collect::<Result<_, ExploreError>>()?,
+        let join = Join {
+            schema: entity.schema.clone(),
+            table: entity.table.clone(),
+            columns: there
+                .columns
+                .iter()
+                .cloned()
+                .zip(here.columns.iter().cloned())
+                .collect(),
+            joined_left: direction == Direction::Incoming,
+            exact: relation.kind == RelationKind::Inferred,
+            key: key
+                .iter()
+                .map(|name| {
+                    let value = cell_of(values, name).ok_or(ExploreError::InvalidKey)?;
+                    Ok(Predicate::Identical(name.clone(), value.clone()))
                 })
-            };
-            Match::Rows {
-                values: bound
-                    .into_iter()
-                    .map(|(_, target, v)| Predicate::Equal(target.clone(), v.clone()))
-                    .collect(),
-                join,
-            }
+                .collect::<Result<_, ExploreError>>()?,
         };
         Ok(Self {
             relation,
             direction,
             target: entity_by_id(schema, &there.entity)?,
-            matching,
+            join,
         })
-    }
-
-    fn filter(&self, query: ReadQuery) -> ReadQuery {
-        match &self.matching {
-            Match::Nothing => query,
-            Match::Rows { values, join } => {
-                let query = values.iter().cloned().fold(query, ReadQuery::filter);
-                join.iter().cloned().fold(query, ReadQuery::join)
-            }
-        }
     }
 
     async fn total(
         &self,
         read: &impl AsyncFn(&ReadQuery) -> Result<Vec<Row>, SourceError>,
     ) -> Result<i64, SourceError> {
-        if let Match::Nothing = self.matching {
-            return Ok(0);
-        }
-        let query = self.filter(ReadQuery::count(&self.target.schema, &self.target.table));
+        let query =
+            ReadQuery::count(&self.target.schema, &self.target.table).join(self.join.clone());
         match read(&query).await {
             Ok(rows) => match rows.first().and_then(|row| row.first()) {
                 Some((_, Value::Integer(n))) => Ok(*n),
@@ -300,6 +243,7 @@ async fn neighbors_with(
     let traversals = schema
         .relations
         .iter()
+        .filter(|r| r.navigable)
         .flat_map(|r| [(r, Direction::Outgoing), (r, Direction::Incoming)])
         .filter(|(r, d)| ends(r, *d).0.entity == entity.id)
         .map(|(r, d)| Traversal::new(schema, entity, (&values, key), r, d))
@@ -355,6 +299,9 @@ async fn related_with(
         .iter()
         .find(|r| r.id == relation_id && ends(r, direction).0.entity == entity.id)
         .ok_or(ExploreError::UnknownRelation)?;
+    if !relation.navigable {
+        return Err(ExploreError::NavigationUnavailable);
+    }
     let limit = page.limit.unwrap_or(DEFAULT_RELATED_LIMIT);
     if limit == 0 {
         return Err(ExploreError::InvalidLimit);
@@ -363,12 +310,6 @@ async fn related_with(
         return Ok(None);
     };
     let traversal = Traversal::new(schema, entity, (&values, key), relation, direction)?;
-    if let Match::Nothing = traversal.matching {
-        return Ok(Some(Related {
-            rows: vec![],
-            total: 0,
-        }));
-    }
     let target = traversal.target;
     // A total order keeps pages from overlapping. Rows can share a NULL primary key, so a nullable
     // or missing one is followed by the unique key, or by every column without one.
@@ -391,7 +332,7 @@ async fn related_with(
     for column in &order {
         rows = rows.order_by(column, Order::Asc);
     }
-    let rows = traversal.filter(rows);
+    let rows = rows.join(traversal.join.clone());
     let (rows, total) = join(read(&rows), traversal.total(&read)).await;
     Ok(Some(Related {
         rows: rows?

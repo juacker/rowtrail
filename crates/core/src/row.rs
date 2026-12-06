@@ -107,14 +107,21 @@ pub(crate) fn exact_integer(i: i64) -> bool {
     i.unsigned_abs() <= MAX_EXACT_INTEGER
 }
 
-/// The key emitted for a row: the primary key, or the unique key used in its place. Text that is
-/// not valid UTF-8 in either leaves the row without a key.
+/// The key emitted for a row: the primary key, or the unique key used in its place. Text in
+/// either that may not bind back to its stored value leaves the row without a key.
 pub(crate) fn row_key(entity: &Entity, values: &Row) -> Option<Map<String, Json>> {
     let value = |name: &String| values.iter().find(|(column, _)| column == name);
+    let unbindable = |value: &Value| match value {
+        Value::NonUtf8Text(_) => true,
+        // SQLite converts a surrogate unit and the unit after it into one supplementary
+        // character even when they are not a valid pair, so distinct keys can read back equal.
+        Value::Text(text) => entity.utf16_text && text.chars().any(|c| c > '\u{FFFF}'),
+        _ => false,
+    };
     for columns in [&entity.primary_key, &entity.unique_key] {
         if columns
             .iter()
-            .any(|name| matches!(value(name), Some((_, Value::NonUtf8Text(_)))))
+            .any(|name| value(name).is_some_and(|(_, v)| unbindable(v)))
         {
             return None;
         }

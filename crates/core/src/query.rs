@@ -26,9 +26,6 @@ pub enum Predicate {
     /// Equal, and also identical: on SQLite a scalar subquery has no collation, so text compares
     /// byte for byte even when the column's collation is looser than its key index.
     Identical(String, Value),
-    /// Identical and of the same storage class: `lower` renders an integer and an equal real
-    /// differently. Holds when a column still stores the value read earlier.
-    Same(String, Value),
     Prefix(String, String),
     DatetimePrefix(String, String),
 }
@@ -43,6 +40,8 @@ pub struct Join {
     pub columns: Vec<(String, String)>,
     /// Put the joined column on the left of each `=`, so its collation applies.
     pub joined_left: bool,
+    /// Require binary equality as well for inferred links, irrespective of column collations.
+    pub exact: bool,
     pub key: Vec<Predicate>,
 }
 
@@ -181,10 +180,15 @@ impl ReadQuery {
             ));
             let on = join.columns.iter().map(|(r, j)| {
                 let (r, j) = (column(r), joined_column(j));
-                if join.joined_left {
+                let equal = if join.joined_left {
                     format!("{j} = {r}")
                 } else {
                     format!("{r} = {j}")
+                };
+                if join.exact {
+                    format!("{equal} AND (SELECT {r}) = (SELECT {j})")
+                } else {
+                    equal
                 }
             });
             sql.push_str(&on.collect::<Vec<_>>().join(" AND "));
@@ -198,8 +202,7 @@ impl ReadQuery {
             sql.push_str(if i == 0 { " WHERE " } else { " AND " });
             match p {
                 Predicate::Equal(column, Value::Null)
-                | Predicate::Identical(column, Value::Null)
-                | Predicate::Same(column, Value::Null) => {
+                | Predicate::Identical(column, Value::Null) => {
                     sql.push_str(&format!("{} IS NULL", name(column)))
                 }
                 Predicate::Equal(column, value) => {
@@ -211,16 +214,6 @@ impl ReadQuery {
                     let identical = bind(value.clone());
                     sql.push_str(&format!(
                         "{column} = {equal} AND (SELECT {column}) = {identical}"
-                    ))
-                }
-                Predicate::Same(column, value) => {
-                    let column = name(column);
-                    let equal = bind(value.clone());
-                    let identical = bind(value.clone());
-                    let rendered = bind(value.clone());
-                    sql.push_str(&format!(
-                        "{column} = {equal} AND (SELECT {column}) = {identical} \
-                         AND lower({column}) = lower({rendered})"
                     ))
                 }
                 Predicate::Prefix(column, text) | Predicate::DatetimePrefix(column, text) => {

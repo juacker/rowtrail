@@ -28,6 +28,8 @@ suffixes, and numeric Unix or Julian times are returned as stored. Keys retain t
 - `RowKey`: object `{ <pk_col>: value, ... }` with the primary key values (or the columns of a unique
   constraint used as key; if the table has no usable key, `null` and the row is not expandable).
   A row whose key holds text that is not valid UTF-8 gets `key: null`; the rest of the row is still returned.
+  In a SQLite database that stores text as UTF-16, a key text value with a character above U+FFFF (an emoji,
+  for example) also gets `key: null`, because SQLite can read a malformed value as that same text.
 
 ## Types (TypeScript)
 ```ts
@@ -66,6 +68,7 @@ interface Relation {
   from: RelationEnd;                // "many" side (holds the FK), e.g. orders.user_id
   to: RelationEnd;                  // "one" side (referenced), e.g. users.id
   kind: "fk" | "inferred";
+  navigable: boolean;               // false disables both directions
   confidence: number;               // 1.0 for fk
   name: string;                     // readable, e.g. "orders.user_id → users"
 }
@@ -117,7 +120,7 @@ Email and UUID queries use equality on compatible columns.
 Body `{ "entity": string, "key": object }` → `RowRef` (404 if not found).
 
 ### `POST /api/neighbors`
-Body `{ "entity": string, "key": object }` → for each relation touching the entity:
+Body `{ "entity": string, "key": object }` → for each navigable relation touching the entity:
 ```ts
 {
   groups: {
@@ -135,6 +138,10 @@ Body `{ "entity": string, "key": object }` → for each relation touching the en
 Body `{ "entity": string, "key": object, "relation": string, "direction": "outgoing"|"incoming",
         "limit"?: number (default 25, max 1000), "offset"?: number }`
 → `{ "rows": RowRef[], "total": number }` (total = -1 if unknown).
+
+SQLite compares declared references using the stored columns and the parent column's collation. Each component of a composite reference must have the same SQLite affinity on both sides. A mismatch, or an empty catalog type whose affinity is ambiguous, sets `navigable` to `false`. The relation remains in the schema, `/api/neighbors` omits it, and a direct `/api/related` request returns a navigation-unavailable error. A supported reference with a NULL component or no matching row has count zero. Inferred text links require an exact, case-sensitive match in both directions.
+
+Counts and pages are separate live reads and may differ during concurrent edits. SQLite query-width limits on wide keys and page ordering surface as query errors.
 
 ## Server security
 - Bind `127.0.0.1`. Validate `Host` ∈ {`127.0.0.1:PORT`, `localhost:PORT`} → otherwise 403.

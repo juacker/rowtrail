@@ -79,6 +79,7 @@ export interface Relation {
   /** "one" side (referenced), e.g. users.id */
   to: RelationEnd;
   kind: RelationKind;
+  navigable: boolean;
   /** 1.0 for fk */
   confidence: number;
   /** Readable, e.g. "orders.user_id → users" */

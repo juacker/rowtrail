@@ -194,6 +194,7 @@ fn entity(connection: &str, table: &RawTable) -> Entity {
             .unwrap_or_default(),
         label_column: label.map(|(_, name)| name.clone()),
         row_estimate: table.row_estimate,
+        utf16_text: table.utf16_text,
     }
 }
 
@@ -250,11 +251,41 @@ impl Endpoint<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Affinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+// SQLite tests type-name substrings in order. An empty catalog type can represent
+// either no declaration or an explicitly empty type name, which have different affinities.
+fn sqlite_affinity(column: &RawColumn) -> Option<Affinity> {
+    let ty = column.sql_type.to_ascii_uppercase();
+    if ty.is_empty() {
+        return None;
+    }
+    Some(if ty.contains("INT") {
+        Affinity::Integer
+    } else if ["CHAR", "CLOB", "TEXT"].iter().any(|s| ty.contains(s)) {
+        Affinity::Text
+    } else if ty.contains("BLOB") || (ty == "ANY" && column.mixed_integer_text_storage) {
+        Affinity::Blob
+    } else if ["REAL", "FLOA", "DOUB"].iter().any(|s| ty.contains(s)) {
+        Affinity::Real
+    } else {
+        Affinity::Numeric
+    })
+}
+
 fn relation(
     connection: &str,
     from: Endpoint<'_>,
     to: Endpoint<'_>,
     kind: RelationKind,
+    navigable: bool,
 ) -> Relation {
     let (tag, confidence) = match kind {
         RelationKind::Fk => ("fk", 1.0),
@@ -271,6 +302,7 @@ fn relation(
         from: from.to_end(connection),
         to: to.to_end(connection),
         kind,
+        navigable,
         confidence,
     }
 }
@@ -282,8 +314,19 @@ fn relation(
 pub fn infer_schema(connection: &str, tables: &[RawTable]) -> Schema {
     // Index only single-column candidate keys. Ambiguous normalized names have no target.
     let mut targets = HashMap::new();
+    let mut affinities = HashMap::new();
     for table in tables {
         for col in &table.columns {
+            if let Some(affinity) = sqlite_affinity(col) {
+                affinities.insert(
+                    (
+                        table.schema.as_str(),
+                        table.name.as_str(),
+                        col.name.as_str(),
+                    ),
+                    affinity,
+                );
+            }
             if !col.name.eq_ignore_ascii_case("id") {
                 continue;
             }
@@ -309,7 +352,24 @@ pub fn infer_schema(connection: &str, tables: &[RawTable]) -> Schema {
                 table: &fk.target_table,
                 columns: &fk.target_columns,
             };
-            let rel = relation(connection, from(&fk.columns), to, RelationKind::Fk);
+            let navigable = !fk.columns.is_empty()
+                && fk.columns.len() == to.columns.len()
+                && fk.columns.iter().zip(to.columns).all(|(child, parent)| {
+                    let child = affinities.get(&(
+                        table.schema.as_str(),
+                        table.name.as_str(),
+                        child.as_str(),
+                    ));
+                    let parent = affinities.get(&(to.schema, to.table, parent.as_str()));
+                    child.is_some() && child == parent
+                });
+            let rel = relation(
+                connection,
+                from(&fk.columns),
+                to,
+                RelationKind::Fk,
+                navigable,
+            );
             relations.insert(rel.id.clone(), rel);
         }
         for col in &table.columns {
@@ -347,7 +407,13 @@ pub fn infer_schema(connection: &str, tables: &[RawTable]) -> Schema {
                 table: &target.name,
                 columns: std::slice::from_ref(&id.name),
             };
-            let rel = relation(connection, from(columns), to, RelationKind::Inferred);
+            let rel = relation(
+                connection,
+                from(columns),
+                to,
+                RelationKind::Inferred,
+                sqlite_affinity(col) == sqlite_affinity(id),
+            );
             relations.insert(rel.id.clone(), rel);
         }
     }

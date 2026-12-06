@@ -2,6 +2,7 @@ use rowtrail_core::{
     explore::{Direction, ExploreError, Page, neighbors, related, row},
     infer::infer_schema,
     schema::{RawColumn, RawForeignKey, RawTable, RelationKind, Schema},
+    search::search,
     source::{Source, SourceError},
 };
 use serde_json::{Map, Value as Json, json};
@@ -669,6 +670,34 @@ async fn both_ways(
     out
 }
 
+async fn assert_unavailable(source: &Source, schema: &Schema, rel: &str) {
+    let r = schema.relations.iter().find(|r| r.id == rel).unwrap();
+    assert!(!r.navigable);
+    for (end, direction) in [(&r.from, Direction::Outgoing), (&r.to, Direction::Incoming)] {
+        let one = key(json!({"id": 1}));
+        let groups = neighbors(source, schema, &end.entity, &one)
+            .await
+            .unwrap()
+            .unwrap()
+            .groups;
+        assert!(groups.iter().all(|g| g.relation != rel));
+        assert_eq!(
+            related(
+                source,
+                schema,
+                &end.entity,
+                &one,
+                rel,
+                direction,
+                Page::default()
+            )
+            .await
+            .unwrap_err(),
+            ExploreError::NavigationUnavailable
+        );
+    }
+}
+
 fn declared<'a>(schema: &'a Schema, from: &str, column: &str) -> &'a str {
     &schema
         .relations
@@ -728,8 +757,7 @@ async fn declared_relations_match_like_foreign_key_checks() {
     .await;
     assert_eq!(found, [(1, 1), (1, 1)], "parent collation");
     let rel = declared(&schema, "text_child", "parent");
-    let found = both_ways(&source, &schema, rel, ("text_child", 1), ("int_parent", 1)).await;
-    assert_eq!(found, [(1, 1), (1, 1)], "parent affinity");
+    assert_unavailable(&source, &schema, rel).await;
     let rel = declared(&schema, "nocase_child", "code");
     let found = both_ways(
         &source,
@@ -749,17 +777,7 @@ async fn declared_relations_match_like_foreign_key_checks() {
     )
     .await;
     assert_eq!(found[1], (0, 0), "distinct parent");
-    // A bound value takes the parent's affinity, as the check does: integer 1 becomes '1'.
-    let rel = declared(&schema, "untyped_child", "code");
-    let found = both_ways(
-        &source,
-        &schema,
-        rel,
-        ("untyped_child", 1),
-        ("text_parent", 1),
-    )
-    .await;
-    assert_eq!(found[0], (1, 1), "parent affinity, outgoing");
+    assert_unavailable(&source, &schema, declared(&schema, "untyped_child", "code")).await;
 }
 
 #[tokio::test]
@@ -949,30 +967,167 @@ async fn non_utf8_references_are_matched() {
             "{id}"
         );
     }
-    // The check gives the valid component the parent's affinity, so integer 1 matches '1' but
-    // not '01'; the component that is not valid UTF-8 matches under the parent's NOCASE.
     let mixed = schema
         .relations
         .iter()
-        .find(|r| r.from.entity == "c1:main.mixed_ref")
+        .find(|r| r.from.entity == "c1:main.mixed_ref" && r.from.columns == ["a", "b"])
         .unwrap();
-    let page = related(
-        &source,
-        &schema,
-        "c1:main.mixed_ref",
-        &key(json!({"id": 1})),
-        &mixed.id,
-        Direction::Outgoing,
-        Page::default(),
+    assert_unavailable(&source, &schema, &mixed.id).await;
+}
+
+#[tokio::test]
+async fn utf16_foreign_key_compares_stored_columns() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("utf16.db");
+    execute(
+        &path,
+        "PRAGMA encoding='UTF-16le'; PRAGMA foreign_keys=ON;
+        CREATE TABLE p(id INTEGER PRIMARY KEY, k TEXT UNIQUE);
+        CREATE TABLE c(id INTEGER PRIMARY KEY, k TEXT REFERENCES p(k));
+        INSERT INTO p VALUES (1,CAST(x'00D84100' AS TEXT)), (2,CAST(x'00D841DC' AS TEXT));
+        INSERT INTO c SELECT * FROM p WHERE id=1;",
     )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(page.total, 1);
-    assert_eq!(
-        page.rows.iter().map(|r| r.key.clone()).collect::<Vec<_>>(),
-        [Some(key(json!({"id": 1})))]
-    );
+    .await;
+    let (source, schema) = open(&path).await;
+    let rel = declared(&schema, "c", "k");
+    for (table, id, direction, expected) in [
+        ("c", 1, Direction::Outgoing, vec![1]),
+        ("p", 1, Direction::Incoming, vec![1]),
+        ("p", 2, Direction::Incoming, vec![]),
+    ] {
+        let page = related(
+            &source,
+            &schema,
+            &format!("c1:main.{table}"),
+            &key(json!({"id": id})),
+            rel,
+            direction,
+            Page::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(page.total, expected.len() as i64);
+        assert_eq!(
+            page.rows
+                .iter()
+                .map(|r| r.row["id"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn utf16_text_keys_that_may_read_back_merged_are_withheld() {
+    // An unpaired surrogate then 'A', and the valid pair for U+10041. SQLite reads both as U+10041,
+    // so neither key could reopen its own row. UTF-8 databases store the text unconverted.
+    for (encoding, parents) in [
+        ("UTF-16le", Some(("00D84100", "00D841DC"))),
+        ("UTF-16be", Some(("D8000041", "D800DC41"))),
+        ("UTF-8", None),
+    ] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("keys.db");
+        let merged = parents.is_some();
+        let parents = match parents {
+            Some((a, b)) => {
+                format!("(CAST(x'{a}' AS TEXT), 1, 'needle'), (CAST(x'{b}' AS TEXT), 2, 'needle')")
+            }
+            None => "(char(0x10041), 2, 'needle')".to_owned(),
+        };
+        execute(
+            &path,
+            &format!(
+                "PRAGMA encoding='{encoding}'; PRAGMA foreign_keys=ON;
+                CREATE TABLE p(k TEXT PRIMARY KEY, label INTEGER, note TEXT);
+                CREATE TABLE c(id INTEGER PRIMARY KEY, k TEXT REFERENCES p(k));
+                INSERT INTO p VALUES {parents};
+                INSERT INTO c SELECT label, k FROM p;"
+            ),
+        )
+        .await;
+        let (source, schema) = open(&path).await;
+        let labels: &[i64] = if merged { &[1, 2] } else { &[2] };
+        for &label in labels {
+            let page = related(
+                &source,
+                &schema,
+                "c1:main.c",
+                &key(json!({"id": label})),
+                declared(&schema, "c", "k"),
+                Direction::Outgoing,
+                Page::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(page.total, 1, "{encoding}");
+            assert_eq!(page.rows[0].row["label"], label, "{encoding}");
+            assert_eq!(page.rows[0].row["k"], "\u{10041}", "{encoding}");
+            assert_eq!(page.rows[0].key.is_none(), merged, "{encoding}");
+        }
+        let hits = search(&[(&source, &schema)], "needle", None)
+            .await
+            .unwrap()
+            .hits;
+        assert_eq!(hits.len(), labels.len(), "{encoding}");
+        assert!(
+            hits.iter().all(|h| h.row.key.is_none() == merged),
+            "{encoding}"
+        );
+        let reopened = row(
+            &source,
+            &schema,
+            "c1:main.p",
+            &key(json!({"k": "\u{10041}"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reopened.map(|r| r.row["label"].clone()),
+            (!merged).then(|| json!(2)),
+            "{encoding}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn inferred_text_matches_exactly_in_both_directions() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("inferred.db");
+    execute(
+        &path,
+        "CREATE TABLE users(id TEXT COLLATE NOCASE, PRIMARY KEY(id COLLATE BINARY));
+        INSERT INTO users VALUES ('a'), ('A');
+        CREATE TABLE child(id INTEGER PRIMARY KEY, user_id TEXT COLLATE NOCASE);
+        INSERT INTO child VALUES (1, 'a'), (2, 'A');",
+    )
+    .await;
+    let (source, schema) = open(&path).await;
+    let rel = relation(&schema, "child", "user_id");
+    for (id, name) in [(1, "a"), (2, "A")] {
+        for (entity, direction, from, to) in [
+            ("child", Direction::Outgoing, json!(id), json!(name)),
+            ("users", Direction::Incoming, json!(name), json!(id)),
+        ] {
+            let page = related(
+                &source,
+                &schema,
+                &format!("c1:main.{entity}"),
+                &key(json!({"id": from})),
+                rel,
+                direction,
+                Page::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(page.total, 1);
+            assert_eq!(page.rows.len(), 1);
+            assert_eq!(page.rows[0].row["id"], to);
+        }
+    }
 }
 
 #[tokio::test]
@@ -1013,6 +1168,46 @@ async fn utf16_database_reads_text_as_utf8() {
 }
 
 #[tokio::test]
+async fn sqlite_page_width_error_is_returned() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("wide.db");
+    // The existing fallback order needs two sort terms for every column of a keyless table.
+    let extra = (0..1000)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    execute(
+        &path,
+        &format!(
+            "CREATE TABLE p (id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1);
+        CREATE TABLE c (p_id INTEGER REFERENCES p(id), {extra}); INSERT INTO c(p_id) VALUES (1);"
+        ),
+    )
+    .await;
+    let (source, schema) = open(&path).await;
+    let one = key(json!({"id": 1}));
+    let groups = neighbors(&source, &schema, "c1:main.p", &one)
+        .await
+        .unwrap()
+        .unwrap()
+        .groups;
+    assert_eq!(groups[0].count, 1);
+    assert!(matches!(
+        related(
+            &source,
+            &schema,
+            "c1:main.p",
+            &one,
+            &groups[0].relation,
+            Direction::Incoming,
+            Page::default()
+        )
+        .await,
+        Err(ExploreError::Source(SourceError::Query(_)))
+    ));
+}
+
+#[tokio::test]
 async fn count_timeout_reports_minus_one() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("slow.db");
@@ -1049,6 +1244,7 @@ async fn count_timeout_reports_minus_one() {
             target_columns: vec!["id".into()],
         }],
         row_estimate: None,
+        utf16_text: false,
     });
     let schema = infer_schema("c1", &tables);
     let one = key(json!({"id": 1}));
@@ -1073,4 +1269,28 @@ async fn count_timeout_reports_minus_one() {
         .err(),
         Some(ExploreError::Source(SourceError::Timeout))
     );
+}
+
+#[tokio::test]
+async fn wide_lookup_reports_query_error() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("wide.db");
+    let names = (0..501).map(|i| format!("k{i}")).collect::<Vec<_>>();
+    let columns = names
+        .iter()
+        .map(|n| format!("{n} INTEGER"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let pk = names.join(",");
+    execute(
+        &path,
+        &format!("CREATE TABLE p({columns}, PRIMARY KEY({pk}))"),
+    )
+    .await;
+    let (source, schema) = open(&path).await;
+    let key = names.into_iter().map(|n| (n, json!(1))).collect();
+    assert!(matches!(
+        row(&source, &schema, "c1:main.p", &key).await,
+        Err(ExploreError::Source(SourceError::Query(_)))
+    ));
 }

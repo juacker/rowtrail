@@ -59,41 +59,25 @@ async fn outgoing_reads_never_mix_two_versions_of_the_row() {
     conn.execute(
         "CREATE TABLE parent (id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE, b TEXT, UNIQUE (a, b));
          INSERT INTO parent VALUES (1, CAST(x'ff61' AS TEXT), '1'), (2, CAST(x'ff62' AS TEXT), '2'),
-           (3, CAST(x'ff62' AS TEXT), '1'), (4, CAST(x'ff62' AS TEXT), '1.0');
-         CREATE TABLE typed (id INTEGER PRIMARY KEY, a TEXT, b INTEGER,
-           FOREIGN KEY (a, b) REFERENCES parent(a, b));
-         CREATE TABLE untyped (id INTEGER PRIMARY KEY, a TEXT, b,
+           (3, CAST(x'ff62' AS TEXT), '1');
+         CREATE TABLE typed (id INTEGER PRIMARY KEY, a TEXT, b TEXT,
            FOREIGN KEY (a, b) REFERENCES parent(a, b));",
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
     let source = Source::connect(&format!("sqlite://{}", path.display()).parse().unwrap())
         .await
         .unwrap();
     let schema = crate::infer::infer_schema("c", &source.introspect().await.unwrap());
     let key = serde_json::json!({"id": 1}).as_object().unwrap().clone();
-    // Parent 3 holds the new text component with the old number: the child never referenced it.
-    for (table, update, expected) in [
+    // Parent 3 holds the new text component with the old number: updating both components must select parent 2.
+    for (update, expected) in [
         (
-            "typed",
-            "UPDATE typed SET a = CAST(x'ff62' AS TEXT), b = 2",
-            vec![],
+            "UPDATE typed SET a = CAST(x'ff62' AS TEXT), b = '2'",
+            vec![2],
         ),
-        (
-            "typed",
-            "UPDATE typed SET a = CAST(x'ff62' AS TEXT)",
-            vec![3],
-        ),
-        (
-            "untyped",
-            "UPDATE untyped SET a = CAST(x'ff62' AS TEXT), b = 1.0",
-            vec![],
-        ),
+        ("UPDATE typed SET a = CAST(x'ff62' AS TEXT)", vec![3]),
     ] {
-        let reset = format!(
-            "DELETE FROM {table}; INSERT INTO {table} VALUES (1, CAST(x'ff61' AS TEXT), 1)"
-        );
-        let entity = format!("c:main.{table}");
+        let reset = "DELETE FROM typed; INSERT INTO typed VALUES (1, CAST(x'ff61' AS TEXT), '1')";
+        let entity = "c:main.typed";
         let relation = &schema
             .relations
             .iter()
@@ -111,11 +95,8 @@ async fn outgoing_reads_never_mix_two_versions_of_the_row() {
             }
             source.execute(query).await
         };
-        sqlx::raw_sql(sqlx::AssertSqlSafe(reset.clone()))
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        let groups = neighbors_with(&source, &schema, &entity, &key, &read)
+        sqlx::raw_sql(reset).execute(&mut conn).await.unwrap();
+        let groups = neighbors_with(&source, &schema, entity, &key, &read)
             .await
             .unwrap()
             .unwrap()
@@ -126,15 +107,12 @@ async fn outgoing_reads_never_mix_two_versions_of_the_row() {
             .unwrap()
             .count;
         assert_eq!(count, expected.len() as i64, "{update}: neighbors");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(reset))
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        sqlx::raw_sql(reset).execute(&mut conn).await.unwrap();
         updated.set(false);
         let page = related_with(
             &source,
             &schema,
-            (&entity, &key),
+            (entity, &key),
             (relation, Direction::Outgoing),
             Page::default(),
             &read,

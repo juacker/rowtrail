@@ -28,6 +28,8 @@ pub struct RawTable {
     pub unique_constraints: Vec<Vec<String>>,
     pub foreign_keys: Vec<RawForeignKey>,
     pub row_estimate: Option<u64>,
+    /// The database stores text as UTF-16, which is read back converted to UTF-8.
+    pub utf16_text: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -77,6 +79,8 @@ pub struct Entity {
     pub(crate) unique_key: Vec<String>,
     pub label_column: Option<String>,
     pub row_estimate: Option<u64>,
+    #[serde(skip)]
+    pub(crate) utf16_text: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,6 +102,7 @@ pub struct Relation {
     pub from: RelationEnd,
     pub to: RelationEnd,
     pub kind: RelationKind,
+    pub navigable: bool,
     pub confidence: f64,
     pub name: String,
 }
