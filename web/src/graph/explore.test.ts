@@ -7,12 +7,12 @@ const user: RowRef = { entity: 'users', key: { id: 2 }, label: 'María', row: { 
 const orders = (from: number, n: number): RowRef[] =>
   Array.from({ length: n }, (_, i) => ({ entity: 'orders', key: { id: from + i }, label: `ORD-${from + i}`, row: { id: from + i } }));
 
-function setup(totalRows: number, reported = totalRows) {
+function setup(totalRows: number, reported = totalRows, admit?: (entity: string) => boolean) {
   const store = new GraphStore();
   const related = vi.fn(({ offset = 0, limit = 25 }: RelatedRequest) =>
     Promise.resolve({ rows: orders(offset + 1, Math.max(0, Math.min(limit, totalRows - offset))), total: reported }));
   const neighbors = vi.fn(() => Promise.resolve({ groups: [] as NeighborGroup[] }));
-  const explorer = createExplorer({ related, neighbors }, store, (e) => String(e));
+  const explorer = createExplorer({ related, neighbors }, store, (e) => String(e), admit);
   const id = store.addRow(user);
   const group: NeighborGroup = { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count: reported };
   const open = () => explorer.openRelation(id, { group, kind: 'fk', entityLabel: 'Orders' });
@@ -256,4 +256,28 @@ it('keeps the canvas label of a group in step with its total', async () => {
   const { store, explorer, id } = setup(76);
   await explorer.openRelation(id, { group: { ...large, count: 50 }, kind: 'fk', entityLabel: 'Orders' });
   expect(store.graph.getNodeAttribute(groupOf(store).id, 'label')).toBe('76 orders');
+});
+
+it('adds no card the admission check refuses when it is about to be added, for a group, a late direct answer or a group row', async () => {
+  let admitted = true;
+  const admit = vi.fn((entity: string) => entity === 'orders' && admitted);
+  const large = setup(60, 60, admit);
+  await large.open();
+  const { id: groupId } = groupOf(large.store);
+  admitted = false;
+  large.explorer.openGroupRow(groupId, 0);
+  expect(large.store.graph.order).toBe(2);
+  expect(groupOf(large.store).group.opened).toEqual([]);
+  large.store.remove(groupId);
+  await large.open();
+  expect(large.store.graph.order).toBe(1);
+
+  admitted = true;
+  const small = setup(3, 3, admit);
+  const pending = small.open();
+  admitted = false;
+  await pending;
+  expect(small.store.graph.order).toBe(1);
+  expect(small.store.graph.getNodeAttributes(small.id)).toMatchObject({ opening: undefined });
+  expect(admit).toHaveBeenCalledWith('orders');
 });

@@ -15,8 +15,10 @@ function groupPatch(group: Group) {
 /**
  * Loads relations and related rows for cards on the canvas. A closed card can be reopened under
  * the same ID, so each response is applied only to the card instance that requested it.
+ * `admit` decides, when a card is about to be added, whether rows of that entity may be plotted now.
  */
-export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, store: GraphStore, describe: (error: unknown) => string) {
+export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, store: GraphStore, describe: (error: unknown) => string,
+  admit: (entity: string) => boolean = () => true) {
   const pending = new Map<string, { instance: number; request: Promise<NeighborGroup[]> }>();
   const node = (id: string) => store.graph.hasNode(id) ? store.graph.getNodeAttributes(id) : undefined;
   /** The card, if it is still the instance that made the request. */
@@ -56,6 +58,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     const source = { entity, key, label: card.row.label };
     const common = { source, relation: group.relation, relationKind: kind, direction: group.direction, entity: group.target_entity, entityLabel };
     if (group.count < 0 || group.count > pageSize) {
+      if (!admit(group.target_entity)) return;
       const groupId = store.openGroup(id, { ...common, total: group.count, rows: [] });
       const opened = groupId === null ? undefined : node(groupId);
       // Reopening keeps the pages already loaded; only an empty group fetches its first page.
@@ -67,6 +70,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
       const { rows, total } = await api.related({ entity, key, relation: group.relation, direction: group.direction, limit: pageSize });
       if (!live(id, 'row', instance)) return;
       store.update<RowNode>(id, 'row', { opening: undefined });
+      if (!admit(group.target_entity)) return;
       if (total < 0 || total > pageSize) {
         // The count changed since it was read: page the relation instead of dropping rows.
         store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize });
@@ -113,7 +117,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
       return;
     }
     const target = group.rows[index];
-    if (!target) return;
+    if (!target || !admit(group.entity)) return;
     const [id] = store.addRelated(groupId, { id: group.relation, kind: group.relationKind }, group.direction, [target], false);
     if (id === undefined) return;
     const opened = [...group.opened];

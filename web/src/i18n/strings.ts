@@ -20,6 +20,7 @@ const en = {
     retry: 'Retry refresh',
     hiddenAddError: 'Could not add the connection. Details were hidden because they may include the URL.',
     waitForRemoval: 'Wait for connection removal to finish, then search again to open this row.',
+    waitToOpenRelation: 'Wait for connection removal to finish, then open this relation again.',
     unknownRowOwner: 'Could not identify the connection for every graph row. Try removing the connection again after refreshing the schema.',
     unknownRows: 'Row count unknown',
     first: 'Connect your first database',

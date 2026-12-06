@@ -6,7 +6,7 @@ import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
 import { TopBar } from './components/TopBar';
-import { createExplorer } from './graph/explore';
+import { createExplorer, type Explorer as RowExplorer } from './graph/explore';
 import { selectionReader } from './graph/selection';
 import { GraphStore, nodeEntity } from './graph/store';
 import { strings } from './i18n/strings';
@@ -80,6 +80,7 @@ function Explorer() {
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [explorer, setExplorer] = useState<RowExplorer | null>(null);
 
   const updateSchema = useCallback((next: Schema) => {
     const nextOwners = new Map(next.entities.map((entity) => [entity.id, entity.connection_id]));
@@ -93,6 +94,13 @@ function Explorer() {
     setSchema(next);
   }, [graph]);
 
+  // While a connection is being removed, only rows of a known connection may be plotted, so removal can find its own.
+  const admit = useCallback((entity: string, refusal: string) => {
+    if (!deleting.current || owners.current.has(entity)) return true;
+    setActionError(refusal);
+    return false;
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -101,6 +109,7 @@ function Explorer() {
         const [health, conns, sch] = await Promise.all([client.health(), client.listConnections(), client.schema()]);
         if (cancelled) return;
         setApi(client);
+        setExplorer(createExplorer(client, graph, errorMessage, (entity) => admit(entity, strings.connections.waitToOpenRelation)));
         setVersion(health.version);
         setConnections(conns);
         updateSchema(sch);
@@ -113,7 +122,7 @@ function Explorer() {
       cancelled = true;
       activeSearch.current?.abort();
     };
-  }, [updateSchema]);
+  }, [updateSchema, graph, admit]);
 
   async function refreshCatalog() {
     if (!api) return;
@@ -176,7 +185,7 @@ function Explorer() {
       activeSearch.current?.abort();
       setSearching(false);
       setResults(null);
-      setActionError((error) => error === strings.connections.waitForRemoval ? null : error);
+      setActionError((error) => error === strings.connections.waitForRemoval || error === strings.connections.waitToOpenRelation ? null : error);
       deleting.current = false;
       await refreshCatalog();
     } catch (e) {
@@ -187,7 +196,6 @@ function Explorer() {
     }
   }
 
-  const explorer = useMemo(() => api && createExplorer(api, graph, errorMessage), [api, graph]);
   const entityNames = useMemo(() => new Map(schema.entities.map((e) => [e.id, e.display_name])), [schema]);
   const relationNames = useMemo(() => new Map(schema.relations.map((r) => [r.id, r.name])), [schema]);
 
@@ -252,13 +260,7 @@ function Explorer() {
         error={actionError}
         entityNames={entityNames}
         relationNames={relationNames}
-        onSelect={(row) => {
-          if (deleting.current && !owners.current.has(row.entity)) {
-            setActionError(strings.connections.waitForRemoval);
-            return;
-          }
-          graph.addRow(row);
-        }}
+        onSelect={(row) => { if (admit(row.entity, strings.connections.waitForRemoval)) graph.addRow(row); }}
         onBack={() => graph.select(null)}
       />
     </div>

@@ -624,3 +624,65 @@ it('removes the paged group of a removed connection by schema ownership, ignores
   await act(() => explorer.loadMore(booksGroup));
   expect(books().rows).toHaveLength(50);
 });
+
+it('plots no relation rows of a connection unknown to the schema while DELETE is pending, and keeps known ones', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const movies = { ...info, id: 'c2', name: 'Movies' };
+  // Cast is missing from the schema read before DELETE, so removal could not find its rows.
+  const author = { connection_id: info.id, id: 'opaque-authors', display_name: 'Author', row_estimate: null };
+  const book = { connection_id: info.id, id: 'opaque-books', display_name: 'Book', row_estimate: null };
+  const film = { connection_id: movies.id, id: 'opaque-films', display_name: 'Film', row_estimate: null };
+  const castEntity = 'opaque-cast';
+  const rows = (entity: string, offset: number, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ entity, key: { id: offset + i }, label: `${entity} ${offset + i}`, row: {} }));
+  let removed = false;
+  let finishDelete!: () => void;
+  let finishCast!: () => void;
+  const lateCast = new Promise<Response>((resolve) => { finishCast = () => resolve(Response.json({ rows: rows(castEntity, 0, 3), total: 3 })); });
+  const { user } = open((path, init) => {
+    if (path === '/api/schema') return Response.json({ ...schema, entities: removed ? [author, book] : [author, book, film] });
+    if (path === '/api/connections') return Response.json(removed ? [info] : [info, movies]);
+    if (init.method === 'DELETE') return new Promise((resolve) => {
+      finishDelete = () => { removed = true; resolve(new Response(null, { status: 204 })); };
+    });
+    if (path === '/api/search') return Response.json({ hits: [author, film, film].map((e, i) => ({
+      entity: e.id, column: 'title', row: { entity: e.id, key: { id: i }, label: `${e.display_name} row ${i}`, row: {} } })), errors: [] });
+    if (path === '/api/related') {
+      const { entity, offset = 0 } = JSON.parse(init.body as string) as { entity: string; offset?: number };
+      if (entity === film.id) return lateCast;
+      return Response.json({ rows: rows(book.id, offset, 25), total: -1 });
+    }
+    return Response.json({ groups: [] });
+  });
+  await user.type(await screen.findByRole('searchbox'), 'row{Enter}');
+  for (const label of ['Author row 0', 'Film row 1', 'Film row 2']) {
+    await user.click(await screen.findByRole('button', { name: new RegExp(label) }));
+    await user.click(screen.getByRole('button', { name: '← Results' }));
+  }
+  const store: unknown = addRow.mock.contexts[0];
+  if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
+  const explorer = explorers.at(-1)!;
+  const authorId = store.graph.findNode((_, node) => nodeEntity(node) === author.id)!;
+  const [filmId, sequelId] = store.graph.filterNodes((_, node) => nodeEntity(node) === film.id);
+  const cast = (count: number) => ({ group: { relation: `cast-${count}`, direction: 'incoming' as const, target_entity: castEntity, count }, kind: 'fk' as const, entityLabel: 'cast' });
+  // Asked for before DELETE, answered while it is pending.
+  const direct = explorer.openRelation(filmId!, cast(3));
+
+  await user.click(screen.getByRole('button', { name: 'Remove Movies' }));
+  await act(() => explorer.openRelation(sequelId!, cast(300)));
+  expect(within(screen.getByTestId('details-panel')).getByRole('alert').textContent).toContain('Wait for connection removal');
+  await act(() => explorer.openRelation(authorId, { group: { relation: 'wrote', direction: 'incoming', target_entity: book.id, count: -1 }, kind: 'fk', entityLabel: 'books' }));
+  await act(async () => { finishCast(); await direct; });
+  expect(store.graph.someNode((_, node) => nodeEntity(node) === castEntity)).toBe(false);
+  const booksGroup = store.graph.findNode((_, node) => node.kind === 'group' && node.group.entity === book.id)!;
+  expect(booksGroup).toBeDefined();
+
+  finishDelete();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
+  expect(store.graph.nodes()).toEqual([authorId, booksGroup]);
+  expect(store.graph.order).toBe(2);
+  expect(screen.queryByText(/Wait for connection removal/)).toBeNull();
+  await act(() => explorer.loadMore(booksGroup));
+  expect((store.graph.getNodeAttributes(booksGroup) as GroupNode).group.rows).toHaveLength(50);
+});
