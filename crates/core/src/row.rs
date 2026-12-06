@@ -77,9 +77,7 @@ fn json_cell(text: String) -> Json {
 fn cell(value: Value, ty: Family) -> Json {
     match value {
         Value::Null => Json::Null,
-        Value::Integer(i) if i.unsigned_abs() > MAX_EXACT_INTEGER || ty == Family::Decimal => {
-            i.to_string().into()
-        }
+        Value::Integer(i) if !exact_integer(i) || ty == Family::Decimal => i.to_string().into(),
         Value::Integer(i) => i.into(),
         Value::Float(x) if x.is_infinite() && matches!(ty, Family::Float | Family::Decimal) => {
             if x.is_sign_negative() {
@@ -98,10 +96,57 @@ fn cell(value: Value, ty: Family) -> Json {
             }
             s.into()
         }
-        Value::Bytes(b) => {
+        Value::Bytes(b) | Value::NonUtf8Text(b) => {
             json!({"$bytes": STANDARD.encode(&b[..b.len().min(BLOB_PREVIEW)]), "len": b.len()})
         }
     }
+}
+
+/// Whether a browser's double holds the integer exactly. Larger integers serialize as strings.
+pub(crate) fn exact_integer(i: i64) -> bool {
+    i.unsigned_abs() <= MAX_EXACT_INTEGER
+}
+
+/// The key emitted for a row: the primary key, or the unique key used in its place. Text that is
+/// not valid UTF-8 in either leaves the row without a key.
+pub(crate) fn row_key(entity: &Entity, values: &Row) -> Option<Map<String, Json>> {
+    let value = |name: &String| values.iter().find(|(column, _)| column == name);
+    for columns in [&entity.primary_key, &entity.unique_key] {
+        if columns
+            .iter()
+            .any(|name| matches!(value(name), Some((_, Value::NonUtf8Text(_)))))
+        {
+            return None;
+        }
+        let mut key = Map::new();
+        for name in columns {
+            let (Some((_, value)), Some(column)) =
+                (value(name), entity.columns.iter().find(|c| &c.name == name))
+            else {
+                break;
+            };
+            match value {
+                Value::Null => break,
+                Value::Float(x) if !x.is_finite() => break,
+                Value::Bytes(b) if b.len() > BLOB_PREVIEW => break,
+                _ => {}
+            }
+            let component = cell(value.clone(), Family::Other);
+            if column.mixed_integer_text_storage
+                && let Some(s) = component.as_str()
+                && let Ok(i) = s.parse::<i64>()
+                && !exact_integer(i)
+                && i.to_string() == s
+            {
+                break;
+            }
+            key.insert(name.clone(), component);
+        }
+        if !columns.is_empty() && key.len() == columns.len() {
+            return Some(key);
+        }
+    }
+    None
 }
 
 impl RowRef {
@@ -112,33 +157,7 @@ impl RowRef {
             .iter()
             .map(|col| (col.name.as_str(), col))
             .collect();
-        let key = [&entity.primary_key, &entity.unique_key]
-            .into_iter()
-            .filter(|cols| !cols.is_empty())
-            .find_map(|cols| {
-                cols.iter()
-                    .map(|name| {
-                        let (_, value) = values.iter().find(|(column, _)| column == name)?;
-                        let column = columns.get(name.as_str())?;
-                        match value {
-                            Value::Null => return None,
-                            Value::Float(x) if !x.is_finite() => return None,
-                            Value::Bytes(b) if b.len() > BLOB_PREVIEW => return None,
-                            _ => {}
-                        }
-                        let component = cell(value.clone(), Family::Other);
-                        if column.mixed_integer_text_storage
-                            && let Some(s) = component.as_str()
-                            && let Ok(i) = s.parse::<i64>()
-                            && i.unsigned_abs() > MAX_EXACT_INTEGER
-                            && i.to_string() == s
-                        {
-                            return None;
-                        }
-                        Some((name.clone(), component))
-                    })
-                    .collect()
-            });
+        let key = row_key(entity, &values);
         let row: Map<_, _> = values
             .into_iter()
             .map(|(name, value)| {

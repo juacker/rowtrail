@@ -102,6 +102,9 @@ impl CheckedRead {
     fn rows(query: &ReadQuery) -> Result<Self, SourceError> {
         let (sql, values) = query.render(Engine::Sqlite);
         assert_select(&sql, Engine::Sqlite)?;
+        if values.iter().any(|v| matches!(v, Value::NonUtf8Text(_))) {
+            return Err(SourceError::Query(DatabaseErrorKind::Other));
+        }
         Ok(Self { sql, values })
     }
 
@@ -145,7 +148,8 @@ impl CheckedRead {
                 Value::Integer(i) => statement.bind(i),
                 Value::Float(x) => statement.bind(x),
                 Value::Text(s) => statement.bind(s),
-                Value::Bytes(b) => statement.bind(b),
+                // Non-UTF-8 text is rejected when the read is checked.
+                Value::Bytes(b) | Value::NonUtf8Text(b) => statement.bind(b),
             };
         }
         statement.fetch_all(connection).await.map_err(|err| {
@@ -208,7 +212,10 @@ fn decode(row: &SqliteRow) -> Result<Row, SourceError> {
                 match raw.type_info().name() {
                     "INTEGER" => Value::Integer(row.try_get(i).map_err(query_error)?),
                     "REAL" => Value::Float(row.try_get(i).map_err(query_error)?),
-                    "TEXT" => Value::Text(row.try_get(i).map_err(query_error)?),
+                    "TEXT" => match String::from_utf8(row.try_get(i).map_err(query_error)?) {
+                        Ok(text) => Value::Text(text),
+                        Err(invalid) => Value::NonUtf8Text(invalid.into_bytes()),
+                    },
                     "BLOB" => Value::Bytes(row.try_get(i).map_err(query_error)?),
                     _ => return Err(SourceError::Query(DatabaseErrorKind::Other)),
                 }
@@ -467,6 +474,14 @@ mod tests {
             s.execute(&ReadQuery::count("main", "a\0b")).await,
             Err(SourceError::Guard(_))
         ));
+        let unbindable = ReadQuery::count("main", "t").filter(Predicate::Equal(
+            "name".into(),
+            Value::NonUtf8Text(vec![0xff]),
+        ));
+        assert_eq!(
+            s.execute(&unbindable).await,
+            Err(SourceError::Query(DatabaseErrorKind::Other))
+        );
     }
 
     #[tokio::test]

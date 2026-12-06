@@ -9,7 +9,8 @@ exponential JSON numbers remain numbers when representable. If the JSON is inval
 unrepresentable number such as `1e400`, the entire document is returned as stored text.
 
 Text serializes as a string, NULL as `null`, and binary values as `{"$bytes": <base64 preview>, "len": n}`.
-The preview contains at most 64 bytes. A longer binary component disqualifies a candidate row key.
+The preview contains at most 64 bytes, and `n` is the full byte length. A longer binary component disqualifies
+a candidate row key. Stored text that is not valid UTF-8 serializes like a binary value.
 Finite decimal values serialize as strings. Stored REAL infinities in float and decimal columns serialize
 as `"Infinity"` or `"-Infinity"`. In other column families they serialize as `null`.
 
@@ -26,6 +27,7 @@ suffixes, and numeric Unix or Julian times are returned as stored. Keys retain t
   For example, the table `we.ird-na,me>` has entity ID `c1:main.we%2Eird%2Dna%2Cme%3E` on SQLite connection `c1`.
 - `RowKey`: object `{ <pk_col>: value, ... }` with the primary key values (or the columns of a unique
   constraint used as key; if the table has no usable key, `null` and the row is not expandable).
+  A row whose key holds text that is not valid UTF-8 gets `key: null`; the rest of the row is still returned.
 
 ## Types (TypeScript)
 ```ts

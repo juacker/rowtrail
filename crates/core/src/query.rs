@@ -10,6 +10,8 @@ pub enum Value {
     Float(f64),
     Text(String),
     Bytes(Vec<u8>),
+    /// Stored text that is not valid UTF-8. It cannot be bound as a parameter.
+    NonUtf8Text(Vec<u8>),
 }
 
 pub const MAX_ROWS: u32 = 1000;
