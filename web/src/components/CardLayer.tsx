@@ -94,11 +94,37 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       event.preventDefault();
       renderer.getCanvases().mouse?.dispatchEvent(new WheelEvent('wheel', event));
     };
+    // The canvas clips instead of scrolling, so a keyboard user needs the camera to bring the focused control into view.
+    let frame = 0;
+    const focusin = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
+      // Once the browser has scrolled any list inside the card to the control, and the camera has stopped.
+      // A camera jump with nothing animating means the user or the app moved the view since; that move wins.
+      const camera = renderer.getCamera();
+      const { x, y, ratio } = camera.getState();
+      let animated = false;
+      const reveal = () => {
+        if (!target.isConnected || target !== document.activeElement) return;
+        if (camera.isAnimated() || moving.size > 0) {
+          animated = true;
+          frame = requestAnimationFrame(reveal);
+          return;
+        }
+        const now = camera.getState();
+        if (animated || (now.x === x && now.y === y && now.ratio === ratio)) view.reveal(target.getBoundingClientRect());
+      };
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(reveal);
+    };
     layer.addEventListener('wheel', wheel, { passive: false });
+    layer.addEventListener('focusin', focusin);
     renderer.on('afterRender', draw);
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
+      layer.removeEventListener('focusin', focusin);
+      cancelAnimationFrame(frame);
       renderer.off('afterRender', draw);
     };
   }, [store, view]);

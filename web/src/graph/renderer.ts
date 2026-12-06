@@ -8,6 +8,13 @@ import type { GraphStore, Point, RelationEdge, CanvasNode } from './store';
 const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [number, number] };
 const normalize = createNormalizationFunction(frame);
 const duration = 320;
+const revealMargin = 8;
+
+/** How far a span must shift to fit between `min` and `max`; a span too long to fit aligns its start. */
+function overflow(start: number, end: number, min: number, max: number) {
+  if (start < min || end - start > max - min) return start - min;
+  return end > max ? end - max : 0;
+}
 
 export function mountGraph(container: HTMLElement, store: GraphStore) {
   const { graph } = store;
@@ -84,6 +91,19 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
   });
   if (store.selected) store.focus(store.selected);
+
+  /** Pans just enough to bring a rectangle on screen, such as a focused control of a card that hangs past the edge. */
+  function reveal(rect: DOMRect) {
+    const bounds = container.getBoundingClientRect();
+    const dx = overflow(rect.left, rect.right, bounds.left + revealMargin, bounds.right - revealMargin);
+    const dy = overflow(rect.top, rect.bottom, bounds.top + revealMargin, bounds.bottom - revealMargin);
+    if (dx === 0 && dy === 0) return;
+    const { width, height } = renderer.getDimensions();
+    // Instant, like native focus scrolling; an animation would also overwrite any camera move made while it runs.
+    renderer.getCamera().setState(renderer.viewportToFramedGraph({ x: width / 2 + dx, y: height / 2 + dy }));
+  }
+  const idle = () => !renderer.getCamera().isAnimated() && moving.size === 0;
+  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle } });
   let alive = true;
   let stopStress: (() => void) | undefined;
   let probeOnly = false;
@@ -93,6 +113,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   }
   function dispose() {
     alive = false;
+    if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Reflect.deleteProperty(window, 'graphView');
     stopStress?.();
     unsubscribe();
     cancelAnimationFrame(tick);
@@ -102,5 +123,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly };
+  return { renderer, moving, dispose, probeOnly, reveal };
 }
