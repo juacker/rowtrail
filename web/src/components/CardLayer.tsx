@@ -64,19 +64,23 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const pad = tier === 'card' ? 108 : 40;
         const padTop = tier === 'card' ? cardOverhang : pad;
         const ids = new Set<string>();
-        const add = (id?: string | null, focused?: Element) => {
+        const add = (id?: string | null, mounted?: Element | null) => {
           if (!id || ids.has(id) || !store.graph.hasNode(id) || cards.length >= cardBudget) return;
           const node = store.graph.getNodeAttributes(id);
           const point = renderer.graphToViewport(node);
-          if ((point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad) && !onCanvas(focused)) return;
+          if ((point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad) && !onCanvas(mounted)) return;
           ids.add(id);
           const open = node.kind === 'group' ? node.group.opened.map(row => row !== undefined && store.graph.hasNode(row)) : [];
           cards.push({ id, node: { ...node }, open, selected: id === store.selected });
         };
-        // The card holding focus stays while any of it is on the canvas, however far a tall card hangs from its node.
+        // A card already shown stays while any of it is on the canvas, however far a tall card hangs from its node;
+        // only cards whose node is out of range are measured. The one holding focus goes first.
         const active = document.activeElement?.closest<HTMLElement>('[data-card-id]');
-        if (active && layer.contains(active)) add(active.dataset.cardId, active.firstElementChild ?? undefined);
+        if (active && layer.contains(active)) add(active.dataset.cardId, active.firstElementChild);
         add(store.selected);
+        for (const anchor of layer.children) {
+          if (anchor instanceof HTMLElement) add(anchor.dataset.cardId, anchor.firstElementChild);
+        }
         const left = Math.ceil((-pad - origin.x) / spacing), right = Math.floor((width + pad - origin.x) / spacing);
         const bottom = Math.ceil((origin.y - height - pad) / spacing), top = Math.floor((origin.y + padTop) / spacing);
         for (let y = top; y >= bottom && cards.length < cardBudget; y--) {
@@ -95,7 +99,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       setSnapshot(last);
       if (wasDot !== (tier === 'dot')) renderer.setSettings({ hideEdgesOnMove: tier === 'dot', renderLabels: tier === 'dot' });
     };
-    const onCanvas = (card?: Element) => {
+    const onCanvas = (card?: Element | null) => {
       if (!card) return false;
       const box = card.getBoundingClientRect(), canvas = renderer.getContainer().getBoundingClientRect();
       return box.right > canvas.left && box.left < canvas.right && box.bottom > canvas.top && box.top < canvas.bottom;
@@ -138,6 +142,14 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         camera.off('updated', watch);
       };
     };
+    let observed: Element | null = null;
+    const observe = (target: Element) => {
+      const card = target.closest('article');
+      if (card === observed) return;
+      resized.disconnect();
+      observed = card;
+      if (card) resized.observe(card);
+    };
     const resized = new ResizeObserver(() => {
       const target = document.activeElement;
       if (!(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;
@@ -147,13 +159,15 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
       shown = null;
-      resized.disconnect();
-      const card = target.closest('article');
-      if (card) resized.observe(card);
+      observe(target);
       schedule(target);
     };
     // A key pressed on the focused control may change its card; keep the control in view from where the camera is now.
-    const keydown = () => { if (!camera.isAnimated()) shown = camera.getState(); };
+    // The control may have been focused by the pointer, so its card is observed from here too.
+    const keydown = (event: KeyboardEvent) => {
+      if (event.target instanceof Element) observe(event.target);
+      if (!camera.isAnimated()) shown = camera.getState();
+    };
     layer.addEventListener('wheel', wheel, { passive: false });
     layer.addEventListener('focusin', focusin);
     layer.addEventListener('keydown', keydown);
