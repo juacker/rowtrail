@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+
+// Mock mode: open relations from cards, page a large relation and one with an unknown count.
+// Waits for the camera to stop moving, read from the position of a card element.
+async function settled(locator) {
+  let last = null;
+  for (let i = 0; i < 40; i++) {
+    const box = await locator.boundingBox();
+    if (box && last && JSON.stringify(box) === JSON.stringify(last)) return box;
+    last = box;
+    await locator.page().waitForTimeout(120);
+  }
+  throw new Error('Camera did not settle');
+}
+
+export async function checkRelations(page, url, shots) {
+  const shot = async (name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(url);
+  await page.getByRole('searchbox').fill('maria.garcia@example.com');
+  await page.getByRole('searchbox').press('Enter');
+  const results = page.getByTestId('search-results');
+  await results.getByRole('button', { name: /accounts/i }).click();
+  const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
+  const users = account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ });
+  await users.waitFor();
+  assert.equal(await users.textContent(), 'UsersIncoming · Foreign key · account_id1');
+  await shot('01-account-relations');
+
+  // A relation with up to 25 rows opens them as connected cards.
+  await users.click();
+  const maria = page.getByRole('article', { name: 'María García', exact: true });
+  await settled(maria);
+  await shot('02-related-card');
+
+  // Selecting a card centres its title; the card hangs below it.
+  const mariaTitle = maria.getByRole('button', { name: 'María García', exact: true });
+  await mariaTitle.click();
+  const titleBefore = await settled(mariaTitle);
+  const accountBefore = await account.boundingBox();
+  await maria.getByRole('button', { name: /more$|Show all/ }).click();
+  const fields = maria.locator('.field-list');
+  await fields.waitFor();
+  assert.ok(await maria.getByRole('button', { name: 'Copy created_at' }).isVisible());
+  // Focusing a control that hangs past the canvas edge must not scroll the canvas.
+  const canvas = await page.getByTestId('graph-canvas').boundingBox();
+  await maria.getByRole('button', { name: 'Close' }).focus();
+  assert.deepEqual(await page.getByTestId('graph-canvas').boundingBox(), canvas);
+  await mariaTitle.focus();
+  // Expanding keeps the card's title and its neighbour where they were.
+  assert.deepEqual(await mariaTitle.boundingBox(), titleBefore);
+  assert.deepEqual(await account.boundingBox(), accountBefore);
+  const orders = maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ });
+  await orders.waitFor();
+  assert.match(await orders.textContent(), /^OrdersIncoming · Foreign key · user_id300$/);
+  await shot('03-all-fields');
+
+  // More than 25 rows: a group card with the first page, then 25 more.
+  await orders.click();
+  const group = page.getByRole('article', { name: '300 orders', exact: true });
+  await group.getByRole('status').filter({ hasText: 'Showing 25 of 300' }).waitFor();
+  assert.equal(await group.locator('.group-row').count(), 25);
+  await settled(group);
+  await shot('04-group-first-page');
+  // The wheel scrolls the list, not the canvas, until the list reaches its end.
+  const list = group.locator('.group-rows');
+  const groupTitle = await group.getByRole('button', { name: '300 orders' }).boundingBox();
+  await list.hover();
+  await page.mouse.wheel(0, 200);
+  await page.waitForFunction(el => el.scrollTop > 0, await list.elementHandle());
+  assert.deepEqual(await group.getByRole('button', { name: '300 orders' }).boundingBox(), groupTitle);
+  await group.getByRole('button', { name: 'Load 25 more' }).click();
+  await group.getByRole('status').filter({ hasText: 'Showing 50 of 300' }).waitFor();
+  assert.equal(await group.locator('.group-row').count(), 50);
+  const row = group.locator('.group-row').nth(30);
+  const label = (await row.locator('span').textContent()).trim();
+  await row.click();
+  const opened = page.getByRole('article', { name: label, exact: true }).first();
+  await opened.waitFor();
+  await group.locator('.group-row[aria-current=true]').filter({ hasText: label }).waitFor();
+  await settled(opened);
+  await shot('05-group-second-page-row-open');
+
+  // An unknown count (-1) also opens a group card.
+  await page.getByRole('button', { name: '← Results' }).click().catch(() => {});
+  await page.getByRole('searchbox').fill('maria.garcia@example.com');
+  await page.getByRole('searchbox').press('Enter');
+  await results.getByRole('button', { name: /customers/i }).click();
+  const customer = page.locator('article[data-selected=true]');
+  const events = customer.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Web events/ });
+  await events.waitFor();
+  assert.equal(await events.textContent(), 'Web eventsIncoming · Inferred · customer_id?count unavailable');
+  await events.click();
+  const unknown = page.getByRole('article', { name: 'web events · count unavailable', exact: true });
+  await unknown.getByRole('status').filter({ hasText: /^Showing \d+$/ }).waitFor();
+  await settled(unknown);
+  await shot('06-unknown-count-group');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group passed');
+}

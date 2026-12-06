@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { createApi, type ConnectionInfo } from './api';
 import { TOKEN_STORAGE_KEY } from './api/token';
-import { GraphStore } from './graph/store';
+import { GraphStore, nodeEntity } from './graph/store';
 
 const info: ConnectionInfo = { id: 'c1', name: 'Books', engine: 'sqlite', database: 'books.db', entity_count: 0,
   readonly: { session_enforced: true, user_can_write: false, notes: ['Opened in read-only mode.'] } };
@@ -336,7 +336,7 @@ it('confirms removal, drops only matching graph nodes, and refreshes both catalo
   await user.click(remove);
   expect(confirm).toHaveBeenCalledWith('Remove the connection “Books”?');
   expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toMatchObject([['/api/connections/c1', { method: 'DELETE' }]]);
-  expect(graph.mapNodes((_, { row }) => row.entity)).toEqual([rows[1]!.entity]);
+  expect(graph.mapNodes((_, node) => node.kind === 'row' ? node.row.entity : node.group.entity)).toEqual([rows[1]!.entity]);
   expect(screen.queryByText('People')).toBeNull();
   expect(screen.queryByText('Books')).toBeNull();
   expect(fetch.mock.calls.slice(-2).map(([path]) => path)).toEqual(['/api/connections', '/api/schema']);
@@ -425,7 +425,7 @@ it('retries removal with fresh ownership after a failed add refresh, keeping sea
   expect(fetch.mock.calls.slice(beforeRetry).map(([path, init]) => [init.method, path])).toEqual([
     ['GET', '/api/schema'], ['DELETE', '/api/connections/c2'], ['GET', '/api/connections'], ['GET', '/api/schema'],
   ]);
-  expect(store.graph.mapNodes((_, { row }) => row.entity)).toEqual([booksEntity.id]);
+  expect(store.graph.mapNodes((_, node) => nodeEntity(node))).toEqual([booksEntity.id]);
   expect(screen.queryByTestId('row-details')).toBeNull();
 });
 
@@ -516,7 +516,7 @@ it('keeps search usable during DELETE and excludes unowned and late results from
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
   const store: unknown = addRow.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
-  expect(store.graph.mapNodes((_, { row }) => row.entity)).toEqual([books.id]);
+  expect(store.graph.mapNodes((_, node) => nodeEntity(node))).toEqual([books.id]);
   await act(() => { finishSearch(); return lateSearch; });
   expect(screen.queryByTestId('search-results')).toBeNull();
   expect(screen.queryByTestId('row-details')).toBeNull();

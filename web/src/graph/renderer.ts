@@ -2,7 +2,7 @@ import Sigma from 'sigma';
 import { NodePointProgram } from 'sigma/rendering';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
 import { focusRatio } from './focus-ratio';
-import type { GraphStore, Point, RelationEdge, RowNode } from './store';
+import type { GraphStore, Point, RelationEdge, CanvasNode } from './store';
 
 // A constant frame keeps Sigma from rescaling existing nodes after each insertion.
 const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [number, number] };
@@ -12,7 +12,7 @@ const duration = 320;
 export function mountGraph(container: HTMLElement, store: GraphStore) {
   const { graph } = store;
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const renderer = new Sigma<RowNode, RelationEdge>(graph, container, {
+  const renderer = new Sigma<CanvasNode, RelationEdge>(graph, container, {
     defaultNodeType: 'point', nodeProgramClasses: { point: NodePointProgram },
     labelColor: { color: '#e6e9ef' }, labelFont: 'system-ui', labelSize: 13,
     hideLabelsOnMove: true, hideEdgesOnMove: true, labelRenderedSizeThreshold: 7, enableCameraRotation: false,
@@ -52,7 +52,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     }
     tick = moving.size ? requestAnimationFrame(advance) : 0;
   }
-  function move({ key, attributes }: { key: string; attributes: RowNode }) {
+  function move({ key, attributes }: { key: string; attributes: CanvasNode }) {
     const { x, y, target } = attributes;
     if (x === target.x && y === target.y) return;
     moving.set(key, { from: { x, y }, target, start: performance.now() });

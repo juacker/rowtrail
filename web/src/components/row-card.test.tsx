@@ -1,17 +1,103 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
-import { RowCard } from './row-card';
-import type { Entity, Semantic } from '../api';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import { RowCard, type RowCardActions } from './row-card';
+import type { Entity, Relation, Semantic } from '../api';
+import type { RowNode } from '../graph/store';
+
+const values = { id: 8, label: 'Example', notes: null, status: 'active', name: 'A', email: 'a@example.test', payload: { size: 2 } };
+const entity: Entity = { id: 'one', table: 'people', schema: '', connection_id: '', display_name: 'People', primary_key: ['id'],
+  label_column: 'label', row_estimate: null, columns: Object.keys(values).map(name => ({ name, sql_type: 'text', nullable: true,
+    is_pk: name === 'id', semantic: name === 'payload' ? 'json' : name as Semantic })) };
+const relation = (id: string, kind: Relation['kind'], from: string): Relation => ({
+  id, kind, confidence: 1, name: id, from: { entity: from, columns: [`${id}_id`] }, to: { entity: 'one', columns: ['id'] } });
+const index = {
+  entities: new Map([['one', entity], ['orders', { ...entity, id: 'orders', display_name: 'Orders' }], ['events', { ...entity, id: 'events', display_name: 'Events' }]]),
+  relations: new Map([['owner', relation('owner', 'fk', 'orders')], ['actor', relation('actor', 'inferred', 'events')]]),
+};
+
+function node(patch: Partial<RowNode> = {}): RowNode {
+  return { kind: 'row', row: { entity: 'one', label: 'Example', key: { id: 8 }, row: values }, label: 'Example', x: 0, y: 0,
+    target: { x: 0, y: 0 }, color: '#fff', size: 8, ...patch };
+}
+
+function renderCard(patch: Partial<RowNode> = {}, selected = false) {
+  const actions: RowCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() };
+  render(<RowCard node={node(patch)} entity={entity} index={index} full selected={selected} actions={actions} />);
+  return actions;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 it('shows the label and three ranked fields with the omitted count', () => {
-  const values = { id: 8, label: 'Example', notes: null, status: 'active', name: 'A', email: 'a@example.test', payload: { size: 2 } };
-  const entity: Entity = { id: 'one', table: 'people', schema: '', connection_id: '', display_name: 'People', primary_key: ['id'],
-    label_column: 'label', row_estimate: null, columns: Object.keys(values).map(name => ({ name, sql_type: 'text', nullable: true,
-      is_pk: name === 'id', semantic: name as Semantic })) };
-  render(<RowCard row={{ entity: 'one', label: 'Example', key: { id: 8 }, row: values }} entity={entity} full collapsed={false}
-    selected onSelect={vi.fn()} onToggle={vi.fn()} onClose={vi.fn()} />);
+  renderCard();
   expect(screen.getByRole('button', { name: 'Example' })).toBeDefined();
   expect(screen.getAllByRole('term').map(el => el.textContent)).toEqual(['status', 'name', 'email']);
-  expect(screen.getByText('+2 more')).toBeDefined();
+  expect(screen.getByRole('button', { name: '+2 more', expanded: false })).toBeDefined();
+  expect(screen.queryByRole('region', { name: 'Relations' })).toBeNull();
+});
+
+it('expands to every field, formatted by semantic type, each non-null value with a copy control', async () => {
+  // user-event installs a clipboard stub on setup.
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+  const actions = renderCard({ details: true, relations: { status: 'ready', groups: [] } });
+  expect(screen.getAllByRole('term').map(el => el.textContent)).toEqual(Object.keys(values));
+  expect(screen.getByRole('link', { name: 'a@example.test' }).getAttribute('href')).toBe('mailto:a@example.test');
+  expect(screen.getByText('NULL').className).toBe('value-null');
+  expect(screen.getByText(/"size": 2/).tagName).toBe('PRE');
+  expect(screen.queryByRole('button', { name: 'Copy notes' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Copy payload' }));
+  expect(writeText).toHaveBeenCalledWith('{"size":2}');
+  expect(await screen.findByText('Copied payload')).toBeDefined();
+  await user.click(screen.getByRole('button', { name: 'Show fewer fields', expanded: true }));
+  expect(actions.details).toHaveBeenCalledOnce();
+});
+
+it('reports a failed copy', async () => {
+  const user = userEvent.setup();
+  vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'));
+  renderCard({ details: true });
+  await user.click(screen.getByRole('button', { name: 'Copy email' }));
+  expect(await screen.findByText('Could not copy email')).toBeDefined();
+});
+
+it('lists relations with direction, kind and count, and opens them as buttons', async () => {
+  const user = userEvent.setup();
+  const groups = [
+    { relation: 'owner', direction: 'incoming' as const, target_entity: 'orders', count: 1243 },
+    { relation: 'actor', direction: 'incoming' as const, target_entity: 'events', count: -1 },
+    { relation: 'owner', direction: 'outgoing' as const, target_entity: 'orders', count: 0 },
+  ];
+  const actions = renderCard({ relations: { status: 'ready', groups } }, true);
+  const list = within(screen.getByRole('region', { name: 'Relations' }));
+  const [orders, events, empty] = list.getAllByRole('button');
+  expect(orders!.textContent).toBe('OrdersIncoming · Foreign key · owner_id1,243');
+  expect(events!.textContent).toBe('EventsIncoming · Inferred · actor_id?count unavailable');
+  expect(events!.dataset.kind).toBe('inferred');
+  expect(empty!.textContent).toContain('Outgoing · Foreign key');
+  expect((empty as HTMLButtonElement).disabled).toBe(true);
+  await user.click(events!);
+  expect(actions.open).toHaveBeenCalledWith(groups[1]);
+});
+
+it('shows loading, then a retry after a failed relation load, and an open failure', async () => {
+  const user = userEvent.setup();
+  renderCard({}, true);
+  expect(screen.getByRole('status').textContent).toBe('Loading relations…');
+  cleanup();
+  const actions = renderCard({ relations: { status: 'error', message: 'boom' }, openError: 'gone' });
+  expect(screen.getAllByRole('alert').map(el => el.textContent)).toEqual(['Could not load relations. boomRetry', 'Could not open the relation. gone']);
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(actions.retryRelations).toHaveBeenCalledOnce();
+});
+
+it('offers no relations for a row without a key', () => {
+  render(<RowCard node={node({ row: { entity: 'one', label: 'Example', key: null, row: values } })} entity={entity} index={index} full selected
+    actions={{ select: vi.fn(), toggle: vi.fn(), close: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() }} />);
+  expect(screen.queryByRole('region', { name: 'Relations' })).toBeNull();
 });

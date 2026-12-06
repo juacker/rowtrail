@@ -1,19 +1,34 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { Entity, RowRef } from '../api';
+import type { Schema } from '../api';
 import type { mountGraph } from '../graph/renderer';
 import { cardBudget, cardTier, type Tier } from '../graph/card-tier';
-import { minimumSpacing, type GraphStore } from '../graph/store';
+import type { Explorer } from '../graph/explore';
+import { minimumSpacing, type CanvasNode, type GraphStore, type RowNode } from '../graph/store';
+import { strings } from '../i18n/strings';
+import type { SchemaIndex } from './card-relations';
+import { GroupCard } from './group-card';
 import { RowCard } from './row-card';
 
-interface Card { id: string; row: RowRef; x: number; y: number; color: string; collapsed: boolean; selected: boolean }
+/** `open` lists which rows of a group are open as cards, since closing one changes no group attribute. */
+interface Card { id: string; node: CanvasNode; open: boolean[]; selected: boolean }
 interface Snapshot { tier: Tier; cards: Card[] }
-interface Props { view: ReturnType<typeof mountGraph>; store: GraphStore; entities: Entity[] }
+interface Props { view: ReturnType<typeof mountGraph>; store: GraphStore; schema: Schema; explorer: Explorer | null }
 const units = 64;
+// Cards hang below their node, so a node somewhat above the view can still show its card.
+const cardOverhang = 480;
 
 function sameCard(card: Card, other?: Card) {
-  return other && card.id === other.id && card.row === other.row && card.x === other.x && card.y === other.y &&
-    card.collapsed === other.collapsed && card.selected === other.selected && card.color === other.color;
+  if (!other || card.id !== other.id || card.selected !== other.selected || card.open.join() !== other.open.join()) return false;
+  const keys = Object.keys(card.node) as (keyof CanvasNode)[];
+  return keys.length === Object.keys(other.node).length && keys.every(key => card.node[key] === other.node[key]);
+}
+
+// Lets a scrollable list inside a card take the wheel until it reaches its end.
+function scrollsInside(target: EventTarget | null, deltaY: number) {
+  const region = target instanceof Element ? target.closest<HTMLElement>('[data-scroll]') : null;
+  if (!region || region.scrollHeight <= region.clientHeight) return false;
+  return deltaY < 0 ? region.scrollTop > 0 : region.scrollTop + region.clientHeight < region.scrollHeight - 1;
 }
 
 function focusGraphOnRemoval(anchor: HTMLDivElement | null) {
@@ -23,7 +38,7 @@ function focusGraphOnRemoval(anchor: HTMLDivElement | null) {
   };
 }
 
-export function CardLayer({ view, store, entities }: Props) {
+export function CardLayer({ view, store, schema, explorer }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>({ tier: 'dot', cards: [] });
   useLayoutEffect(() => {
@@ -43,20 +58,22 @@ export function CardLayer({ view, store, entities }: Props) {
         layer.style.setProperty('--card-inverse', String(1 / scale));
         const { width, height } = renderer.getDimensions();
         const pad = tier === 'card' ? 108 : 40;
+        const padTop = tier === 'card' ? cardOverhang : pad;
         const ids = new Set<string>();
         const add = (id?: string | null) => {
           if (!id || ids.has(id) || !store.graph.hasNode(id) || cards.length >= cardBudget) return;
           const node = store.graph.getNodeAttributes(id);
           const point = renderer.graphToViewport(node);
-          if (point.x < -pad || point.x > width + pad || point.y < -pad || point.y > height + pad) return;
+          if (point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad) return;
           ids.add(id);
-          cards.push({ id, row: node.row, x: node.x, y: node.y, color: node.color, collapsed: !!node.collapsed, selected: id === store.selected });
+          const open = node.kind === 'group' ? node.group.opened.map(row => row !== undefined && store.graph.hasNode(row)) : [];
+          cards.push({ id, node: { ...node }, open, selected: id === store.selected });
         };
         const active = document.activeElement?.closest<HTMLElement>('[data-card-id]');
         add(layer.contains(active ?? null) ? active?.dataset.cardId : null);
         add(store.selected);
         const left = Math.ceil((-pad - origin.x) / spacing), right = Math.floor((width + pad - origin.x) / spacing);
-        const bottom = Math.ceil((origin.y - height - pad) / spacing), top = Math.floor((origin.y + pad) / spacing);
+        const bottom = Math.ceil((origin.y - height - pad) / spacing), top = Math.floor((origin.y + padTop) / spacing);
         for (let y = top; y >= bottom && cards.length < cardBudget; y--) {
           for (let x = left; x <= right && cards.length < cardBudget; x++) add(store.nodeAtCell(x, y));
         }
@@ -74,6 +91,7 @@ export function CardLayer({ view, store, entities }: Props) {
       if (wasDot !== (tier === 'dot')) renderer.setSettings({ hideEdgesOnMove: tier === 'dot', renderLabels: tier === 'dot' });
     };
     const wheel = (event: WheelEvent) => {
+      if (scrollsInside(event.target, event.deltaY)) return;
       event.preventDefault();
       renderer.getCanvases().mouse?.dispatchEvent(new WheelEvent('wheel', event));
     };
@@ -94,13 +112,38 @@ export function CardLayer({ view, store, entities }: Props) {
     }
     store.remove(id);
   }
-  const byId = new Map(entities.map(entity => [entity.id, entity]));
+  const index = useMemo<SchemaIndex>(() => ({
+    entities: new Map(schema.entities.map(entity => [entity.id, entity])),
+    relations: new Map(schema.relations.map(relation => [relation.id, relation])),
+  }), [schema]);
+  function cardFor({ id, node, open, selected }: Card) {
+    const full = snapshot.tier === 'card';
+    const common = {
+      select: () => store.select(id, { preserveZoom: true }), toggle: () => store.toggleCollapsed(id), close: () => close(id),
+    };
+    if (node.kind === 'group') {
+      return <GroupCard node={node} index={index} open={open} full={full} selected={selected} actions={{
+        ...common, more: () => void explorer?.loadMore(id), open: (row) => explorer?.openGroupRow(id, row),
+      }} />;
+    }
+    const relations = () => { explorer?.relations(id).catch(() => undefined); };
+    return <RowCard node={node} entity={index.entities.get(node.row.entity)} index={index} full={full} selected={selected} actions={{
+      ...common,
+      details: () => {
+        if (store.update<RowNode>(id, 'row', { details: !node.details }) && !node.details) relations();
+      },
+      retryRelations: relations,
+      open: (group) => {
+        const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
+        const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
+        void explorer?.openRelation(id, { group, kind, label: strings.canvas.groupLabel(group.count, target) });
+      },
+    }} />;
+  }
   return <div ref={host} className="card-layer" data-tier={snapshot.tier}>
     {snapshot.cards.map(card => <div key={card.id} ref={focusGraphOnRemoval} data-card-id={card.id} className="row-anchor"
-      style={{ left: card.x * units, top: -card.y * units, '--entity-color': card.color } as CSSProperties}>
-      <RowCard row={card.row} entity={byId.get(card.row.entity)} full={snapshot.tier === 'card'} collapsed={card.collapsed}
-        selected={card.selected} onSelect={() => store.select(card.id, { preserveZoom: true })} onToggle={() => store.toggleCollapsed(card.id)}
-        onClose={() => close(card.id)} />
+      style={{ left: card.node.x * units, top: -card.node.y * units, '--entity-color': card.node.color } as CSSProperties}>
+      {cardFor(card)}
     </div>)}
   </div>;
 }

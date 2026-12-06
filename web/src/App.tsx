@@ -6,7 +6,8 @@ import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
 import { TopBar } from './components/TopBar';
-import { GraphStore } from './graph/store';
+import { createExplorer } from './graph/explore';
+import { GraphStore, nodeEntity } from './graph/store';
 import { strings } from './i18n/strings';
 
 type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
@@ -88,9 +89,10 @@ function Explorer() {
   const updateSchema = useCallback((next: Schema) => {
     const nextOwners = new Map(next.entities.map((entity) => [entity.id, entity.connection_id]));
     // A table can disappear on re-introspection while its rows are still plotted.
-    graph.graph.forEachNode((_, { row }) => {
-      const owner = owners.current.get(row.entity);
-      if (owner !== undefined && !nextOwners.has(row.entity)) nextOwners.set(row.entity, owner);
+    graph.graph.forEachNode((_, node) => {
+      const entity = nodeEntity(node);
+      const owner = owners.current.get(entity);
+      if (owner !== undefined && !nextOwners.has(entity)) nextOwners.set(entity, owner);
     });
     owners.current = nextOwners;
     setSchema(next);
@@ -162,7 +164,7 @@ function Explorer() {
     setSaving(true);
     setActionError(null);
     try {
-      const hasUnknownRows = () => graph.graph.someNode((_, { row }) => !owners.current.has(row.entity));
+      const hasUnknownRows = () => graph.graph.someNode((_, node) => !owners.current.has(nodeEntity(node)));
       if (catalogError !== null || hasUnknownRows()) {
         const fresh = await api.schema().catch((error: unknown) => {
           if (hasUnknownRows()) throw error;
@@ -174,7 +176,7 @@ function Explorer() {
       deleting.current = true;
       await api.deleteConnection(id);
       setConnections((current) => current.filter((connection) => connection.id !== id));
-      for (const node of graph.graph.filterNodes((_, { row }) => owners.current.get(row.entity) === id)) graph.remove(node);
+      for (const node of graph.graph.filterNodes((_, node) => owners.current.get(nodeEntity(node)) === id)) graph.remove(node);
       ++searchGeneration.current;
       activeSearch.current?.abort();
       setSearching(false);
@@ -190,6 +192,7 @@ function Explorer() {
     }
   }
 
+  const explorer = useMemo(() => api && createExplorer(api, graph, errorMessage), [api, graph]);
   const entityNames = useMemo(() => new Map(schema.entities.map((e) => [e.id, e.display_name])), [schema]);
   const relationNames = useMemo(() => new Map(schema.relations.map((r) => [r.id, r.name])), [schema]);
 
@@ -220,28 +223,29 @@ function Explorer() {
   );
 
   const select = useCallback(
-    async (row: RowRef) => {
+    async (id: string, row: RowRef) => {
       const pending: Selection = { row, status: 'loading' };
       setSelection(pending);
       setActionError(null);
-      if (!api || !row.key) {
+      if (!explorer || !row.key) {
         setSelection({ row, status: 'ready', groups: [] });
         return;
       }
       try {
-        const { groups } = await api.neighbors({ entity: row.entity, key: row.key });
+        const groups = await explorer.relations(id);
         setSelection((current) => current === pending ? { row, status: 'ready', groups } : current);
       } catch (e) {
         setSelection((current) => current === pending ? { row, status: 'error', message: errorMessage(e) } : current);
       }
     },
-    [api],
+    [explorer],
   );
 
   useEffect(() => graph.subscribe((event) => {
     if (event.type !== 'selection') return;
-    if (graph.selected === null) setSelection(null);
-    else void select(graph.graph.getNodeAttribute(graph.selected, 'row'));
+    const node = graph.selected === null ? null : graph.graph.getNodeAttributes(graph.selected);
+    if (node?.kind !== 'row') setSelection(null);
+    else void select(graph.selected!, node.row);
   }), [graph, select]);
 
   return (
@@ -261,7 +265,7 @@ function Explorer() {
         {load.status === 'ready' && (editing || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
             onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
-        ) : <GraphCanvas store={graph} entities={schema.entities} />}
+        ) : <GraphCanvas store={graph} schema={schema} explorer={explorer} />}
       </main>
       <DetailsPanel
         results={results}

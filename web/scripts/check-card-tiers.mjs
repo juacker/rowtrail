@@ -88,7 +88,8 @@ export async function checkCardTiers(page, url) {
       const bounds = renderer.getContainer().getBoundingClientRect();
       return { x: pos.x + bounds.x, y: pos.y + bounds.y };
     }, id);
-    assert.ok(Math.hypot(bounds.x + bounds.width / 2 - point.x, bounds.y + bounds.height / 2 - point.y) < 1, 'Card drifted from its node');
+    // A card is centred on its node horizontally and hangs from its title, 18px below the card's top.
+    assert.ok(Math.hypot(bounds.x + bounds.width / 2 - point.x, bounds.y + 18 - point.y) < 1, 'Card drifted from its node');
     return point;
   }
   const before = await center();
