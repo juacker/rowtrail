@@ -156,6 +156,12 @@ it.each([
   ['encoded password', privateUrl, 'Rejected p%40ss%2fword', hiddenError],
   ['normalized passwordless URL', 'postgres://reader@db.invalid/books', 'Rejected POSTGRES://reader@DB.INVALID/books', hiddenError],
   ['URL-only message', privateUrl, privateUrl, hiddenError],
+  ['repeated URL', privateUrl, `${privateUrl} (${privateUrl})`, hiddenError],
+  ['repeated password', privateUrl, 'p@ss/word p@ss/word', hiddenError],
+  ['password followed by punctuation', privateUrl, 'p@ss/word.', hiddenError],
+  ['empty message', privateUrl, '', hiddenError],
+  ['wordless message', privateUrl, '  …  ', hiddenError],
+  ['password between symbols', privateUrl, '<p@ss/word>', hiddenError],
   ['query password', 'postgres://db.invalid/books?password=p%40ss%2Fword', 'Rejected p@ss/word', 'Rejected •••'],
 ])('redacts a %s in a connection error', async (_, url, message, expected) => {
   const { user } = open((path, init) => init.method === 'POST'
@@ -184,13 +190,16 @@ it.each(['add', 'remove'])('retries the catalog refresh after a successful %s wi
   const other = { ...info, id: 'c2', name: 'Movies' };
   let connections = action === 'add' ? [info] : [info, other];
   let writes = 0;
-  let failRefresh = true;
+  let refreshFailures = 0;
   let finishRetry: () => void = () => { throw new Error('Retry did not request the schema'); };
   const { user, fetch } = open((path, init) => {
     if (init.method === 'POST') { writes++; connections = [info, other]; return Response.json(other, { status: 201 }); }
     if (init.method === 'DELETE') { writes++; connections = [info]; return new Response(null, { status: 204 }); }
     if (path === '/api/schema') {
-      if (writes && failRefresh) return Response.json({ error: { code: 'unavailable', message: 'Try again later' } }, { status: 503 });
+      if (writes && refreshFailures < 2) {
+        refreshFailures++;
+        return Response.json({ error: { code: 'unavailable', message: `Refresh failed ${refreshFailures}` } }, { status: 503 });
+      }
       if (writes) return new Promise<Response>((resolve) => {
         finishRetry = () => resolve(Response.json(schema));
       });
@@ -207,10 +216,13 @@ it.each(['add', 'remove'])('retries the catalog refresh after a successful %s wi
     await user.click(screen.getByRole('button', { name: 'Remove Movies' }));
   }
   const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
-  expect((await panel.findByRole('alert')).textContent).toContain('Try again later');
+  expect((await panel.findByRole('alert')).textContent).toContain('Refresh failed 1');
   expect(panel.queryByRole('button', { name: 'Movies' }) !== null).toBe(action === 'add');
   expect(screen.getByRole<HTMLInputElement>('searchbox').disabled).toBe(false);
-  failRefresh = false;
+  const retry = panel.getByRole('button', { name: 'Retry refresh' });
+  await user.click(retry);
+  await panel.findByText(/Refresh failed 2/);
+  expect(document.activeElement).toBe(retry);
   const prior = fetch.mock.calls.length;
   await user.click(panel.getByRole('button', { name: 'Retry refresh' }));
   expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Add connection' }).disabled).toBe(true);
@@ -260,6 +272,27 @@ it('moves keyboard focus into the add form and to a neighbour or Add after remov
   }
 });
 
+it('clears a cancelled add error before opening the first-run form', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  let connections = [info];
+  const { user } = open((path, init) => {
+    if (init.method === 'POST') return Response.json({ error: { code: 'connect_failed', message: 'Connection refused' } }, { status: 502 });
+    if (init.method === 'DELETE') {
+      connections = [];
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(path === '/api/schema' ? schema : connections);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  expect((await screen.findByRole('alert')).textContent).toBe('Connection refused');
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await user.click(screen.getByRole('button', { name: 'Remove Books' }));
+  await screen.findByRole('heading', { name: 'Connect your first database' });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByLabelText('Connection name (optional)'));
+});
+
 it('labels a missing row estimate and preserves a zero estimate', async () => {
   const entities = [null, 0].map((row_estimate, i) => ({ id: `c1:main.t${i}`, connection_id: 'c1', display_name: `Table ${i}`, row_estimate }));
   open((path) => Response.json(path === '/api/schema' ? { ...schema, entities } : [info]));
@@ -274,11 +307,15 @@ it('confirms removal, drops only matching graph nodes, and refreshes both catalo
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
   const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
   const other = { ...info, id: 'c10', name: 'Movies' };
-  const rows = [info, other].map((c) => ({ entity: `${c.id}:main.people`, key: { id: 1 }, label: `${c.name} row`, row: {} }));
+  const entities = [
+    { connection_id: info.id, id: 'opaque-people', display_name: 'People', row_estimate: null },
+    { connection_id: other.id, id: `${info.id}:cast`, display_name: 'Cast', row_estimate: null },
+  ];
+  const rows = entities.map((e) => ({ entity: e.id, key: { id: 1 }, label: `${e.display_name} row`, row: {} }));
   let removed = false;
   const { fetch, user } = open((path, init) => {
     if (init.method === 'DELETE') { removed = true; return new Response(null, { status: 204 }); }
-    if (path === '/api/schema') return Response.json({ entities: removed ? [] : [{ connection_id: info.id, id: rows[0]!.entity, display_name: 'People', row_estimate: null }], relations: [] });
+    if (path === '/api/schema') return Response.json({ entities: entities.filter((e) => !removed || e.connection_id !== info.id), relations: [] });
     if (path === '/api/connections') return Response.json(removed ? [other] : [info, other]);
     if (path === '/api/search') return Response.json({ query_kind: 'text', hits: rows.map((row) => ({ row, entity: row.entity, column: 'title' })), errors: [] });
     return Response.json({ groups: [] });
@@ -303,4 +340,209 @@ it('confirms removal, drops only matching graph nodes, and refreshes both catalo
   expect(screen.queryByText('People')).toBeNull();
   expect(screen.queryByText('Books')).toBeNull();
   expect(fetch.mock.calls.slice(-2).map(([path]) => path)).toEqual(['/api/connections', '/api/schema']);
+});
+
+it('removes a connection from an empty canvas while schema reads keep failing', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const movies = { ...info, id: 'c2', name: 'Movies' };
+  let added = false;
+  const { user, fetch } = open((path, init) => {
+    if (path === '/api/schema') {
+      if (!added) return Response.json(schema);
+      return Response.json({ error: { code: 'unavailable', message: 'Schema unavailable' } }, { status: 503 });
+    }
+    if (init.method === 'POST') { added = true; return Response.json(movies, { status: 201 }); }
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    return Response.json([info]);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  await screen.findByRole('alert');
+  await user.click(screen.getByRole('button', { name: 'Remove Movies' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE').map(([path]) => path)).toEqual(['/api/connections/c2']);
+  expect(screen.getByRole('button', { name: 'Books' })).toBeDefined();
+  expect(screen.getByRole('button', { name: 'Retry refresh' })).toBeDefined();
+});
+
+it('retries removal with fresh ownership after a failed add refresh, keeping search available', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const movies = { ...info, id: 'c2', name: 'Movies' };
+  const booksEntity = { connection_id: info.id, id: 'c2:books', display_name: 'Books table', row_estimate: null };
+  const moviesEntity = { connection_id: movies.id, id: 'opaque-films', display_name: 'Films table', row_estimate: null };
+  const rows = [booksEntity, moviesEntity].map(({ id, display_name }) => ({ entity: id, key: { id: 1 }, label: `${display_name} row`, row: {} }));
+  let connections = [info];
+  let schemaReads = 0;
+  let resolvePreflight!: (response: Response) => void;
+  const preflight = new Promise<Response>((resolve) => { resolvePreflight = resolve; });
+  const unavailable = () => Response.json({ error: { code: 'unavailable', message: 'Schema unavailable' } }, { status: 503 });
+  const { user, fetch } = open((path, init) => {
+    if (path === '/api/schema') {
+      schemaReads++;
+      if (schemaReads === 2) return unavailable();
+      if (schemaReads === 3) return preflight;
+      if (schemaReads === 4) return Response.json({ ...schema, entities: [booksEntity] });
+      const entities = connections.includes(movies) ? [booksEntity, moviesEntity] : [booksEntity];
+      return Response.json({ ...schema, entities });
+    }
+    if (path === '/api/connections') {
+      if (init.method === 'POST') { connections = [info, movies]; return Response.json(movies, { status: 201 }); }
+      return Response.json(connections);
+    }
+    if (init.method === 'DELETE') { connections = [info]; return new Response(null, { status: 204 }); }
+    if (path === '/api/search') return Response.json({ hits: rows.map((row) => ({ row, entity: row.entity, column: 'title' })), errors: [] });
+    return Response.json({ groups: [] });
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  await screen.findByRole('alert');
+  const search = screen.getByRole('searchbox');
+  await user.type(search, 'row{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Books table row/ }));
+  await user.click(screen.getByRole('button', { name: '← Results' }));
+  const store: unknown = addRow.mock.contexts[0];
+  if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
+  const remove = screen.getByRole('button', { name: 'Remove Movies' });
+  await user.click(remove);
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toHaveLength(0);
+  await user.type(search, '{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Films table row/ }));
+  resolvePreflight(unavailable());
+  const details = within(screen.getByTestId('details-panel'));
+  expect((await details.findByRole('alert')).textContent).toContain('Schema unavailable');
+  expect(details.getByRole('heading', { name: 'Films table row' })).toBeDefined();
+  expect(store.graph.order).toBe(2);
+  expect(screen.getByRole('button', { name: 'Movies' })).toBeDefined();
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toHaveLength(0);
+  await user.click(remove);
+  expect((await details.findByText(/Could not identify the connection/)).textContent).toContain('graph row');
+  expect(store.graph.order).toBe(2);
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE')).toHaveLength(0);
+  const beforeRetry = fetch.mock.calls.length;
+  await user.click(remove);
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
+  expect(fetch.mock.calls.slice(beforeRetry).map(([path, init]) => [init.method, path])).toEqual([
+    ['GET', '/api/schema'], ['DELETE', '/api/connections/c2'], ['GET', '/api/connections'], ['GET', '/api/schema'],
+  ]);
+  expect(store.graph.mapNodes((_, { row }) => row.entity)).toEqual([booksEntity.id]);
+  expect(screen.queryByTestId('row-details')).toBeNull();
+});
+
+it('keeps the owner of a plotted row after its table disappears from the schema', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const movies = { ...info, id: 'c2', name: 'Movies' };
+  const books = { connection_id: info.id, id: 'archived-books', display_name: 'Archive', row_estimate: null };
+  const row = { entity: books.id, key: { id: 1 }, label: 'Archived book', row: {} };
+  let connections = [info];
+  let archived = false;
+  const { user, fetch } = open((path, init) => {
+    if (path === '/api/schema') return Response.json({ ...schema, entities: archived ? [] : [books] });
+    if (init.method === 'DELETE') {
+      connections = connections.filter((c) => !path.endsWith(`/${c.id}`));
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/api/connections') {
+      if (init.method === 'POST') { archived = true; connections = [info, movies]; return Response.json(movies, { status: 201 }); }
+      return Response.json(connections);
+    }
+    if (path === '/api/search') return Response.json({ hits: [{ row, entity: books.id, column: 'title' }], errors: [] });
+    return Response.json({ groups: [] });
+  });
+  await screen.findByText('Archive');
+  await user.type(screen.getByRole('searchbox'), 'book{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Archived book/ }));
+  await user.click(screen.getByRole('button', { name: 'Add connection' }));
+  await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  await user.click(await screen.findByRole('button', { name: 'Remove Movies' }));
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE').map(([path]) => path)).toEqual(['/api/connections/c2']);
+  expect(screen.getByRole('heading', { name: 'Archived book' })).toBeDefined();
+  await user.click(screen.getByRole('button', { name: 'Remove Books' }));
+  expect(screen.queryByTestId('row-details')).toBeNull();
+});
+
+it('keeps search usable during DELETE and excludes unowned and late results from the graph', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const movies = { ...info, id: 'c2', name: 'Movies' };
+  const books = { connection_id: info.id, id: 'c2:books', display_name: 'Book', row_estimate: null };
+  const film = { connection_id: movies.id, id: 'opaque-film', display_name: 'Film', row_estimate: null };
+  const hits = [books, film, { id: 'new-table', display_name: 'New' }].map((e) => ({
+    entity: e.id, column: 'title', row: { entity: e.id, key: { id: 1 }, label: `${e.display_name} row`, row: {} },
+  }));
+  const results = () => Response.json({ hits, errors: [] });
+  let finishDelete!: () => void;
+  let finishSearch!: () => void;
+  const lateSearch = new Promise<Response>((resolve) => { finishSearch = () => resolve(results()); });
+  let searchCount = 0;
+  let added = false;
+  let removed = false;
+  let schemaReads = 0;
+  const { user } = open((path, init) => {
+    if (path === '/api/schema') {
+      if (++schemaReads === 2) return Response.json({ error: { code: 'unavailable', message: 'Schema unavailable' } }, { status: 503 });
+      return Response.json({ ...schema, entities: added && !removed ? [books, film] : [books] });
+    }
+    if (path === '/api/connections') {
+      if (init.method === 'POST') { added = true; return Response.json(movies, { status: 201 }); }
+      return Response.json(added && !removed ? [info, movies] : [info]);
+    }
+    if (init.method === 'DELETE') return new Promise((resolve) => {
+      finishDelete = () => { removed = true; resolve(new Response(null, { status: 204 })); };
+    });
+    if (path === '/api/search' && ++searchCount === 3) return lateSearch;
+    if (path === '/api/search') return results();
+    return Response.json({ groups: [] });
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  await screen.findByRole('alert');
+  const remove = screen.getByRole('button', { name: 'Remove Movies' });
+  const search = screen.getByRole('searchbox');
+  await user.type(search, 'row{Enter}');
+  await user.click(remove);
+  await user.click(screen.getByRole('button', { name: /New row/ }));
+  expect(within(screen.getByTestId('details-panel')).getByRole('alert').textContent).toContain('Wait for connection removal');
+  expect(screen.queryByTestId('row-details')).toBeNull();
+  await user.click(screen.getByRole('button', { name: /Book row/ }));
+  expect(screen.getByRole('heading', { name: 'Book row' })).toBeDefined();
+  await user.type(search, '{Enter}');
+  await user.click(await screen.findByRole('button', { name: /New row/ }));
+  expect(screen.queryByTestId('row-details')).toBeNull();
+  await user.click(screen.getByRole('button', { name: /Film row/ }));
+  expect(screen.getByRole('heading', { name: 'Film row' })).toBeDefined();
+  await user.type(search, '{Enter}');
+  finishDelete();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
+  const store: unknown = addRow.mock.contexts[0];
+  if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
+  expect(store.graph.mapNodes((_, { row }) => row.entity)).toEqual([books.id]);
+  await act(() => { finishSearch(); return lateSearch; });
+  expect(screen.queryByTestId('search-results')).toBeNull();
+  expect(screen.queryByTestId('row-details')).toBeNull();
+});
+
+it('refreshes ownership for a newly plotted table even when the last catalog read succeeded', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const books = { connection_id: info.id, id: 'opaque-new-table', display_name: 'New table', row_estimate: null };
+  const row = { entity: books.id, key: { id: 1 }, label: 'New book', row: {} };
+  let indexed = false;
+  let removed = false;
+  const { user, fetch } = open((path, init) => {
+    if (path === '/api/connections') return Response.json(removed ? [] : [info]);
+    if (init.method === 'DELETE') { removed = true; return new Response(null, { status: 204 }); }
+    if (path === '/api/schema') return Response.json({ ...schema, entities: indexed && !removed ? [books] : [] });
+    if (path === '/api/search') return Response.json({ hits: [{ row, entity: books.id, column: 'title' }], errors: [] });
+    return Response.json({ groups: [] });
+  });
+  await screen.findByText('Books');
+  indexed = true;
+  await user.type(screen.getByRole('searchbox'), 'book{Enter}');
+  await user.click(await screen.findByRole('button', { name: /New book/ }));
+  const before = fetch.mock.calls.length;
+  await user.click(screen.getByRole('button', { name: 'Remove Books' }));
+  expect(fetch.mock.calls.slice(before, before + 2).map(([path, init]) => [init.method, path])).toEqual([
+    ['GET', '/api/schema'], ['DELETE', '/api/connections/c1'],
+  ]);
+  expect(screen.queryByTestId('row-details')).toBeNull();
 });
