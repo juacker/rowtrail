@@ -31,6 +31,11 @@ function open(handler: (path: string, init: RequestInit) => Response | Promise<R
   return { fetch, user: userEvent.setup() };
 }
 
+/** Startup has loaded the connections and schema once search is enabled. */
+async function ready() {
+  await waitFor(() => expect(screen.getByRole<HTMLInputElement>('searchbox').disabled).toBe(false));
+}
+
 afterEach(() => {
   explorers.length = 0;
   cleanup();
@@ -590,7 +595,8 @@ it('removes the paged group of a removed connection by schema ownership, ignores
     }
     return Response.json({ groups: [] });
   });
-  await user.type(await screen.findByRole('searchbox'), 'row{Enter}');
+  await ready();
+  await user.type(screen.getByRole('searchbox'), 'row{Enter}');
   await user.click(await screen.findByRole('button', { name: /Author row/ }));
   await user.click(screen.getByRole('button', { name: '← Results' }));
   await user.click(screen.getByRole('button', { name: /Film row/ }));
@@ -640,8 +646,14 @@ it('plots no relation rows of a connection unknown to the schema while DELETE is
   let finishDelete!: () => void;
   let finishCast!: () => void;
   const lateCast = new Promise<Response>((resolve) => { finishCast = () => resolve(Response.json({ rows: rows(castEntity, 0, 3), total: 3 })); });
-  const { user } = open((path, init) => {
-    if (path === '/api/schema') return Response.json({ ...schema, entities: removed ? [author, book] : [author, book, film] });
+  let startup = true;
+  const { user } = open(async (path, init) => {
+    if (path === '/api/schema') {
+      // A slow first answer: typing before startup completes would be lost on the disabled searchbox.
+      if (startup) await new Promise(resolve => setTimeout(resolve, 50));
+      startup = false;
+      return Response.json({ ...schema, entities: removed ? [author, book] : [author, book, film] });
+    }
     if (path === '/api/connections') return Response.json(removed ? [info] : [info, movies]);
     if (init.method === 'DELETE') return new Promise((resolve) => {
       finishDelete = () => { removed = true; resolve(new Response(null, { status: 204 })); };
@@ -655,7 +667,8 @@ it('plots no relation rows of a connection unknown to the schema while DELETE is
     }
     return Response.json({ groups: [] });
   });
-  await user.type(await screen.findByRole('searchbox'), 'row{Enter}');
+  await ready();
+  await user.type(screen.getByRole('searchbox'), 'row{Enter}');
   for (const label of ['Author row 0', 'Film row 1', 'Film row 2']) {
     await user.click(await screen.findByRole('button', { name: new RegExp(label) }));
     await user.click(screen.getByRole('button', { name: '← Results' }));
