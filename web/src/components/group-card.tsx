@@ -4,7 +4,7 @@ import { strings } from '../i18n/strings';
 import type { SchemaIndex } from './card-relations';
 import { focusTitleOnRemoval } from './card-focus';
 
-export interface GroupCardActions { select: () => void; toggle: () => void; close: () => void; more: () => void; open: (index: number) => void }
+export interface GroupCardActions { select: () => void; toggle: () => void; close: () => void; more: () => void; open: (index: number, byPointer: boolean) => void }
 
 interface Props { node: GroupNode; index: SchemaIndex; open: boolean[]; full: boolean; selected: boolean; actions: GroupCardActions }
 
@@ -36,7 +36,7 @@ export function GroupCard({ node, index, open, full, selected, actions }: Props)
       <div className="row-entity">{s.groupSource(group.source.label, columns)}</div>
       {group.rows.length > 0 && <ul className="group-rows" data-scroll>
         {group.rows.map((row, i) => <li key={i}>
-          <button type="button" className="group-row" aria-current={open[i] ? 'true' : undefined} onClick={() => actions.open(i)}>
+          <button type="button" className="group-row" aria-current={open[i] ? 'true' : undefined} onClick={(event) => actions.open(i, event.detail > 0)}>
             <span>{row.label}</span>{open[i] && <small>{s.openedRow}</small>}
           </button>
         </li>)}

@@ -33,7 +33,8 @@ export type CanvasNode = RowNode | GroupNode;
 /** The entity a node's rows belong to: its own row's, or a group's related rows'. */
 export function nodeEntity(node: CanvasNode) { return node.kind === 'row' ? node.row.entity : node.group.entity; }
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
-interface FocusOptions { preserveZoom?: boolean }
+/** `keepCards` zooms out no further than cards still show at least as chips, so a keyboard user keeps a target. */
+export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean }
 type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
 const origin = { x: 0, y: 0 };
 const palette = ['#70abff', '#64d5b1', '#eca46d', '#cc91ee', '#e88da5', '#e4ca72'];
@@ -107,7 +108,7 @@ export class GraphStore {
   }
 
   /** Opens rows of one relation as cards connected to `parent`, a keyed row or a group of that relation. */
-  addRelated(parent: string, relation: Pick<Relation, 'id' | 'kind'>, direction: Direction, rows: RowRef[], focus = true) {
+  addRelated(parent: string, relation: Pick<Relation, 'id' | 'kind'>, direction: Direction, rows: RowRef[], focus: FocusOptions | false = {}) {
     if (!this.graph.hasNode(parent)) return [];
     const node = this.graph.getNodeAttributes(parent);
     if (node.kind === 'row' && node.row.key === null) return [];
@@ -117,7 +118,7 @@ export class GraphStore {
       return id;
     });
     this.emit({ type: 'content' });
-    if (focus) this.emit({ type: 'focus', nodes: [parent, ...nodes] });
+    if (focus) this.emit({ type: 'focus', nodes: [parent, ...nodes], ...focus });
     return nodes;
   }
 

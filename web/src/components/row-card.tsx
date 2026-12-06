@@ -25,7 +25,8 @@ function summaryFields(row: RowRef, entity?: Entity) {
 
 export interface RowCardActions {
   select: () => void; toggle: () => void; close: () => void;
-  details: () => void; retryRelations: () => void; open: (group: NeighborGroup) => void;
+  details: () => void; retryRelations: () => void; /** `byPointer`: a pointer click, not a key or assistive technology, activated the relation. */
+  open: (group: NeighborGroup, byPointer: boolean) => void;
 }
 
 interface Props { node: RowNode; entity?: Entity; index: SchemaIndex; full: boolean; selected: boolean; actions: RowCardActions }

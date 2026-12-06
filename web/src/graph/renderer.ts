@@ -2,7 +2,8 @@ import Sigma from 'sigma';
 import { NodePointProgram } from 'sigma/rendering';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
 import { focusRatio } from './focus-ratio';
-import type { GraphStore, Point, RelationEdge, CanvasNode } from './store';
+import { chipSpacing } from './card-tier';
+import { minimumSpacing, type GraphStore, type Point, type RelationEdge, type CanvasNode } from './store';
 
 // A constant frame keeps Sigma from rescaling existing nodes after each insertion.
 const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [number, number] };
@@ -86,8 +87,13 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
       bottom = Math.min(bottom, y); top = Math.max(top, y);
     }
     const camera = renderer.getCamera();
-    const ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
+    let ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
+    if (event.keepCards) {
+      // On-screen spacing shrinks in proportion as the ratio grows.
+      const spacing = renderer.graphToViewport({ x: minimumSpacing, y: 0 }).x - renderer.graphToViewport({ x: 0, y: 0 }).x;
+      ratio = Math.min(ratio, Math.max(camera.ratio, camera.ratio * spacing / chipSpacing));
+    }
     void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
   });
   if (store.selected) store.focus(store.selected);

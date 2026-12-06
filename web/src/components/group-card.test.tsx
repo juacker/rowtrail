@@ -39,7 +39,9 @@ it('titles the group by count and entity, lists the first page and loads 25 more
   expect(within(items[1]!).getByRole('button').getAttribute('aria-current')).toBe('true');
   expect(screen.getByRole('status').textContent).toBe('Showing 25 of 1,243');
   await user.click(within(items[4]!).getByRole('button'));
-  expect(actions.open).toHaveBeenCalledWith(4);
+  expect(actions.open).toHaveBeenLastCalledWith(4, true);
+  await user.keyboard('{Enter}');
+  expect(actions.open).toHaveBeenLastCalledWith(4, false);
   await user.click(screen.getByRole('button', { name: 'Load 25 more' }));
   expect(actions.more).toHaveBeenCalledOnce();
 });

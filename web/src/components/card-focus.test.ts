@@ -35,7 +35,7 @@ afterEach(() => { document.body.replaceChildren(); });
 
 it('moves focus to the selected card title once that card is rendered', async () => {
   const { store, handoff, destination, mount, opener } = setup();
-  handoff.run(() => store.select(destination));
+  handoff.run(() => store.select(destination), false);
   handoff.rendered();
   await tick();
   expect(document.activeElement).toBe(opener);
@@ -48,7 +48,7 @@ it('moves focus to the selected card title once that card is rendered', async ()
 it('moves focus when the selection arrives after an asynchronous answer', () => {
   const { store, handoff, destination, mount } = setup();
   let answer!: () => void;
-  handoff.run(() => new Promise<void>(resolve => { answer = () => { store.select(destination); resolve(); }; }));
+  handoff.run(() => new Promise<void>(resolve => { answer = () => { store.select(destination); resolve(); }; }), false);
   const { title } = mount(destination);
   handoff.rendered();
   expect(document.activeElement).not.toBe(title);
@@ -66,7 +66,7 @@ it.each([
   // Without that input, focus on the canvas after the opener card was culled would move to the destination.
   const { store, layer, handoff, destination, mount, anchor } = setup();
   let answer!: () => void;
-  handoff.run(() => new Promise<void>(resolve => { answer = () => { store.select(destination); resolve(); }; }));
+  handoff.run(() => new Promise<void>(resolve => { answer = () => { store.select(destination); resolve(); }; }), false);
   anchor.remove();
   layer.tabIndex = -1;
   layer.focus();
@@ -79,24 +79,29 @@ it.each([
   handoff.dispose();
 });
 
-it('leaves focus that moved elsewhere without input, and focus from a click', () => {
-  const { store, handoff, destination, mount, opener, outside } = setup();
-  handoff.run(() => store.select(destination));
+it('leaves focus that moved elsewhere without input', () => {
+  const { store, handoff, destination, mount, outside } = setup();
+  handoff.run(() => store.select(destination), false);
   outside.focus();
   mount(destination);
   handoff.rendered();
   expect(document.activeElement).toBe(outside);
-  // Nothing in the layer had focus: a pointer activation leaves focus alone.
-  handoff.run(() => store.select(destination));
+  handoff.dispose();
+});
+
+it('leaves focus on a control a pointer click activated, however it was focused', () => {
+  // A control reached with Tab and then clicked looks focus-visible; the click decides.
+  const { store, handoff, destination, mount, opener } = setup();
+  handoff.run(() => store.select(destination), true);
+  mount(destination);
   handoff.rendered();
-  expect(document.activeElement).toBe(outside);
-  opener.blur();
+  expect(document.activeElement).toBe(opener);
   handoff.dispose();
 });
 
 it('moves focus when the opener card was culled while the destination was mounting', () => {
   const { store, layer, handoff, destination, mount, anchor } = setup();
-  handoff.run(() => store.select(destination));
+  handoff.run(() => store.select(destination), false);
   anchor.remove();
   layer.tabIndex = -1;
   layer.focus();
@@ -108,7 +113,7 @@ it('moves focus when the opener card was culled while the destination was mounti
 
 it('stops waiting when the action selects nothing, as when it is refused or opens rows in place', async () => {
   const { store, handoff, destination, mount, opener } = setup();
-  handoff.run(() => Promise.resolve());
+  handoff.run(() => Promise.resolve(), false);
   await tick();
   store.select(destination);
   mount(destination);
@@ -119,7 +124,7 @@ it('stops waiting when the action selects nothing, as when it is refused or open
 
 it('stops waiting when another card is selected before the destination renders', () => {
   const { store, handoff, source, destination, mount, opener } = setup();
-  handoff.run(() => store.select(destination));
+  handoff.run(() => store.select(destination), false);
   store.select(source);
   mount(destination);
   handoff.rendered();

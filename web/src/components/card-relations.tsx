@@ -5,7 +5,7 @@ import { focusTitleOnRemoval } from './card-focus';
 
 export interface SchemaIndex { entities: Map<string, Entity>; relations: Map<string, Relation> }
 
-interface Props { node: RowNode; index: SchemaIndex; onRetry: () => void; onOpen: (group: NeighborGroup) => void }
+interface Props { node: RowNode; index: SchemaIndex; onRetry: () => void; onOpen: (group: NeighborGroup, byPointer: boolean) => void }
 
 /** The row's relations with direction, kind and count. Each opens related rows or a group card. */
 export function RelationList({ node, index, onRetry, onOpen }: Props) {
@@ -27,7 +27,7 @@ export function RelationList({ node, index, onRetry, onOpen }: Props) {
           relation && (relation.kind === 'fk' ? s.fk : s.inferred), relation?.from.columns.join(', ')].filter(Boolean).join(' · ');
         return <li key={key}>
           <button type="button" className="relation-button" data-kind={relation?.kind} title={relation?.name}
-            disabled={group.count === 0} aria-busy={node.opening === key} onClick={() => onOpen(group)}>
+            disabled={group.count === 0} aria-busy={node.opening === key} onClick={(event) => onOpen(group, event.detail > 0)}>
             <span className="relation-name">{index.entities.get(group.target_entity)?.display_name ?? group.target_entity}</span>
             <small>{meta}</small>
             <b className="relation-count">

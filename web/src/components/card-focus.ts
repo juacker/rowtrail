@@ -37,10 +37,13 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement) {
     if (document.activeElement === opener || !opener.isConnected) title.focus({ preventScroll: true });
   }
 
-  /** Runs an action that may select another card; when a key activated the focused control, focus follows. */
-  function run(action: () => unknown) {
+  /**
+   * Runs an action that may select another card. Unless a pointer click activated it, focus follows from the focused
+   * control: how the control was focused does not matter, since a pointer can click a control focused by Tab.
+   */
+  function run(action: () => unknown, byPointer: boolean) {
     const opener = document.activeElement;
-    const armed: Pending | null = opener instanceof HTMLElement && layer.contains(opener) && opener.matches(':focus-visible') ? { opener } : null;
+    const armed: Pending | null = !byPointer && opener instanceof HTMLElement && layer.contains(opener) ? { opener } : null;
     pending = armed;
     const settle = () => {
       if (!armed || pending !== armed) return;

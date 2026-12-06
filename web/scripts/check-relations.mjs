@@ -71,8 +71,8 @@ async function tabThrough(page, card, name) {
   return visited;
 }
 
-// Moves keyboard focus from a card's title to the control whose text matches, then activates it.
-async function activate(page, card, name, pattern) {
+// Moves keyboard focus from a card's title to the control whose text matches.
+async function tabTo(page, card, name, pattern) {
   await card.getByRole('button', { name, exact: true }).focus();
   for (let i = 0; i < 120; i++) {
     await page.keyboard.press('Tab');
@@ -80,11 +80,16 @@ async function activate(page, card, name, pattern) {
     const text = await page.evaluate(() => globalThis.document.activeElement?.textContent ?? '');
     if (pattern.test(text)) {
       await idle(page);
-      await page.keyboard.press('Enter');
       return;
     }
   }
   throw new Error(`${name}: no control matches ${pattern}`);
+}
+
+// Moves keyboard focus to the control whose text matches, then activates it.
+async function activate(page, card, name, pattern) {
+  await tabTo(page, card, name, pattern);
+  await page.keyboard.press('Enter');
 }
 
 // A small canvas can show a card as a chip; zoom in on its title with the wheel, as a user would.
@@ -173,11 +178,14 @@ async function focusFollows(page, name, label) {
   assert.ok(await page.evaluate(() => globalThis.document.activeElement.matches(':focus-visible')), `${name}: ${label} shows no focus ring`);
 }
 
-// Opening a relation as a group card, and a row of that group, from the keyboard selects the new card and moves the
-// camera to it; focus follows to that card's title.
-async function checkOpenMovesFocus(page, url, small, reduced) {
+// Opening relations from the keyboard. A relation of one row opens in place and leaves a focused control inside a card,
+// in view, even on a phone-sized canvas. A relation opened as a group card, and a row of that group, select the new
+// card and move the camera to it; focus follows to that card's title. A pointer click on a control focused with Tab
+// leaves focus on it.
+async function checkOpenMovesFocus(page, url, { viewport = [1440, 900], small = false, reduced = false }) {
+  await page.setViewportSize({ width: viewport[0], height: viewport[1] });
   await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
-  const name = `${small ? '320×320' : 'desktop'}${reduced ? ', reduced motion' : ''}`;
+  const name = `${small ? '320×320 canvas' : viewport.join('×')}${reduced ? ', reduced motion' : ''}`;
   try {
     await page.goto(url);
     if (small) await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
@@ -189,20 +197,36 @@ async function checkOpenMovesFocus(page, url, small, reduced) {
     await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
     await activate(page, account, 'maria.garcia@example.com', /^Users/);
     const maria = page.getByRole('article', { name: 'María García', exact: true });
-    await maria.waitFor();
+    await maria.waitFor({ state: 'attached', timeout: 5000 }).catch(() => undefined);
+    await idle(page);
+    const target = await page.evaluate(() => globalThis.document.activeElement?.closest('article')?.getAttribute('aria-label') ?? null);
+    assert.ok(target, `${name}, Users: focus left every card after the relation opened in place`);
+    assert.deepEqual({ ...await focusedInView(page), label: undefined }, { inside: true, hit: true, label: undefined },
+      `${name}, Users: the focused control in ${target} is not in view`);
     await zoomTo(page, maria, 'María García');
     // Showing all fields loads the card's relations.
     await activate(page, maria, 'María García', /more$/);
-    await maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ }).waitFor();
+    const orders = maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ });
+    await orders.waitFor();
+    const group = page.getByRole('article', { name: '300 orders', exact: true });
+    if (!small && viewport[0] > 800) {
+      // Reached with Tab, then clicked: a pointer activation, though the control shows a focus ring.
+      await tabTo(page, maria, 'María García', /^Orders/);
+      await orders.click();
+      await group.waitFor();
+      await idle(page);
+      assert.match(await page.evaluate(() => globalThis.document.activeElement?.textContent ?? ''), /^Orders/,
+        `${name}: a pointer click on Orders moved focus away from it`);
+    }
     await activate(page, maria, 'María García', /^Orders/);
     await focusFollows(page, `${name}, Orders`, '300 orders');
-    const group = page.getByRole('article', { name: '300 orders', exact: true });
     await zoomTo(page, group, '300 orders');
     await group.getByRole('status').filter({ hasText: 'Showing 25 of 300' }).waitFor();
     await activate(page, group, '300 orders', /^ORD-000001/);
     await focusFollows(page, `${name}, ORD-000001`, 'ORD-000001');
   } finally {
     await page.emulateMedia({ reducedMotion: null });
+    await page.setViewportSize({ width: 1440, height: 900 });
   }
 }
 
@@ -521,11 +545,12 @@ export async function checkRelations(page, url, shots) {
   await checkKeyboardReach(page, url, false);
   await checkKeyboardReach(page, url, true);
   for (const small of [false, true]) {
-    for (const reduced of [false, true]) await checkOpenMovesFocus(page, url, small, reduced);
+    for (const reduced of [false, true]) await checkOpenMovesFocus(page, url, { small, reduced });
   }
+  for (const viewport of [[390, 844], [414, 896]]) await checkOpenMovesFocus(page, url, { viewport });
   await checkRevealYieldsToCamera(page, url);
   await checkRevealFollowsResize(page, url);
   await checkLongRelationList(page, url);
   await checkTallCardByPointer(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, focus following a group and a group row opened from the keyboard, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus following a group and a group row opened from the keyboard but not a pointer click, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
 }

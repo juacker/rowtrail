@@ -1,6 +1,6 @@
 import type { ApiClient, NeighborGroup, RelationKind } from '../api';
 import { strings } from '../i18n/strings';
-import { relationKey, type CanvasNode, type GraphStore, type Group, type GroupNode, type RowNode } from './store';
+import { relationKey, type CanvasNode, type FocusOptions, type GraphStore, type Group, type GroupNode, type RowNode } from './store';
 
 export const pageSize = 25;
 
@@ -49,8 +49,8 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     return request;
   }
 
-  /** Up to 25 rows open as connected cards; more, or an unknown count, open a group card. */
-  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation) {
+  /** Up to 25 rows open as connected cards, framed by `view`; more, or an unknown count, open a group card. */
+  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation, view: FocusOptions = {}) {
     const card = node(id);
     if (card?.kind !== 'row' || card.row.key === null || card.opening !== undefined) return;
     const { instance } = card;
@@ -75,7 +75,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
         // The count changed since it was read: page the relation instead of dropping rows.
         store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize });
       } else {
-        store.addRelated(id, { id: group.relation, kind }, group.direction, rows);
+        store.addRelated(id, { id: group.relation, kind }, group.direction, rows, view);
       }
     } catch (error) {
       if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { opening: undefined, openError: describe(error) });

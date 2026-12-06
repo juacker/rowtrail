@@ -185,8 +185,8 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
   }, [store, view]);
   useLayoutEffect(() => { handoff.current?.rendered(); }, [snapshot]);
-  function opening(action: () => unknown) {
-    if (handoff.current) handoff.current.run(action);
+  function opening(action: () => unknown, byPointer: boolean) {
+    if (handoff.current) handoff.current.run(action, byPointer);
     else void action();
   }
   function close(id: string) {
@@ -209,7 +209,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
     if (node.kind === 'group') {
       return <GroupCard node={node} index={index} open={open} full={full} selected={selected} actions={{
-        ...common, more: () => void explorer?.loadMore(id), open: (row) => { opening(() => explorer?.openGroupRow(id, row)); },
+        ...common, more: () => void explorer?.loadMore(id), open: (row, byPointer) => { opening(() => explorer?.openGroupRow(id, row), byPointer); },
       }} />;
     }
     const relations = () => { explorer?.relations(id).catch(() => undefined); };
@@ -219,10 +219,11 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         if (store.update<RowNode>(id, 'row', { details: !node.details }) && !node.details) relations();
       },
       retryRelations: relations,
-      open: (group) => {
+      open: (group, byPointer) => {
         const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
         const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
-        opening(() => explorer?.openRelation(id, { group, kind, entityLabel: target }));
+        // Fitting the new rows must not leave a keyboard user with no card to focus.
+        opening(() => explorer?.openRelation(id, { group, kind, entityLabel: target }, byPointer ? {} : { keepCards: true }), byPointer);
       },
     }} />;
   }

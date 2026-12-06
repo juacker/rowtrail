@@ -96,7 +96,9 @@ it('lists relations with direction, kind and count, and opens them as buttons', 
   expect(empty!.textContent).toContain('Outgoing · Foreign key');
   expect((empty as HTMLButtonElement).disabled).toBe(true);
   await user.click(events!);
-  expect(actions.open).toHaveBeenCalledWith(groups[1]);
+  expect(actions.open).toHaveBeenLastCalledWith(groups[1], true);
+  await user.keyboard('{Enter}');
+  expect(actions.open).toHaveBeenLastCalledWith(groups[1], false);
 });
 
 it('shows loading, then a retry after a failed relation load, and an open failure', async () => {
