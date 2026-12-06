@@ -18,7 +18,7 @@ const index = {
 };
 
 function node(patch: Partial<RowNode> = {}): RowNode {
-  return { kind: 'row', row: { entity: 'one', label: 'Example', key: { id: 8 }, row: values }, label: 'Example', x: 0, y: 0,
+  return { kind: 'row', row: { entity: 'one', label: 'Example', key: { id: 8 }, row: values }, label: 'Example', instance: 1, x: 0, y: 0,
     target: { x: 0, y: 0 }, color: '#fff', size: 8, ...patch };
 }
 

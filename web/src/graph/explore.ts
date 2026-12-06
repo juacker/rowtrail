@@ -1,46 +1,63 @@
 import type { ApiClient, NeighborGroup, RelationKind } from '../api';
-import { relationKey, type GraphStore, type GroupNode, type RowNode } from './store';
+import { strings } from '../i18n/strings';
+import { relationKey, type CanvasNode, type GraphStore, type Group, type GroupNode, type RowNode } from './store';
 
 export const pageSize = 25;
 
-export interface OpenRelation { group: NeighborGroup; kind: RelationKind; label: string }
+/** `entityLabel` is the display name of the relation's target entity. */
+export interface OpenRelation { group: NeighborGroup; kind: RelationKind; entityLabel: string }
 
-/** Loads relations and related rows for cards on the canvas. Responses for closed cards are dropped. */
+/** The node patch for a group's state, keeping its canvas label in step with its total. */
+function groupPatch(group: Group) {
+  return { group, label: strings.canvas.groupLabel(group.total, group.entityLabel) };
+}
+
+/**
+ * Loads relations and related rows for cards on the canvas. A closed card can be reopened under
+ * the same ID, so each response is applied only to the card instance that requested it.
+ */
 export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, store: GraphStore, describe: (error: unknown) => string) {
-  const pending = new Map<string, Promise<NeighborGroup[]>>();
-  const row = (id: string) => store.graph.hasNode(id) ? store.graph.getNodeAttributes(id) : undefined;
+  const pending = new Map<string, { instance: number; request: Promise<NeighborGroup[]> }>();
+  const node = (id: string) => store.graph.hasNode(id) ? store.graph.getNodeAttributes(id) : undefined;
+  /** The card, if it is still the instance that made the request. */
+  const live = <K extends CanvasNode['kind']>(id: string, kind: K, instance: number) => {
+    const current = node(id);
+    return current?.kind === kind && current.instance === instance ? current as Extract<CanvasNode, { kind: K }> : undefined;
+  };
 
   /** The row's relations, fetched once per card. A failed fetch is retried on the next call. */
   function relations(id: string): Promise<NeighborGroup[]> {
-    const node = row(id);
-    if (node?.kind !== 'row') return Promise.resolve([]);
-    if (node.relations?.status === 'ready') return Promise.resolve(node.relations.groups);
-    const { key, entity } = node.row;
+    const card = node(id);
+    if (card?.kind !== 'row') return Promise.resolve([]);
+    if (card.relations?.status === 'ready') return Promise.resolve(card.relations.groups);
+    const { key, entity } = card.row;
     if (key === null) return Promise.resolve([]);
+    const { instance } = card;
     const inFlight = pending.get(id);
-    if (inFlight) return inFlight;
+    if (inFlight?.instance === instance) return inFlight.request;
     store.update<RowNode>(id, 'row', { relations: { status: 'loading' } });
     const request = api.neighbors({ entity, key }).then(({ groups }) => {
-      store.update<RowNode>(id, 'row', { relations: { status: 'ready', groups } });
+      if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { relations: { status: 'ready', groups } });
       return groups;
     }, (error: unknown) => {
-      store.update<RowNode>(id, 'row', { relations: { status: 'error', message: describe(error) } });
+      if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { relations: { status: 'error', message: describe(error) } });
       throw error;
-    }).finally(() => pending.delete(id));
-    pending.set(id, request);
+    }).finally(() => { if (pending.get(id)?.request === request) pending.delete(id); });
+    pending.set(id, { instance, request });
     return request;
   }
 
   /** Up to 25 rows open as connected cards; more, or an unknown count, open a group card. */
-  async function openRelation(id: string, { group, kind, label }: OpenRelation) {
-    const node = row(id);
-    if (node?.kind !== 'row' || node.row.key === null || node.opening !== undefined) return;
-    const { entity, key } = node.row;
-    const source = { entity, key, label: node.row.label };
-    const common = { source, relation: group.relation, relationKind: kind, direction: group.direction, entity: group.target_entity };
+  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation) {
+    const card = node(id);
+    if (card?.kind !== 'row' || card.row.key === null || card.opening !== undefined) return;
+    const { instance } = card;
+    const { entity, key } = card.row;
+    const source = { entity, key, label: card.row.label };
+    const common = { source, relation: group.relation, relationKind: kind, direction: group.direction, entity: group.target_entity, entityLabel };
     if (group.count < 0 || group.count > pageSize) {
-      const groupId = store.openGroup(id, label, { ...common, total: group.count, rows: [] });
-      const opened = groupId === null ? undefined : row(groupId);
+      const groupId = store.openGroup(id, { ...common, total: group.count, rows: [] });
+      const opened = groupId === null ? undefined : node(groupId);
       // Reopening keeps the pages already loaded; only an empty group fetches its first page.
       if (groupId !== null && opened?.kind === 'group' && opened.group.rows.length === 0) await loadMore(groupId);
       return;
@@ -48,45 +65,48 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     store.update<RowNode>(id, 'row', { opening: relationKey(group.relation, group.direction), openError: undefined });
     try {
       const { rows, total } = await api.related({ entity, key, relation: group.relation, direction: group.direction, limit: pageSize });
-      if (!store.update<RowNode>(id, 'row', { opening: undefined })) return;
+      if (!live(id, 'row', instance)) return;
+      store.update<RowNode>(id, 'row', { opening: undefined });
       if (total < 0 || total > pageSize) {
         // The count changed since it was read: page the relation instead of dropping rows.
-        store.openGroup(id, label, { ...common, total, rows, done: rows.length < pageSize });
+        store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize });
       } else {
         store.addRelated(id, { id: group.relation, kind }, group.direction, rows);
       }
     } catch (error) {
-      store.update<RowNode>(id, 'row', { opening: undefined, openError: describe(error) });
+      if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { opening: undefined, openError: describe(error) });
     }
   }
 
   /** Appends the next 25 rows to a group card. */
   async function loadMore(groupId: string) {
-    const node = row(groupId);
-    if (node?.kind !== 'group' || node.group.status === 'loading' || node.group.done) return;
-    const { source, relation, direction } = node.group;
-    store.update<GroupNode>(groupId, 'group', { group: { ...node.group, status: 'loading', error: undefined } });
-    let patch;
+    const card = node(groupId);
+    if (card?.kind !== 'group' || card.group.status === 'loading' || card.group.done) return;
+    const { instance } = card;
+    const { source, relation, direction } = card.group;
+    store.update<GroupNode>(groupId, 'group', { group: { ...card.group, status: 'loading', error: undefined } });
+    let patch: Group;
     try {
-      const page = await api.related({ entity: source.entity, key: source.key, relation, direction, limit: pageSize, offset: node.group.rows.length });
-      const current = row(groupId);
-      if (current?.kind !== 'group') return;
+      const page = await api.related({ entity: source.entity, key: source.key, relation, direction, limit: pageSize, offset: card.group.rows.length });
+      const current = live(groupId, 'group', instance);
+      if (!current) return;
       const rows = [...current.group.rows, ...page.rows];
-      const total = page.total >= 0 ? page.total : current.group.total;
-      patch = { ...current.group, rows, total, status: 'idle' as const, done: page.rows.length < pageSize || (total >= 0 && rows.length >= total) };
+      // Each page reports the total afresh; an earlier count says nothing about rows added since.
+      const done = page.rows.length < pageSize || (page.total >= 0 && rows.length >= page.total);
+      patch = { ...current.group, rows, total: page.total, status: 'idle', done };
     } catch (error) {
-      const current = row(groupId);
-      if (current?.kind !== 'group') return;
-      patch = { ...current.group, status: 'error' as const, error: describe(error) };
+      const current = live(groupId, 'group', instance);
+      if (!current) return;
+      patch = { ...current.group, status: 'error', error: describe(error) };
     }
-    store.update<GroupNode>(groupId, 'group', { group: patch });
+    store.update<GroupNode>(groupId, 'group', groupPatch(patch));
   }
 
   /** Opens one row of a group as its own card, or selects it if it is already open. */
   function openGroupRow(groupId: string, index: number) {
-    const node = row(groupId);
-    if (node?.kind !== 'group') return;
-    const { group } = node;
+    const card = node(groupId);
+    if (card?.kind !== 'group') return;
+    const { group } = card;
     const open = group.opened[index];
     if (open !== undefined && store.graph.hasNode(open)) {
       store.select(open, { preserveZoom: true });

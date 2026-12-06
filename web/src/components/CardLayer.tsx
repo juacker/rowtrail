@@ -5,7 +5,6 @@ import type { mountGraph } from '../graph/renderer';
 import { cardBudget, cardTier, type Tier } from '../graph/card-tier';
 import type { Explorer } from '../graph/explore';
 import { minimumSpacing, type CanvasNode, type GraphStore, type RowNode } from '../graph/store';
-import { strings } from '../i18n/strings';
 import type { SchemaIndex } from './card-relations';
 import { GroupCard } from './group-card';
 import { RowCard } from './row-card';
@@ -136,7 +135,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       open: (group) => {
         const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
         const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
-        void explorer?.openRelation(id, { group, kind, label: strings.canvas.groupLabel(group.count, target) });
+        void explorer?.openRelation(id, { group, kind, entityLabel: target });
       },
     }} />;
   }

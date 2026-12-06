@@ -23,8 +23,7 @@ function focusLastRowOnRemoval(button: HTMLButtonElement | null) {
 export function GroupCard({ node, index, open, full, selected, actions }: Props) {
   const { group } = node;
   const expanded = full && !node.collapsed;
-  const entity = index.entities.get(group.entity)?.display_name ?? group.entity;
-  const title = strings.canvas.groupLabel(group.total, entity);
+  const title = node.label;
   const columns = index.relations.get(group.relation)?.from.columns.join(', ') ?? '';
   const loading = group.status === 'loading';
   const s = strings.canvas;

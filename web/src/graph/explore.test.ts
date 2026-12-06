@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { NeighborGroup, RelatedRequest, RowRef } from '../api';
 import { createExplorer } from './explore';
-import { GraphStore, type GroupNode, type RowNode } from './store';
+import { GraphStore, relationKey, type GroupNode, type RowNode } from './store';
 
 const user: RowRef = { entity: 'users', key: { id: 2 }, label: 'María', row: { id: 2 } };
 const orders = (from: number, n: number): RowRef[] =>
@@ -15,7 +15,7 @@ function setup(totalRows: number, reported = totalRows) {
   const explorer = createExplorer({ related, neighbors }, store, (e) => String(e));
   const id = store.addRow(user);
   const group: NeighborGroup = { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count: reported };
-  const open = () => explorer.openRelation(id, { group, kind: 'fk', label: 'orders' });
+  const open = () => explorer.openRelation(id, { group, kind: 'fk', entityLabel: 'Orders' });
   return { store, related, neighbors, explorer, id, open };
 }
 
@@ -104,7 +104,7 @@ it('opens a group row as a card connected to the group, and reselects it on a se
 
 it('pages the relation when its count grew past 25 after it was read', async () => {
   const { store, id, explorer } = setup(40);
-  await explorer.openRelation(id, { group: { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count: 20 }, kind: 'fk', label: 'orders' });
+  await explorer.openRelation(id, { group: { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count: 20 }, kind: 'fk', entityLabel: 'Orders' });
   expect(groupOf(store).group).toMatchObject({ total: 40, done: false });
   expect(groupOf(store).group.rows).toHaveLength(25);
 });
@@ -129,4 +129,121 @@ it('fetches relations once per card and retries after a failure', async () => {
   await explorer.relations(id);
   expect(neighbors).toHaveBeenCalledTimes(2);
   expect((store.graph.getNodeAttributes(id) as RowNode).relations).toEqual({ status: 'ready', groups: [] });
+});
+
+/** A `related` mock whose responses are settled by the test, in any order. */
+function deferred(store: GraphStore, total = 300) {
+  const calls: { offset: number; resolve: () => void; reject: (error: unknown) => void }[] = [];
+  const related = vi.fn(({ offset = 0 }: RelatedRequest) => new Promise<{ rows: RowRef[]; total: number }>((resolve, reject) => {
+    calls.push({ offset, resolve: () => resolve({ rows: orders(offset + 1, 25), total }), reject });
+  }));
+  const neighbors = vi.fn(() => Promise.resolve({ groups: [] as NeighborGroup[] }));
+  const explorer = createExplorer({ related, neighbors }, store, (e) => String(e));
+  return { calls, related, neighbors, explorer };
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+const large: NeighborGroup = { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count: 300 };
+
+it.each([['stale first', [0, 1]], ['fresh first', [1, 0]]])(
+  'keeps one copy of each page when a group closed during its first page is reopened (%s)', async (_, order) => {
+    const store = new GraphStore();
+    const { calls, explorer } = deferred(store);
+    const id = store.addRow(user);
+    const open = () => explorer.openRelation(id, { group: large, kind: 'fk', entityLabel: 'Orders' });
+    void open();
+    await settle();
+    const { id: groupId } = groupOf(store);
+    store.remove(groupId);
+    void open();
+    await settle();
+    expect(calls.map(call => call.offset)).toEqual([0, 0]);
+    calls[order[0]!]!.resolve();
+    await settle();
+    if (order[0] === 0) {
+      // The stale page neither lands nor ends the reopened group's loading state.
+      expect(groupOf(store).group).toMatchObject({ status: 'loading', rows: [] });
+      await explorer.loadMore(groupId);
+      expect(calls).toHaveLength(2);
+    }
+    calls[order[1]!]!.resolve();
+    await settle();
+    expect(groupOf(store).group.rows.map(row => row.label)).toEqual(orders(1, 25).map(row => row.label));
+    void explorer.loadMore(groupId);
+    expect(calls.at(-1)!.offset).toBe(25);
+  });
+
+it('ignores a failure for a group that was closed and reopened', async () => {
+  const store = new GraphStore();
+  const { calls, explorer } = deferred(store);
+  const id = store.addRow(user);
+  const open = () => explorer.openRelation(id, { group: large, kind: 'fk', entityLabel: 'Orders' });
+  void open();
+  await settle();
+  store.remove(groupOf(store).id);
+  void open();
+  await settle();
+  calls[0]!.reject('old failure');
+  await settle();
+  expect(groupOf(store).group).toMatchObject({ status: 'loading', error: undefined });
+  calls[1]!.resolve();
+  await settle();
+  expect(groupOf(store).group).toMatchObject({ status: 'idle', error: undefined });
+  expect(groupOf(store).group.rows).toHaveLength(25);
+});
+
+it.each(['fails', 'succeeds'])('applies a relation response only to the row card that asked for it (stale request %s)', async (outcome) => {
+  const store = new GraphStore();
+  const { calls, explorer } = deferred(store, 5);
+  const small: NeighborGroup = { ...large, count: 5 };
+  const id = store.addRow(user);
+  void explorer.openRelation(id, { group: small, kind: 'fk', entityLabel: 'Orders' });
+  store.remove(id);
+  store.addRow(user);
+  void explorer.openRelation(id, { group: small, kind: 'fk', entityLabel: 'Orders' });
+  if (outcome === 'fails') calls[0]!.reject('old failure');
+  else calls[0]!.resolve();
+  await settle();
+  const card = () => store.graph.getNodeAttributes(id) as RowNode;
+  expect(card()).toMatchObject({ opening: relationKey(small.relation, small.direction), openError: undefined });
+  expect(store.graph.order).toBe(1);
+  calls[1]!.resolve();
+  await settle();
+  expect(card().opening).toBeUndefined();
+  expect(store.graph.order).toBe(26);
+});
+
+it('fetches relations again for a reopened card and ignores the closed card\'s answer', async () => {
+  const store = new GraphStore();
+  const { neighbors, explorer } = deferred(store);
+  const answers: ((value: { groups: NeighborGroup[] } | Promise<never>) => void)[] = [];
+  neighbors.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+  const id = store.addRow(user);
+  const first = explorer.relations(id).catch(() => undefined);
+  store.remove(id);
+  store.addRow(user);
+  const second = explorer.relations(id);
+  expect(neighbors).toHaveBeenCalledTimes(2);
+  answers[0]!(Promise.reject(new Error('old failure')));
+  await first;
+  expect((store.graph.getNodeAttributes(id) as RowNode).relations).toEqual({ status: 'loading' });
+  answers[1]!({ groups: [large] });
+  await second;
+  expect((store.graph.getNodeAttributes(id) as RowNode).relations).toEqual({ status: 'ready', groups: [large] });
+});
+
+it('keeps paging past an earlier count while pages report an unknown total', async () => {
+  const { store, related, explorer, id } = setup(80, -1);
+  await explorer.openRelation(id, { group: { ...large, count: 50 }, kind: 'fk', entityLabel: 'Orders' });
+  const { id: groupId } = groupOf(store);
+  await explorer.loadMore(groupId);
+  expect(groupOf(store).group).toMatchObject({ total: -1, done: false });
+  await explorer.loadMore(groupId);
+  expect(related.mock.calls.map(([request]) => request.offset)).toEqual([0, 25, 50]);
+  expect(groupOf(store).group.rows).toHaveLength(75);
+});
+
+it('keeps the canvas label of a group in step with its total', async () => {
+  const { store, explorer, id } = setup(76);
+  await explorer.openRelation(id, { group: { ...large, count: 50 }, kind: 'fk', entityLabel: 'Orders' });
+  expect(store.graph.getNodeAttribute(groupOf(store).id, 'label')).toBe('76 orders');
 });

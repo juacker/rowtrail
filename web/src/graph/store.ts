@@ -1,10 +1,15 @@
 import { Placement } from './placement.ts';
 import { MultiDirectedGraph } from 'graphology';
+import { strings } from '../i18n/strings';
 import type { Direction, NeighborGroup, Relation, RelationKind, RowKey, RowRef } from '../api';
 
 export interface Point { x: number; y: number }
 export type RelationsState = { status: 'loading' } | { status: 'ready'; groups: NeighborGroup[] } | { status: 'error'; message: string };
-interface NodeBase extends Point { label: string; target: Point; color: string; size: number; collapsed?: boolean }
+interface NodeBase extends Point {
+  label: string; target: Point; color: string; size: number; collapsed?: boolean;
+  /** Distinguishes a card from an earlier card with the same ID that was closed. */
+  instance: number;
+}
 export interface RowNode extends NodeBase {
   kind: 'row'; row: RowRef; details?: boolean; relations?: RelationsState;
   /** `relationKey` of the relation being opened, and the last failure to open one. */
@@ -14,6 +19,8 @@ export interface RowNode extends NodeBase {
 export interface Group {
   source: { entity: string; key: RowKey; label: string };
   relation: string; relationKind: RelationKind; direction: Direction; entity: string;
+  /** Display name of `entity`. */
+  entityLabel: string;
   /** -1 while the count is unknown. */
   total: number; rows: RowRef[];
   /** Node ID of each row opened as its own card, by index in `rows`. */
@@ -57,6 +64,7 @@ export class GraphStore {
   selected: string | null = null;
   hovered: string | null = null;
   private anonymous = 0;
+  private instances = 0;
   private placement = new Placement();
   private listeners = new Set<(event: ViewEvent) => void>();
 
@@ -81,7 +89,7 @@ export class GraphStore {
       this.graph.mergeNodeAttributes(id, { row, label: row.label });
       return id;
     }
-    this.graph.addNode(id, { kind: 'row', row, label: row.label, color: entityColor(row.entity), ...this.place(id, parent) });
+    this.graph.addNode(id, { kind: 'row', row, label: row.label, color: entityColor(row.entity), instance: ++this.instances, ...this.place(id, parent) });
     return id;
   }
 
@@ -113,12 +121,12 @@ export class GraphStore {
   }
 
   /** Opens (or reselects) the group card for one relation of a keyed row. */
-  openGroup(parent: string, label: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>) {
+  openGroup(parent: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>) {
     if (!this.graph.hasNode(parent)) return null;
     const id = JSON.stringify(['group', parent, group.relation, group.direction]);
     if (!this.graph.hasNode(id)) {
       this.graph.addNode(id, {
-        kind: 'group', label, color: entityColor(group.entity), ...this.place(id, parent),
+        kind: 'group', label: strings.canvas.groupLabel(group.total, group.entityLabel), color: entityColor(group.entity), instance: ++this.instances, ...this.place(id, parent),
         group: { done: false, ...group, opened: [], status: 'idle' },
       });
       this.connect(parent, id, group.relation, group.relationKind, group.direction);

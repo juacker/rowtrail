@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Entity } from '../api';
 import type { Group, GroupNode } from '../graph/store';
+import { strings } from '../i18n/strings';
 import { GroupCard, type GroupCardActions } from './group-card';
 
 const rows = Array.from({ length: 25 }, (_, i) => ({ entity: 'events', key: { id: i }, label: `Event ${i + 1}`, row: {} }));
@@ -14,8 +15,9 @@ const index = {
 
 function node(patch: Partial<Group>): GroupNode {
   const group: Group = { source: { entity: 'spaces', key: { id: 71 }, label: 'North Pier' }, relation: 'rel', relationKind: 'fk',
-    direction: 'incoming', entity: 'events', total: 1243, rows, opened: [], status: 'idle', done: false, ...patch };
-  return { kind: 'group', group, label: '', x: 0, y: 0, target: { x: 0, y: 0 }, color: '#fff', size: 8 };
+    direction: 'incoming', entity: 'events', entityLabel: 'Space events', total: 1243, rows, opened: [], status: 'idle', done: false, ...patch };
+  return { kind: 'group', group, label: strings.canvas.groupLabel(group.total, group.entityLabel), instance: 1, x: 0, y: 0,
+    target: { x: 0, y: 0 }, color: '#fff', size: 8 };
 }
 
 function renderGroup(patch: Partial<Group> = {}, open: boolean[] = []) {
