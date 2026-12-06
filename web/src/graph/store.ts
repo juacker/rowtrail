@@ -4,7 +4,8 @@ import { strings } from '../i18n/strings';
 import type { Direction, NeighborGroup, Relation, RelationKind, RowKey, RowRef } from '../api';
 
 export interface Point { x: number; y: number }
-export type RelationsState = { status: 'loading' } | { status: 'ready'; groups: NeighborGroup[] } | { status: 'error'; message: string };
+/** `retry` marks a load started from a failed one, so its retry control stays in place. */
+export type RelationsState = { status: 'loading'; retry?: boolean } | { status: 'ready'; groups: NeighborGroup[] } | { status: 'error'; message: string };
 interface NodeBase extends Point {
   label: string; target: Point; color: string; size: number; collapsed?: boolean;
   /** Distinguishes a card from an earlier card with the same ID that was closed. */

@@ -75,6 +75,16 @@ it('ignores a second page request while one is loading', async () => {
   expect(related).toHaveBeenCalledTimes(2);
 });
 
+it('marks a load that follows a failed one as a retry', async () => {
+  const api = { neighbors: vi.fn().mockRejectedValueOnce(new Error('down')).mockReturnValue(new Promise(() => undefined)), related: vi.fn() };
+  const store = new GraphStore();
+  const id = store.addRow({ entity: 'users', key: { id: 1 }, label: 'Ana', row: {} });
+  const explorer = createExplorer(api, store, String);
+  await explorer.relations(id).catch(() => undefined);
+  void explorer.relations(id);
+  expect((store.graph.getNodeAttributes(id) as RowNode).relations).toEqual({ status: 'loading', retry: true });
+});
+
 it('keeps loaded rows and allows a retry when a page fails', async () => {
   const { store, related, explorer, open } = setup(80);
   await open();

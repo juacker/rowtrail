@@ -35,7 +35,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     const { instance } = card;
     const inFlight = pending.get(id);
     if (inFlight?.instance === instance) return inFlight.request;
-    store.update<RowNode>(id, 'row', { relations: { status: 'loading' } });
+    store.update<RowNode>(id, 'row', { relations: card.relations?.status === 'error' ? { status: 'loading', retry: true } : { status: 'loading' } });
     const request = api.neighbors({ entity, key }).then(({ groups }) => {
       if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { relations: { status: 'ready', groups } });
       return groups;

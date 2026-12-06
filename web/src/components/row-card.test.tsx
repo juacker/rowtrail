@@ -105,9 +105,30 @@ it('shows loading, then a retry after a failed relation load, and an open failur
   expect(screen.getByRole('status').textContent).toBe('Loading relations…');
   cleanup();
   const actions = renderCard({ relations: { status: 'error', message: 'boom' }, openError: 'gone' });
-  expect(screen.getAllByRole('alert').map(el => el.textContent)).toEqual(['Could not load relations. boomRetry', 'Could not open the relation. gone']);
+  expect(screen.getAllByRole('alert').map(el => el.textContent)).toEqual(['Could not load relations. boom', 'Could not open the relation. gone']);
   await user.click(screen.getByRole('button', { name: 'Retry' }));
   expect(actions.retryRelations).toHaveBeenCalledOnce();
+});
+
+it('keeps keyboard focus on Retry while it reloads and fails again, then hands it to the title', async () => {
+  const user = userEvent.setup();
+  const actions: RowCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() };
+  const card = (relations: RowNode['relations']) => <RowCard node={node({ relations })} entity={entity} index={index} full selected actions={actions} />;
+  const { rerender } = render(card({ status: 'error', message: 'boom' }));
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  retry.focus();
+  await user.keyboard('{Enter}');
+  expect(actions.retryRelations).toHaveBeenCalledOnce();
+  rerender(card({ status: 'loading', retry: true }));
+  expect(document.activeElement).toBe(retry);
+  expect(retry.getAttribute('aria-disabled')).toBe('true');
+  await user.keyboard('{Enter}');
+  expect(actions.retryRelations).toHaveBeenCalledOnce();
+  rerender(card({ status: 'error', message: 'again' }));
+  expect(document.activeElement).toBe(retry);
+  rerender(card({ status: 'loading', retry: true }));
+  rerender(card({ status: 'ready', groups: [] }));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Example' }));
 });
 
 it('offers no relations for a row without a key', () => {
