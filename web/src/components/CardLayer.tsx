@@ -16,6 +16,13 @@ function sameCard(card: Card, other?: Card) {
     card.collapsed === other.collapsed && card.selected === other.selected && card.color === other.color;
 }
 
+function focusGraphOnRemoval(anchor: HTMLDivElement | null) {
+  if (!anchor) return;
+  return () => {
+    if (anchor.contains(document.activeElement)) anchor.closest<HTMLElement>('.graph-canvas')?.focus({ preventScroll: true });
+  };
+}
+
 export function CardLayer({ view, store, entities }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>({ tier: 'dot', cards: [] });
@@ -89,10 +96,10 @@ export function CardLayer({ view, store, entities }: Props) {
   }
   const byId = new Map(entities.map(entity => [entity.id, entity]));
   return <div ref={host} className="card-layer" data-tier={snapshot.tier}>
-    {snapshot.cards.map(card => <div key={card.id} data-card-id={card.id} className="row-anchor"
+    {snapshot.cards.map(card => <div key={card.id} ref={focusGraphOnRemoval} data-card-id={card.id} className="row-anchor"
       style={{ left: card.x * units, top: -card.y * units, '--entity-color': card.color } as CSSProperties}>
       <RowCard row={card.row} entity={byId.get(card.row.entity)} full={snapshot.tier === 'card'} collapsed={card.collapsed}
-        selected={card.selected} onSelect={() => store.select(card.id)} onToggle={() => store.toggleCollapsed(card.id)}
+        selected={card.selected} onSelect={() => store.select(card.id, { preserveZoom: true })} onToggle={() => store.toggleCollapsed(card.id)}
         onClose={() => close(card.id)} />
     </div>)}
   </div>;

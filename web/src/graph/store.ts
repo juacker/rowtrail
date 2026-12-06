@@ -5,7 +5,8 @@ import type { Direction, Relation, RelationKind, RowRef } from '../api';
 export interface Point { x: number; y: number }
 export interface RowNode extends Point { row: RowRef; label: string; target: Point; color: string; size: number; collapsed?: boolean }
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
-type ViewEvent = { type: 'selection' | 'hover' | 'content' } | { type: 'focus'; nodes: string[] };
+interface FocusOptions { preserveZoom?: boolean }
+type ViewEvent = { type: 'selection' | 'hover' | 'content' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
 const origin = { x: 0, y: 0 };
 const palette = ['#70abff', '#64d5b1', '#eca46d', '#cc91ee', '#e88da5', '#e4ca72'];
 
@@ -76,11 +77,11 @@ export class GraphStore {
     return nodes;
   }
 
-  select(id: string | null) {
+  select(id: string | null, options?: FocusOptions) {
     if (id !== null && !this.graph.hasNode(id)) return;
     this.selected = id;
     this.emit({ type: 'selection' });
-    if (id !== null) this.focus(id);
+    if (id !== null) this.focus(id, options);
   }
 
   hover(id: string | null) {
@@ -95,7 +96,7 @@ export class GraphStore {
     this.graph.updateNodeAttribute(id, 'collapsed', value => !value);
   }
 
-  focus(id: string) { if (this.graph.hasNode(id)) this.emit({ type: 'focus', nodes: [id] }); }
+  focus(id: string, options?: FocusOptions) { if (this.graph.hasNode(id)) this.emit({ type: 'focus', nodes: [id], ...options }); }
   fit() { this.emit({ type: 'focus', nodes: this.graph.nodes() }); }
 
   remove(id: string) {

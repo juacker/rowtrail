@@ -1,6 +1,66 @@
 import assert from 'node:assert/strict';
 import { cardBudget } from '../src/graph/card-tier.ts';
 
+export async function checkNarrowCard(page, url) {
+  await page.goto(`${url}?graph-stress&tiers=narrow`);
+  await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
+  await page.waitForFunction(() => {
+    const renderer = globalThis.cardFixture?.renderer;
+    return renderer?.getDimensions().width === 320 && renderer.getDimensions().height === 320 && !renderer.getCamera().isAnimated();
+  });
+  async function setCamera(ratio, x = 0.5) {
+    await page.evaluate(async ({ ratio, x }) => {
+      const { renderer } = globalThis.cardFixture;
+      const rendered = new Promise(resolve => renderer.once('afterRender', resolve));
+      renderer.getCamera().setState({ x, y: 0.5, ratio });
+      await rendered;
+    }, { ratio, x });
+  }
+  await page.evaluate(() => globalThis.cardFixture.store.select(null));
+  await setCamera(0.5, 0.55);
+  const row = page.getByRole('article', { name: '0', exact: true });
+  const title = row.getByRole('button', { name: '0', exact: true });
+  const collapse = row.getByRole('button', { name: 'Collapse' });
+  const close = row.getByRole('button', { name: 'Close' });
+  await collapse.waitFor();
+  await title.press('Enter');
+  await page.getByTestId('row-details').waitFor();
+  await page.waitForFunction(() => !globalThis.cardFixture.renderer.getCamera().isAnimated());
+  const { x, y, ratio } = await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().getState());
+  assert.deepEqual({ x, y, ratio }, { x: 0.5, y: 0.5, ratio: 0.5 });
+  assert.equal(await title.getAttribute('aria-pressed'), 'true');
+  assert.ok(await collapse.isVisible() && await close.isVisible());
+
+  await collapse.focus();
+  await setCamera(1);
+  await collapse.waitFor({ state: 'detached' });
+  assert.ok(await title.evaluate(el => el === globalThis.document.activeElement));
+  await setCamera(2);
+  await title.waitFor({ state: 'detached' });
+  const graph = page.getByTestId('graph-canvas');
+  assert.ok(await graph.evaluate(el => el === globalThis.document.activeElement));
+
+  await setCamera(0.5);
+  await close.focus();
+  await setCamera(0.5, 2);
+  await close.waitFor({ state: 'detached' });
+  assert.ok(await graph.evaluate(el => el === globalThis.document.activeElement));
+  await setCamera(0.5);
+  await close.waitFor();
+  const search = page.getByRole('searchbox');
+  await search.focus();
+  await setCamera(2);
+  await title.waitFor({ state: 'detached' });
+  assert.ok(await search.evaluate(el => el === globalThis.document.activeElement));
+
+  await setCamera(6);
+  await page.evaluate(() => globalThis.cardFixture.store.select(null));
+  await graph.click({ position: { x: 160, y: 160 } });
+  await page.getByTestId('row-details').waitFor();
+  await page.waitForFunction(() => !globalThis.cardFixture.renderer.getCamera().isAnimated());
+  assert.equal(await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().ratio), 3);
+}
+
 export async function checkCardTiers(page, url) {
   await page.setViewportSize({ width: 2200, height: 1450 });
   await page.goto(`${url}?graph-stress&tiers`);

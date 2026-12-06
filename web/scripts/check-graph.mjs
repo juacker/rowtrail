@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { checkCardTiers } from './check-card-tiers.mjs';
+import { checkCardTiers, checkNarrowCard } from './check-card-tiers.mjs';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 import { frameStatistics, assertSmoothPan } from '../src/mock/frame-statistics.ts';
@@ -86,6 +86,7 @@ try {
   }
   assert.deepEqual(stressFailures, []);
   await checkCardTiers(page, url);
+  await checkNarrowCard(page, url);
   assert.deepEqual(errors, []);
   disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });
   const fallback = await disabledBrowser.newPage();

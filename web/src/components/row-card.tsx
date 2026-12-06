@@ -23,6 +23,13 @@ interface Props {
   onSelect: () => void; onToggle: () => void; onClose: () => void;
 }
 
+function focusTitleOnRemoval(actions: HTMLDivElement | null) {
+  if (!actions) return;
+  return () => {
+    if (actions.contains(document.activeElement)) actions.parentElement?.querySelector<HTMLButtonElement>('.row-title')?.focus({ preventScroll: true });
+  };
+}
+
 export function RowCard({ row, entity, full, collapsed, selected, onSelect, onToggle, onClose }: Props) {
   const expanded = full && !collapsed;
   const summary = expanded ? summaryFields(row, entity) : null;
@@ -35,7 +42,7 @@ export function RowCard({ row, entity, full, collapsed, selected, onSelect, onTo
       <dl>{summary?.fields.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{formatCell(value)}</dd></div>)}</dl>
       {summary && summary.more > 0 && <small>{s.more(summary.more)}</small>}
     </>}
-    {full && <div className="row-actions">
+    {full && <div ref={focusTitleOnRemoval} className="row-actions">
       <button type="button" aria-expanded={expanded} onClick={onToggle}>{expanded ? s.collapse : s.expand}</button>
       <button type="button" onClick={onClose}>{s.close}</button>
     </div>}
