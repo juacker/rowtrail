@@ -14,8 +14,11 @@ function focusLastRowOnRemoval(button: HTMLButtonElement | null) {
   const card = button.closest('article');
   return () => {
     if (button !== document.activeElement) return;
-    const target = card?.querySelector<HTMLButtonElement>('.group-rows li:last-child .group-row') ?? card?.querySelector<HTMLButtonElement>('.row-title');
+    const list = card?.querySelector<HTMLElement>('.group-rows');
+    const target = list?.querySelector<HTMLButtonElement>('li:last-child .group-row') ?? card?.querySelector<HTMLButtonElement>('.row-title');
     target?.focus({ preventScroll: true });
+    // Only the list scrolls to the row; the canvas reveals it from where it is then shown.
+    if (list) list.scrollTop = list.scrollHeight;
   };
 }
 

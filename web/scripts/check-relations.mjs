@@ -100,8 +100,25 @@ async function checkKeyboardReach(page, url, small) {
   controls.push(await tabThrough(page, group, '300 orders'));
   await activate(page, group, '300 orders', /^Load 25 more$/);
   await group.getByRole('status').filter({ hasText: 'Showing 50 of 300' }).waitFor();
+  // Page to the end from the keyboard, with the list scrolled back to its top before the last page.
+  for (let shown = 75; shown <= 300; shown += 25) {
+    if (shown === 300) await group.locator('.group-rows').evaluate(list => { list.scrollTop = 0; });
+    await page.keyboard.press('Enter');
+    await group.getByRole('status').filter({ hasText: `Showing ${shown} of 300` }).waitFor();
+  }
+  await idle(page);
+  assert.equal(await group.count(), 1, 'the group card stays on screen after its last page');
+  const last = await page.evaluate(() => {
+    const focused = globalThis.document.activeElement;
+    const box = focused.getBoundingClientRect();
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    const hit = globalThis.document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return { label: focused.textContent, inGroup: focused.closest('article')?.getAttribute('aria-label') ?? null, hit: focused.contains(hit),
+      inside: box.left >= canvas.left - 0.5 && box.right <= canvas.right + 0.5 && box.top >= canvas.top - 0.5 && box.bottom <= canvas.bottom + 0.5 };
+  });
+  assert.deepEqual({ ...last, label: undefined }, { label: undefined, inGroup: '300 orders', hit: true, inside: true }, `after the last page focus is on "${last.label}"`);
   const size = await page.getByTestId('graph-canvas').boundingBox();
-  console.log(`Keyboard reach in a ${Math.round(size.width)}×${Math.round(size.height)} canvas: ${controls.join(', ')} controls inside the canvas, footer activated`);
+  console.log(`Keyboard reach in a ${Math.round(size.width)}×${Math.round(size.height)} canvas: ${controls.join(', ')} controls inside the canvas, paged to 300 of 300 with focus on "${last.label}"`);
 }
 
 // A camera move made after a control gains keyboard focus wins over bringing that control into view.
@@ -117,15 +134,22 @@ async function checkRevealYieldsToCamera(page, url) {
   await row.getByRole('button', { name: '0', exact: true }).press('Enter');
   await idle(page);
   const close = row.getByRole('button', { name: 'Close' });
-  const after = await close.evaluate(async el => {
-    const camera = globalThis.cardFixture.renderer.getCamera();
-    el.focus();
-    camera.setState({ x: 0.75, y: 0.5, ratio: 0.5 });
-    for (let i = 0; i < 6; i++) await new Promise(done => globalThis.requestAnimationFrame(done));
-    const { x, y, ratio } = camera.getState();
-    return { visible: el.matches(':focus-visible'), x, y, ratio };
-  });
-  assert.deepEqual(after, { visible: true, x: 0.75, y: 0.5, ratio: 0.5 });
+  // A jump, then an animation like the app's own camera moves, each started right after focus.
+  for (const [target, animate] of [[{ x: 0.75, y: 0.5, ratio: 0.5 }, false], [{ x: 0.5, y: 0.75, ratio: 0.5 }, true]]) {
+    await close.evaluate(el => el.blur());
+    await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 0.5 }));
+    await idle(page);
+    const after = await close.evaluate(async (el, { target, animate }) => {
+      const camera = globalThis.cardFixture.renderer.getCamera();
+      el.focus();
+      if (animate) await camera.animate(target, { duration: 300 });
+      else camera.setState(target);
+      for (let i = 0; i < 6; i++) await new Promise(done => globalThis.requestAnimationFrame(done));
+      const { x, y, ratio } = camera.getState();
+      return { visible: el.matches(':focus-visible'), x, y, ratio };
+    }, { target, animate });
+    assert.deepEqual(after, { visible: true, ...target }, animate ? 'after an animation' : 'after a jump');
+  }
 }
 
 export async function checkRelations(page, url, shots) {
@@ -229,5 +253,5 @@ export async function checkRelations(page, url, shots) {
   await checkKeyboardReach(page, url, false);
   await checkKeyboardReach(page, url, true);
   await checkRevealYieldsToCamera(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, reveal yields to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, reveal yields to camera jumps and animations passed');
 }

@@ -99,20 +99,25 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     const focusin = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
-      // Once the browser has scrolled any list inside the card to the control, and the camera has stopped.
-      // A camera jump with nothing animating means the user or the app moved the view since; that move wins.
+      // Once the browser has scrolled any list inside the card to the control, and the camera move under way
+      // when focus arrived has ended. Any newer camera move, animated or not, wins over the reveal.
       const camera = renderer.getCamera();
-      const { x, y, ratio } = camera.getState();
-      let animated = false;
+      // Sigma gives each animation its own callback, so it identifies the move.
+      let move = camera.animationCallback;
+      let view0 = camera.getState();
       const reveal = () => {
         if (!target.isConnected || target !== document.activeElement) return;
-        if (camera.isAnimated() || moving.size > 0) {
-          animated = true;
-          frame = requestAnimationFrame(reveal);
+        if (camera.isAnimated()) {
+          if (camera.animationCallback === move) frame = requestAnimationFrame(reveal);
           return;
         }
         const now = camera.getState();
-        if (animated || (now.x === x && now.y === y && now.ratio === ratio)) view.reveal(target.getBoundingClientRect());
+        if (move !== undefined) {
+          move = undefined;
+          view0 = now;
+        } else if (now.x !== view0.x || now.y !== view0.y || now.ratio !== view0.ratio) return;
+        if (moving.size > 0) frame = requestAnimationFrame(reveal);
+        else view.reveal(target.getBoundingClientRect());
       };
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(reveal);
