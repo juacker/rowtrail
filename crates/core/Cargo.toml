@@ -9,6 +9,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+base64 = "=0.22.1"
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
+serde_json = "=1.0.154"
 libsqlite3-sys = { version = "=0.40.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
@@ -19,7 +22,6 @@ url = "2"
 percent-encoding = "2"
 
 [dev-dependencies]
-serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

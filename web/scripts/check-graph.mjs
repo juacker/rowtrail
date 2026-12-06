@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { checkCardTiers, checkNarrowCard } from './check-card-tiers.mjs';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 import { frameStatistics, assertSmoothPan } from '../src/mock/frame-statistics.ts';
@@ -33,7 +34,7 @@ try {
   });
   // The framebuffer is discarded after compositing. Sample the Chromium screenshot
   // of just the node layer so labels, rings and the graph background cannot pass.
-  const style = '.graph-canvas { background: black !important } .graph-surface canvas:not(.sigma-nodes), .graph-hint { visibility: hidden !important }';
+  const style = '.graph-canvas { background: black !important } .graph-surface canvas:not(.sigma-nodes), .graph-hint, .card-layer { visibility: hidden !important }';
   async function nodePixels() {
     const png = await nodes.screenshot({ style });
     return page.evaluate(async data => {
@@ -62,6 +63,7 @@ try {
   }
   console.log(`Chromium ${browser.version()}, ${gpu}, empty 0 pixels, selected ${pixels} pixels`);
   await page.setViewportSize({ width: 800, height: 600 });
+  const stressFailures = [];
   for (let run = 1; run <= 3; run++) {
     await page.goto(`${url}?graph-stress`);
     const result = await page.locator('[data-stress-result]').getAttribute('data-stress-result', { timeout: 60000 });
@@ -76,8 +78,15 @@ try {
     console.log(`Focus spacing ${focus.focusSpacing}px, node diameter ${focus.nodeDiameter}px`);
     assert.ok(sample.fitRatio > 1, 'Expected fit to zoom out on the stress graph');
     assert.equal(focused, Math.min(3, sample.fitRatio));
-    assertSmoothPan(stats);
+    try {
+      assertSmoothPan(stats);
+    } catch (error) {
+      stressFailures.push(`Run ${run}: ${error.message}`);
+    }
   }
+  assert.deepEqual(stressFailures, []);
+  await checkCardTiers(page, url);
+  await checkNarrowCard(page, url);
   assert.deepEqual(errors, []);
   disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });
   const fallback = await disabledBrowser.newPage();

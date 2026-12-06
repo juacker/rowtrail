@@ -4,6 +4,7 @@ use serde::Serialize;
 
 #[derive(Debug, Clone)]
 pub struct RawColumn {
+    pub mixed_integer_text_storage: bool,
     pub name: String,
     pub sql_type: String,
     pub nullable: bool,
@@ -54,6 +55,8 @@ pub enum Semantic {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Column {
+    #[serde(skip)]
+    pub(crate) mixed_integer_text_storage: bool,
     pub name: String,
     pub sql_type: String,
     pub nullable: bool,
@@ -70,6 +73,8 @@ pub struct Entity {
     pub display_name: String,
     pub columns: Vec<Column>,
     pub primary_key: Vec<String>,
+    #[serde(skip)]
+    pub(crate) unique_key: Vec<String>,
     pub label_column: Option<String>,
     pub row_estimate: Option<u64>,
 }

@@ -2,8 +2,8 @@
 use crate::source::Engine;
 use sqlparser::{
     ast::{
-        BinaryOperator, Expr, ObjectName, Query, Select, SetExpr, Statement, TableFactor, Visit,
-        Visitor,
+        BinaryOperator, Expr, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Query,
+        Select, SetExpr, Statement, TableFactor, Visit, Visitor,
     },
     dialect::{Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect},
     parser::Parser,
@@ -62,6 +62,11 @@ pub fn assert_select(sql: &str, engine: Engine) -> Result<(), Rejected> {
         return Err(Rejected);
     };
     match query.visit(&mut Guard {
+        text_type_call: if engine == Engine::Sqlite {
+            sqlite_text_type_call(query)
+        } else {
+            None
+        },
         catalog_select: engine == Engine::Sqlite
             && crate::query::sqlite_catalog::is_catalog_select(sql),
     }) {
@@ -69,7 +74,50 @@ pub fn assert_select(sql: &str, engine: Engine) -> Result<(), Rejected> {
         ControlFlow::Break(()) => Err(Rejected),
     }
 }
-struct Guard {
+// Grant only the typeof call inside the builder's exact top-level datetime predicate.
+fn sqlite_text_type_call(query: &Query) -> Option<&Expr> {
+    let predicate = query.body.as_select()?.selection.as_ref()?;
+    let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::And,
+        ..
+    } = predicate
+    else {
+        return None;
+    };
+    let Expr::BinaryOp {
+        left: call,
+        op: BinaryOperator::Eq,
+        ..
+    } = left.as_ref()
+    else {
+        return None;
+    };
+    let Expr::Function(function) = call.as_ref() else {
+        return None;
+    };
+    let FunctionArguments::List(args) = &function.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Identifier(column)))] =
+        args.args.as_slice()
+    else {
+        return None;
+    };
+    if column.quote_style != Some('`') || !named(&function.name, &["typeof"]) {
+        return None;
+    }
+    let expected =
+        format!("typeof({column}) = 'text' AND LOWER({column}) LIKE LOWER(?) ESCAPE '!'");
+    let expected = Parser::new(&SQLiteDialect {})
+        .try_with_sql(&expected)
+        .ok()?
+        .parse_expr()
+        .ok()?;
+    (predicate == &expected).then_some(call)
+}
+struct Guard<'a> {
+    text_type_call: Option<&'a Expr>,
     catalog_select: bool,
 }
 fn require(allowed: bool) -> ControlFlow<()> {
@@ -92,7 +140,7 @@ fn named(name: &ObjectName, allowed: &[&str]) -> bool {
         id.quote_style.is_none() && allowed.iter().any(|a| id.value.eq_ignore_ascii_case(a))
     })
 }
-impl Visitor for Guard {
+impl Visitor for Guard<'_> {
     type Break = ();
     fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
         require(q.locks.is_empty() && q.for_clause.is_none() && plain_set(&q.body))
@@ -119,7 +167,12 @@ impl Visitor for Guard {
             | Expr::IsNull(_)
             | Expr::Like { .. } => true,
             Expr::BinaryOp { op, .. } => matches!(op, BinaryOperator::Eq | BinaryOperator::And),
-            Expr::Function(f) => named(&f.name, &["lower", "count"]),
+            Expr::Function(f) => {
+                named(&f.name, &["lower", "count"])
+                    || self
+                        .text_type_call
+                        .is_some_and(|call| std::ptr::eq(call, e))
+            }
             _ => false,
         })
     }

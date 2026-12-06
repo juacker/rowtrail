@@ -235,7 +235,7 @@ function Explorer() {
         {load.status === 'ready' && (editing || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
             onSubmit={(body) => void addConnection(body)} onCancel={() => setEditing(false)} />
-        ) : <GraphCanvas store={graph} />}
+        ) : <GraphCanvas store={graph} entities={schema.entities} />}
       </main>
       <DetailsPanel
         results={results}
