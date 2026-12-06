@@ -26,7 +26,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints.rust]
-# The locked SQLite handle requires one scoped FFI call.
+# SQLite FFI calls require a locked connection handle.
 unsafe_code = "deny"
 
 [lints.clippy]
