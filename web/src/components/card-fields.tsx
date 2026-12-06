@@ -45,7 +45,7 @@ export function FieldList({ row, entity }: { row: RowRef; entity?: Entity }) {
           <Value value={value} />
           {value.note && <small className="value-note">{value.note}</small>}
         </dd>
-        <CopyButton field={name} value={value.copy} />
+        <CopyButton field={value.preview ? strings.canvas.previewOf(name) : name} value={value.copy} />
       </div>;
     })}
   </dl>;

@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RowCard, type RowCardActions } from './row-card';
+import { FieldList } from './card-fields';
 import type { Entity, Relation, Semantic } from '../api';
 import type { RowNode } from '../graph/store';
 
@@ -59,6 +60,16 @@ it('expands to every field, formatted by semantic type, each with a copy control
   expect(await screen.findByText('Copied payload')).toBeDefined();
   await user.click(screen.getByRole('button', { name: 'Show fewer fields', expanded: true }));
   expect(actions.details).toHaveBeenCalledOnce();
+});
+
+it('labels a truncated binary copy as a preview', async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText');
+  const binary: Entity = { ...entity, columns: [{ name: 'blob', sql_type: 'bytea', nullable: true, is_pk: false, semantic: 'binary' }] };
+  render(<FieldList row={{ entity: 'one', label: 'Blob', key: { id: 1 }, row: { blob: { $bytes: 'QUJD', len: 100 } } }} entity={binary} />);
+  await user.click(screen.getByRole('button', { name: 'Copy blob preview (first 64 bytes)' }));
+  expect(writeText).toHaveBeenCalledWith('QUJD');
+  expect(await screen.findByText('Copied blob preview (first 64 bytes)')).toBeDefined();
 });
 
 it('reports a failed copy', async () => {

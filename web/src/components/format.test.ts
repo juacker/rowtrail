@@ -11,7 +11,7 @@ it.each<[unknown, Semantic | undefined, string, string]>([
   ['Infinity', 'money', 'Infinity', 'Infinity'],
   ['2025-06-14T09:05:03', 'datetime', '14 Jun 2025, 09:05:03', '2025-06-14T09:05:03'],
   ['2025-06-14T23:05:03Z', 'datetime', '14 Jun 2025, 23:05:03 UTC', '2025-06-14T23:05:03Z'],
-  ['2025-06-14 23:05:03.25+02:00', 'datetime', '14 Jun 2025, 23:05:03 +02:00', '2025-06-14 23:05:03.25+02:00'],
+  ['2025-06-14 23:05:03.25+02:00', 'datetime', '14 Jun 2025, 23:05:03.25 +02:00', '2025-06-14 23:05:03.25+02:00'],
   ['2025-02-30T10:00:00', 'datetime', '2025-02-30T10:00:00', '2025-02-30T10:00:00'],
   [1718355903, 'datetime', '1718355903', '1718355903'],
   ['2025-06-14', 'date', '14 Jun 2025', '2025-06-14'],
@@ -41,9 +41,9 @@ it('links only http and https URLs and plain email addresses', () => {
 
 it('shows binary size and preview, labels a truncated preview and copies the returned preview', () => {
   const short = formatValue({ $bytes: 'AAEC', len: 3 }, 'binary');
-  expect([short.text, short.note, short.copy]).toEqual(['3 bytes', 'AAEC', 'AAEC']);
+  expect([short.text, short.note, short.copy, short.preview]).toEqual(['3 bytes', 'AAEC', 'AAEC', undefined]);
   const long = formatValue({ $bytes: 'QUJD', len: 4096 }, 'binary');
-  expect([long.text, long.note, long.copy]).toEqual(['4,096 bytes', 'QUJD (first 64 bytes)', 'QUJD']);
+  expect([long.text, long.note, long.copy, long.preview]).toEqual(['4,096 bytes', 'QUJD (first 64 bytes)', 'QUJD', true]);
 });
 
 it('keeps the raw value for display when formatting changes it', () => {

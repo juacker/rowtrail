@@ -58,6 +58,7 @@ const en = {
     copy: (field: string) => `Copy ${field}`,
     copied: (field: string) => `Copied ${field}`,
     copyFailed: (field: string) => `Could not copy ${field}`,
+    previewOf: (field: string) => `${field} preview (first 64 bytes)`,
     relations: 'Relations',
     loadingRelations: 'Loading relations…',
     relationsFailed: (reason: string) => `Could not load relations. ${reason}`,

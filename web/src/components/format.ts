@@ -24,6 +24,8 @@ export interface Formatted {
   raw?: string;
   /** Secondary text, such as a binary preview. */
   note?: string;
+  /** The clipboard gets only a preview of the value: the first 64 bytes of a longer binary. */
+  preview?: boolean;
   kind: 'null' | 'link' | 'json' | 'mono' | 'text';
 }
 
@@ -42,7 +44,7 @@ function formatDateTime(value: string, withTime: boolean): string | null {
   if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return null;
   if (!withTime) return dateFormat.format(date);
   const zone = m[8] === undefined ? '' : m[8] === 'Z' ? ' UTC' : ` ${m[8]}`;
-  return `${dateFormat.format(date)}, ${timeFormat.format(date)}${zone}`;
+  return `${dateFormat.format(date)}, ${timeFormat.format(date)}${m[7] ?? ''}${zone}`;
 }
 
 // Groups the integer digits of an exact decimal string without rounding or assuming a currency.
@@ -71,7 +73,7 @@ export function formatValue(value: unknown, semantic?: Semantic): Formatted {
   if (value === null || value === undefined) return { text: strings.details.nullValue, copy: strings.details.nullValue, kind: 'null' };
   if (isBinary(value)) {
     const note = value.len > 64 ? strings.details.binaryPreview(value.$bytes) : value.$bytes;
-    return { text: strings.details.bytes(value.len), copy: value.$bytes, note, kind: 'mono' };
+    return { text: strings.details.bytes(value.len), copy: value.$bytes, note, kind: 'mono', ...(value.len > 64 && { preview: true }) };
   }
   if (typeof value === 'object') return { text: JSON.stringify(value, null, 2), copy: JSON.stringify(value), kind: 'json' };
   const raw = typeof value === 'string' ? value
