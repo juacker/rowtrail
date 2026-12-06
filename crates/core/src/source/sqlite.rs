@@ -23,7 +23,7 @@ pub(super) struct Session {
 }
 impl Session {
     pub(super) async fn open(path: &Path, timeout: Duration) -> Result<Self, SourceError> {
-        Self::open_pool(path, timeout, 3).await
+        Self::open_pool(path, timeout, super::POOL_SIZE).await
     }
 
     async fn open_pool(

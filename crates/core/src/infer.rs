@@ -62,7 +62,7 @@ fn plural(stem: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Family {
+pub(crate) enum Family {
     Integer,
     Decimal,
     Float,
@@ -77,7 +77,7 @@ enum Family {
     Other,
 }
 
-fn family(sql_type: &str) -> Family {
+pub(crate) fn family(sql_type: &str) -> Family {
     let sql_type = sql_type.trim().to_ascii_uppercase();
     let base = sql_type.split(['(', ' ']).next().unwrap_or_default();
     match base {
@@ -164,6 +164,7 @@ fn entity(connection: &str, table: &RawTable) -> Entity {
             label = Some((rank, &col.name));
         }
         columns.push(Column {
+            mixed_integer_text_storage: col.mixed_integer_text_storage,
             name: col.name.clone(),
             sql_type: col.sql_type.clone(),
             nullable: col.nullable,
@@ -179,6 +180,18 @@ fn entity(connection: &str, table: &RawTable) -> Entity {
         display_name: display_name(&table.name),
         columns,
         primary_key: table.primary_key.clone(),
+        unique_key: table
+            .unique_constraints
+            .iter()
+            .filter(|key| {
+                !key.is_empty()
+                    && key
+                        .iter()
+                        .all(|name| table.columns.iter().any(|c| c.name == *name && !c.nullable))
+            })
+            .min_by_key(|key| (key.len(), *key))
+            .cloned()
+            .unwrap_or_default(),
         label_column: label.map(|(_, name)| name.clone()),
         row_estimate: table.row_estimate,
     }
