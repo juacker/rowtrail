@@ -33,6 +33,8 @@ server's loopback URL, and set `VITE_DEV_TOKEN` in `web/.env.local` to match the
 Start the backend with `--dev-cors`. The Vite dev server restarts automatically when you edit `web/.env.local`.
 
 The mock API is for local development only. With `VITE_MOCK=1`, the Vite dev server works in any mode.
+The mock accepts `VITE_DEV_TOKEN`, or `rowtrail-browser-mock` by default. To replace a stale token in an
+open mock tab, open `/#token=<configured-token>` on the same origin. A different token returns 401.
 To bundle the mock locally, run `npm run build -- --mode development`. Every other build mode rejects the mock,
 including the default production mode and custom modes. Use `VITE_MOCK=0 npm run build` to build the real
 client while a local env file enables the mock.

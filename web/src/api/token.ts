@@ -23,6 +23,15 @@ export function extractTokenFromHash(hash: string): { token: string | null; rest
   return { token: token === '' ? null : token, rest: restParams ? `#${restParams}` : '' };
 }
 
+export function consumeTokenFragment(env: TokenEnv): string | null {
+  const { token, rest } = extractTokenFromHash(env.location.hash);
+  if (token) env.storage.setItem(TOKEN_STORAGE_KEY, token);
+  if (env.location.hash.length > 1 && rest !== env.location.hash) {
+    env.history.replaceState(env.history.state, '', `${env.location.pathname}${env.location.search}${rest}`);
+  }
+  return token;
+}
+
 /**
  * Resolves the API token at startup:
  * 1. `#token=` in the URL fragment (stored in sessionStorage, then removed from the visible URL);
@@ -30,11 +39,7 @@ export function extractTokenFromHash(hash: string): { token: string | null; rest
  * 3. the dev token (only passed in dev builds).
  */
 export function initToken(env: TokenEnv, devToken?: string): string | null {
-  const { token, rest } = extractTokenFromHash(env.location.hash);
-  if (token) env.storage.setItem(TOKEN_STORAGE_KEY, token);
-  if (env.location.hash.length > 1 && rest !== env.location.hash) {
-    env.history.replaceState(env.history.state, '', `${env.location.pathname}${env.location.search}${rest}`);
-  }
+  const token = consumeTokenFragment(env);
   if (token) return token;
   const stored = env.storage.getItem(TOKEN_STORAGE_KEY);
   if (stored) return stored;

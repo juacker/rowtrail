@@ -81,15 +81,17 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     const camera = renderer.getCamera();
     const ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
-    void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
+    void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
   });
   if (store.selected) store.focus(store.selected);
   let alive = true;
   let stopStress: (() => void) | undefined;
+  let probeOnly = false;
   if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1' && new URLSearchParams(location.search).has('graph-stress')) {
+    probeOnly = new URLSearchParams(location.search).has('cards');
     void import('../mock/graph-stress').then(({ stressGraph }) => { if (alive) stopStress = stressGraph(store, renderer); });
   }
-  return () => {
+  function dispose() {
     alive = false;
     stopStress?.();
     unsubscribe();
@@ -99,5 +101,6 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     graph.off('cleared', reset);
     renderer.kill();
     store.hover(null);
-  };
+  }
+  return { renderer, moving, dispose, probeOnly };
 }
