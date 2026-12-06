@@ -2,8 +2,8 @@ import type Sigma from 'sigma';
 import { minimumSpacing, type GraphStore, type RowNode, type RelationEdge } from '../graph/store';
 import type { RowRef } from '../api';
 
-export function populateStressGraph(store: GraphStore) {
-  const rows: RowRef[] = Array.from({ length: 10_000 }, (_, i) => ({
+export function populateStressGraph(store: GraphStore, rowCount = 10_000) {
+  const rows: RowRef[] = Array.from({ length: rowCount }, (_, i) => ({
     entity: `stress-${i % 5}`, key: { id: i }, label: String(i), row: {},
   }));
   const root = store.addRow(rows[0]!);
@@ -17,6 +17,22 @@ export function populateStressGraph(store: GraphStore) {
 }
 
 export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>) {
+  const params = new URLSearchParams(location.search);
+  if (params.has('tiers')) {
+    populateStressGraph(store, params.get('tiers') === 'narrow' ? 2 : 1500);
+    store.fit();
+    const fixture = { store, renderer };
+    Object.assign(window, { cardFixture: fixture });
+    return () => { Reflect.deleteProperty(window, 'cardFixture'); };
+  }
+  const cardCount = params.get('cards');
+  if (cardCount !== null) {
+    let alive = true;
+    void import('./card-probe').then(({ probeCards }) => {
+      if (alive) void probeCards(store, renderer, Number(cardCount));
+    });
+    return () => { alive = false; };
+  }
   const start = performance.now();
   const root = populateStressGraph(store);
   store.fit();
