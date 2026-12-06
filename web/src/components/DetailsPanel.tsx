@@ -1,4 +1,4 @@
-import type { Selection } from '../App';
+import type { Selection } from '../graph/selection';
 import type { RowRef, SearchResponse } from '../api';
 import { strings } from '../i18n/strings';
 import { formatCell } from './format';

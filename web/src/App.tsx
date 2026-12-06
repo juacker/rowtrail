@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, createApi, MOCK_MODE, type AddConnectionRequest, type ApiClient, type ConnectionInfo, type NeighborGroup, type RowRef, type Schema, type SearchResponse } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ApiError, createApi, MOCK_MODE, type AddConnectionRequest, type ApiClient, type ConnectionInfo, type Schema, type SearchResponse } from './api';
 import { consumeTokenFragment } from './api/token';
 import { ConnectionForm } from './components/ConnectionForm';
 import { DetailsPanel } from './components/DetailsPanel';
@@ -7,16 +7,12 @@ import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
 import { TopBar } from './components/TopBar';
 import { createExplorer } from './graph/explore';
+import { selectionReader } from './graph/selection';
 import { GraphStore, nodeEntity } from './graph/store';
 import { strings } from './i18n/strings';
 
 type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
 
-export type Selection = { row: RowRef } & (
-  | { status: 'loading' }
-  | { status: 'ready'; groups: NeighborGroup[] }
-  | { status: 'error'; message: string }
-);
 
 function errorMessage(e: unknown): string {
   if (e instanceof ApiError) {
@@ -83,7 +79,6 @@ function Explorer() {
   const searchGeneration = useRef(0);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResponse | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const updateSchema = useCallback((next: Schema) => {
@@ -222,31 +217,15 @@ function Explorer() {
     [api, graph],
   );
 
-  const select = useCallback(
-    async (id: string, row: RowRef) => {
-      const pending: Selection = { row, status: 'loading' };
-      setSelection(pending);
-      setActionError(null);
-      if (!explorer || !row.key) {
-        setSelection({ row, status: 'ready', groups: [] });
-        return;
-      }
-      try {
-        const groups = await explorer.relations(id);
-        setSelection((current) => current === pending ? { row, status: 'ready', groups } : current);
-      } catch (e) {
-        setSelection((current) => current === pending ? { row, status: 'error', message: errorMessage(e) } : current);
-      }
-    },
-    [explorer],
-  );
+  // The panel shows the selected card's relations as the canvas loaded them, so a retry on the card also updates it.
+  const readSelection = useMemo(() => selectionReader(graph, explorer !== null), [graph, explorer]);
+  const selection = useSyncExternalStore(graph.subscribe, readSelection);
 
   useEffect(() => graph.subscribe((event) => {
     if (event.type !== 'selection') return;
-    const node = graph.selected === null ? null : graph.graph.getNodeAttributes(graph.selected);
-    if (node?.kind !== 'row') setSelection(null);
-    else void select(graph.selected!, node.row);
-  }), [graph, select]);
+    setActionError(null);
+    if (graph.selected !== null) explorer?.relations(graph.selected).catch(() => undefined);
+  }), [graph, explorer]);
 
   return (
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
