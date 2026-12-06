@@ -6,6 +6,7 @@ import type { mountGraph } from '../graph/renderer';
 import { cardBudget, cardTier, type Tier } from '../graph/card-tier';
 import type { Explorer } from '../graph/explore';
 import { minimumSpacing, type CanvasNode, type GraphStore, type RowNode } from '../graph/store';
+import { createFocusHandoff, type FocusHandoff } from './card-focus';
 import type { SchemaIndex } from './card-relations';
 import { GroupCard } from './group-card';
 import { RowCard } from './row-card';
@@ -40,11 +41,14 @@ function focusGraphOnRemoval(anchor: HTMLDivElement | null) {
 
 export function CardLayer({ view, store, schema, explorer }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  const handoff = useRef<FocusHandoff | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>({ tier: 'dot', cards: [] });
   useLayoutEffect(() => {
     const layer = host.current;
     if (!layer) return;
     const { renderer, moving } = view;
+    const focus = createFocusHandoff(store, layer);
+    handoff.current = focus;
     let last: Snapshot = { tier: 'dot', cards: [] };
     const draw = () => {
       const origin = renderer.graphToViewport({ x: 0, y: 0 });
@@ -162,8 +166,15 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       resized.disconnect();
       stop();
       renderer.off('afterRender', draw);
+      focus.dispose();
+      handoff.current = null;
     };
   }, [store, view]);
+  useLayoutEffect(() => { handoff.current?.rendered(); }, [snapshot]);
+  function opening(action: () => unknown) {
+    if (handoff.current) handoff.current.run(action);
+    else void action();
+  }
   function close(id: string) {
     const layer = host.current;
     if (layer?.contains(document.activeElement)) {
@@ -184,7 +195,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
     if (node.kind === 'group') {
       return <GroupCard node={node} index={index} open={open} full={full} selected={selected} actions={{
-        ...common, more: () => void explorer?.loadMore(id), open: (row) => explorer?.openGroupRow(id, row),
+        ...common, more: () => void explorer?.loadMore(id), open: (row) => { opening(() => explorer?.openGroupRow(id, row)); },
       }} />;
     }
     const relations = () => { explorer?.relations(id).catch(() => undefined); };
@@ -197,7 +208,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       open: (group) => {
         const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
         const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
-        void explorer?.openRelation(id, { group, kind, entityLabel: target });
+        opening(() => explorer?.openRelation(id, { group, kind, entityLabel: target }));
       },
     }} />;
   }

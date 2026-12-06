@@ -152,6 +152,57 @@ async function checkKeyboardReach(page, url, small) {
   console.log(`Keyboard reach in a ${Math.round(size.width)}×${Math.round(size.height)} canvas: ${controls.join(', ')} controls inside the canvas, paged to 300 of 300 with focus on "${last.label}"`);
 }
 
+// Waits for the app to move focus to the title of the card labelled `label`, then checks it is in view once settled.
+// Nothing here focuses an element: the handoff from the activated control is what is under test.
+async function focusFollows(page, name, label) {
+  await page.waitForFunction(text => {
+    const focused = globalThis.document.activeElement;
+    return focused?.classList.contains('row-title') && focused.closest('article')?.getAttribute('aria-label') === text;
+  }, label, { timeout: 5000 }).catch(async () => {
+    const focused = await page.evaluate(() => {
+      const el = globalThis.document.activeElement;
+      return `${el?.tagName.toLowerCase()}.${el?.className} ${(el?.getAttribute('aria-label') ?? el?.textContent ?? '').slice(0, 40)}`;
+    });
+    assert.fail(`${name}: focus stayed on "${focused}" instead of moving to the title of ${label}`);
+  });
+  await idle(page);
+  assert.deepEqual(await focusedInView(page), { inside: true, hit: true, label }, `${name}: the title of ${label} is not in view`);
+  assert.ok(await page.evaluate(() => globalThis.document.activeElement.matches(':focus-visible')), `${name}: ${label} shows no focus ring`);
+}
+
+// Opening a relation as a group card, and a row of that group, from the keyboard selects the new card and moves the
+// camera to it; focus follows to that card's title.
+async function checkOpenMovesFocus(page, url, small, reduced) {
+  await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+  const name = `${small ? '320×320' : 'desktop'}${reduced ? ', reduced motion' : ''}`;
+  try {
+    await page.goto(url);
+    if (small) await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
+    await page.getByRole('searchbox').fill('maria.garcia@example.com');
+    await page.getByRole('searchbox').press('Enter');
+    await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+    const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
+    await zoomTo(page, account, 'maria.garcia@example.com');
+    await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
+    await activate(page, account, 'maria.garcia@example.com', /^Users/);
+    const maria = page.getByRole('article', { name: 'María García', exact: true });
+    await maria.waitFor();
+    await zoomTo(page, maria, 'María García');
+    // Showing all fields loads the card's relations.
+    await activate(page, maria, 'María García', /more$/);
+    await maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ }).waitFor();
+    await activate(page, maria, 'María García', /^Orders/);
+    await focusFollows(page, `${name}, Orders`, '300 orders');
+    const group = page.getByRole('article', { name: '300 orders', exact: true });
+    await zoomTo(page, group, '300 orders');
+    await group.getByRole('status').filter({ hasText: 'Showing 25 of 300' }).waitFor();
+    await activate(page, group, '300 orders', /^ORD-000001/);
+    await focusFollows(page, `${name}, ORD-000001`, 'ORD-000001');
+  } finally {
+    await page.emulateMedia({ reducedMotion: null });
+  }
+}
+
 // A camera move made after a control gains keyboard focus wins over bringing that control into view.
 async function checkRevealYieldsToCamera(page, url) {
   const { row } = await narrowFixture(page, url);
@@ -362,8 +413,11 @@ export async function checkRelations(page, url, shots) {
 
   await checkKeyboardReach(page, url, false);
   await checkKeyboardReach(page, url, true);
+  for (const small of [false, true]) {
+    for (const reduced of [false, true]) await checkOpenMovesFocus(page, url, small, reduced);
+  }
   await checkRevealYieldsToCamera(page, url);
   await checkRevealFollowsResize(page, url);
   await checkLongRelationList(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, reveal on card resize, a 60-relation card and reveal yielding to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, focus following a group and a group row opened from the keyboard, reveal on card resize, a 60-relation card and reveal yielding to camera moves passed');
 }
