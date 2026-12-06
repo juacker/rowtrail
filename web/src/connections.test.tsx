@@ -5,7 +5,19 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { createApi, type ConnectionInfo } from './api';
 import { TOKEN_STORAGE_KEY } from './api/token';
-import { GraphStore, nodeEntity } from './graph/store';
+import { createExplorer } from './graph/explore';
+import { GraphStore, nodeEntity, type GroupNode } from './graph/store';
+
+// jsdom has no WebGL canvas to click cards on, so tests drive the explorer the App created.
+const explorers = vi.hoisted(() => [] as ReturnType<typeof createExplorer>[]);
+vi.mock('./graph/explore', async (original) => {
+  const actual = await original<typeof import('./graph/explore')>();
+  return { ...actual, createExplorer: (...args: Parameters<typeof actual.createExplorer>) => {
+    const explorer = actual.createExplorer(...args);
+    explorers.push(explorer);
+    return explorer;
+  } };
+});
 
 const info: ConnectionInfo = { id: 'c1', name: 'Books', engine: 'sqlite', database: 'books.db', entity_count: 0,
   readonly: { session_enforced: true, user_can_write: false, notes: ['Opened in read-only mode.'] } };
@@ -20,6 +32,7 @@ function open(handler: (path: string, init: RequestInit) => Response | Promise<R
 }
 
 afterEach(() => {
+  explorers.length = 0;
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -545,4 +558,69 @@ it('refreshes ownership for a newly plotted table even when the last catalog rea
     ['GET', '/api/schema'], ['DELETE', '/api/connections/c1'],
   ]);
   expect(screen.queryByTestId('row-details')).toBeNull();
+});
+
+it('removes the paged group of a removed connection by schema ownership, ignores its late page and keeps the other group', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const movies = { ...info, id: 'c2', name: 'Movies' };
+  // Opaque IDs: Books owns an entity that only looks like it belongs to Movies (c2).
+  const entities = [
+    { connection_id: info.id, id: 'opaque-authors', display_name: 'Author', row_estimate: null },
+    { connection_id: info.id, id: 'c2:books', display_name: 'Book', row_estimate: null },
+    { connection_id: movies.id, id: 'opaque-films', display_name: 'Film', row_estimate: null },
+    { connection_id: movies.id, id: 'opaque-cast', display_name: 'Cast', row_estimate: null },
+  ];
+  const [author, book, film, cast] = entities.map(({ id, display_name }) => ({ entity: id, key: { id: 1 }, label: `${display_name} row`, row: {} }));
+  const page = (entity: string, offset: number, total: number) => Response.json({
+    rows: Array.from({ length: 25 }, (_, i) => ({ entity, key: { id: offset + i }, label: `${entity} ${offset + i}`, row: {} })), total,
+  });
+  let removed = false;
+  let finishCastPage!: () => void;
+  const lateCastPage = new Promise<Response>((resolve) => { finishCastPage = () => resolve(page(cast!.entity, 25, 300)); });
+  const { user, fetch } = open((path, init) => {
+    if (path === '/api/schema') return Response.json({ ...schema, entities: removed ? entities.slice(0, 2) : entities });
+    if (path === '/api/connections') return Response.json(removed ? [info] : [info, movies]);
+    if (init.method === 'DELETE') { removed = true; return new Response(null, { status: 204 }); }
+    if (path === '/api/search') return Response.json({ hits: [author, film].map((row) => ({ row, entity: row!.entity, column: 'title' })), errors: [] });
+    if (path === '/api/related') {
+      const { entity, offset = 0 } = JSON.parse(init.body as string) as { entity: string; offset?: number };
+      if (entity === film!.entity) return offset === 0 ? page(cast!.entity, 0, 300) : lateCastPage;
+      return page(book!.entity, offset, -1);
+    }
+    return Response.json({ groups: [] });
+  });
+  await user.type(await screen.findByRole('searchbox'), 'row{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Author row/ }));
+  await user.click(screen.getByRole('button', { name: '← Results' }));
+  await user.click(screen.getByRole('button', { name: /Film row/ }));
+  const store: unknown = addRow.mock.contexts[0];
+  if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
+  const explorer = explorers.at(-1)!;
+  const authorId = store.graph.findNode((_, node) => nodeEntity(node) === author!.entity)!;
+  const filmId = store.graph.findNode((_, node) => nodeEntity(node) === film!.entity)!;
+  await act(() => explorer.openRelation(authorId, { group: { relation: 'wrote', direction: 'incoming', target_entity: book!.entity, count: -1 }, kind: 'fk', entityLabel: 'books' }));
+  await act(() => explorer.openRelation(filmId, { group: { relation: 'cast', direction: 'incoming', target_entity: cast!.entity, count: 300 }, kind: 'fk', entityLabel: 'cast' }));
+  const groupOf = (entity: string) => store.graph.findNode((_, node) => node.kind === 'group' && node.group.entity === entity);
+  const castGroup = groupOf(cast!.entity)!;
+  const booksGroup = groupOf(book!.entity)!;
+  act(() => explorer.openGroupRow(castGroup, 3));
+  expect(store.graph.order).toBe(5);
+  const pending = explorer.loadMore(castGroup);
+  expect(store.graph.getNodeAttributes(castGroup)).toMatchObject({ group: { status: 'loading' } });
+  act(() => store.select(castGroup));
+
+  await user.click(screen.getByRole('button', { name: 'Remove Movies' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'DELETE').map(([path]) => path)).toEqual(['/api/connections/c2']);
+  const kept = [authorId, booksGroup];
+  expect(store.graph.nodes()).toEqual(kept);
+  expect(store.selected).toBeNull();
+
+  await act(async () => { finishCastPage(); await pending; });
+  expect(store.graph.nodes()).toEqual(kept);
+  const books = () => (store.graph.getNodeAttributes(booksGroup) as GroupNode).group;
+  expect(books()).toMatchObject({ status: 'idle', done: false, total: -1 });
+  await act(() => explorer.loadMore(booksGroup));
+  expect(books().rows).toHaveLength(50);
 });
