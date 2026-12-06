@@ -172,6 +172,53 @@ fn rendered_queries_parse_and_bind_in_every_dialect() {
 }
 
 #[test]
+fn sqlite_datetime_prefix_limits_typeof_to_the_storage_check() {
+    let name = "created`at";
+    let read = ReadQuery::rows("main", "t", vec![], 3)
+        .filter(Predicate::DatetimePrefix(name.into(), "2024-01-01".into()));
+    for engine in [Sqlite, Postgres, Mysql, Mssql] {
+        let (sql, args) = read.render(engine);
+        assert_eq!(
+            sql.contains("typeof(`created``at`) = 'text'"),
+            engine == Sqlite
+        );
+        assert!(args.contains(&Value::Text("2024-01-01%".into())));
+        assert_select(&sql, engine).unwrap();
+        if engine != Sqlite {
+            assert!(assert_select(&read.render(Sqlite).0, engine).is_err());
+        }
+    }
+    for check in [
+        "typeof(`ts`) = 'blob'",
+        "typeof(`ts`) = ?",
+        "typeof(`ts`) LIKE 'text'",
+        "'text' = typeof(`ts`)",
+        "typeof(ts) = 'text'",
+        "typeof('ts') = 'text'",
+        "typeof(t.ts) = 'text'",
+        "typeof(lower(`ts`)) = 'text'",
+        "typeof(*) = 'text'",
+        "typeof(`ts`, `ts`) = 'text'",
+        "typeof(DISTINCT `ts`) = 'text'",
+        "typeof(`ts`) OVER () = 'text'",
+        "main.typeof(`ts`) = 'text'",
+        "upper(`ts`) = 'text'",
+    ] {
+        let sql = format!("SELECT * FROM t WHERE {check} AND LOWER(`ts`) LIKE LOWER(?) ESCAPE '!'");
+        assert!(assert_select(&sql, Sqlite).is_err(), "accepted {sql}");
+    }
+    for sql in [
+        "SELECT typeof(`ts`) = 'text' FROM t",
+        "SELECT * FROM t WHERE typeof(`ts`) = 'text' AND 1",
+        "SELECT * FROM t WHERE typeof(`ts`) = 'text' AND LOWER(`other`) LIKE LOWER(?) ESCAPE '!'",
+        "SELECT typeof(`ts`) FROM t WHERE typeof(`ts`) = 'text' AND LOWER(`ts`) LIKE LOWER(?) ESCAPE '!'",
+        "SELECT * FROM t WHERE typeof(`ts`) = 'text' AND typeof(`ts`) = 'text'",
+    ] {
+        assert!(assert_select(sql, Sqlite).is_err(), "accepted {sql}");
+    }
+}
+
+#[test]
 fn dialect_features_outside_the_builder_are_rejected() {
     use sqlparser::{
         dialect::{Dialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect},

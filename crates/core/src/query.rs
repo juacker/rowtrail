@@ -22,6 +22,7 @@ pub enum Direction {
 pub enum Predicate {
     Equal(String, Value),
     Prefix(String, String),
+    DatetimePrefix(String, String),
 }
 
 pub struct ReadQuery {
@@ -145,7 +146,10 @@ impl ReadQuery {
                 Predicate::Equal(column, value) => {
                     sql.push_str(&format!("{} = {}", quote(column), bind(value.clone())))
                 }
-                Predicate::Prefix(column, text) => {
+                Predicate::Prefix(column, text) | Predicate::DatetimePrefix(column, text) => {
+                    if engine == Engine::Sqlite && matches!(p, Predicate::DatetimePrefix(..)) {
+                        sql.push_str(&format!("typeof({}) = 'text' AND ", quote(column)));
+                    }
                     let mut pattern = String::new();
                     for c in text.chars() {
                         if matches!(c, '%' | '_' | '!') || (mssql && c == '[') {

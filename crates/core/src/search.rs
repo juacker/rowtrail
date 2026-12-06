@@ -80,7 +80,6 @@ enum Matches {
     None,
     Exact,
     PrefixAndExact,
-    DayPrefix,
     DigitText,
 }
 
@@ -93,7 +92,7 @@ fn compatible(kind: QueryKind, col: &Column, digits: bool) -> Matches {
         return Matches::DigitText;
     }
     match (kind, col.semantic, family) {
-        (QueryKind::Date, S::Datetime, F::Text | F::Datetime) => Matches::DayPrefix,
+        (QueryKind::Date, S::Datetime, F::Text | F::Datetime) => Matches::PrefixAndExact,
         (QueryKind::Email, S::Email, F::Text)
         | (QueryKind::Uuid, S::Uuid | S::Id, F::Text | F::Uuid)
         | (QueryKind::Date, S::Date | S::Datetime, F::Text | F::Date | F::Datetime)
@@ -225,7 +224,6 @@ async fn search_with(
             .iter_mut()
             .filter(|job| match job.matches {
                 Matches::None => false,
-                Matches::DayPrefix => value.is_none(),
                 Matches::PrefixAndExact => true,
                 Matches::Exact | Matches::DigitText => value.is_some(),
             })
@@ -235,10 +233,9 @@ async fn search_with(
             if remaining == 0 {
                 break;
             }
-            result.searched += batch
-                .iter()
-                .filter(|job| pass == 0 || job.matches == Matches::DayPrefix)
-                .count();
+            if pass == 0 {
+                result.searched += batch.len();
+            }
             let queries = batch.iter().map(|job| {
                 let name = job.column.name.clone();
                 let predicate = match &value {
@@ -246,6 +243,7 @@ async fn search_with(
                         Predicate::Equal(name, Value::Text(q.into()))
                     }
                     Some(v) => Predicate::Equal(name, v.clone()),
+                    None if kind == QueryKind::Date => Predicate::DatetimePrefix(name, q.into()),
                     None => Predicate::Prefix(name, q.into()),
                 };
                 job.execute(predicate, remaining + job.exact_count, &read)

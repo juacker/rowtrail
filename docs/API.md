@@ -5,7 +5,8 @@ Errors: status 4xx/5xx with body `{"error": {"code": string, "message": string}}
 Ordinary numeric cells serialize as JSON numbers. Integers with magnitude greater than 2^53 serialize
 as decimal strings. JSON cells contain parsed JSON values. The same integer rule applies to
 integer literals anywhere in parsed JSON cells, including nested objects and arrays. Fractional and
-exponential JSON numbers remain numbers. Invalid JSON text is returned as stored.
+exponential JSON numbers remain numbers when representable. If the JSON is invalid or contains an
+unrepresentable number such as `1e400`, the entire document is returned as stored text.
 
 Text serializes as a string, NULL as `null`, and binary values as `{"$bytes": <base64 preview>, "len": n}`.
 The preview contains at most 64 bytes. A longer binary component disqualifies a candidate row key.
@@ -105,7 +106,7 @@ Body `{ "q": string, "limit"?: number (minimum 1, default 50, values above 500 c
 |---|---|
 | Digits only (`0`–`9`) | Exact text equality in declared text-family columns preserves leading zeros. Numeric matching keeps the parsed value and untyped columns keep the classified binding. |
 | Integer or number | Exact equality in compatible numeric columns. Boolean columns are excluded. |
-| Date | Exact equality in date-only columns. Datetime columns match the `YYYY-MM-DD` text prefix for the whole day. Numeric Unix and Julian times do not match. |
+| Date | Exact equality in date-only and datetime columns first. Datetime columns then also match stored text beginning with `YYYY-MM-DD` for the whole day. Numeric Unix and Julian times and binary values are excluded. |
 | Other text | Exact equality in compatible columns, then an escaped prefix match on columns with name/email/text/status/other semantics. |
 
 Email and UUID queries use equality on compatible columns.

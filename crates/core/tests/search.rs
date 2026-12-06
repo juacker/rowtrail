@@ -655,7 +655,14 @@ async fn date_matches_whole_day_in_datetime_columns() {
     let (s, sc) = open(&path, "c").await;
     let r = search(&[(&s, &sc)], "2024-01-01", None).await.unwrap();
     assert_eq!(r.searched, 2);
-    assert_eq!(r.hits[0].column, "d");
+    let mut exact: Vec<_> = r
+        .hits
+        .iter()
+        .take(2)
+        .map(|h| (h.column.as_str(), h.row.row["id"].as_i64().unwrap()))
+        .collect();
+    exact.sort_unstable();
+    assert_eq!(exact, [("d", 1), ("ts", 3)]);
     let mut ids: Vec<_> = r
         .hits
         .iter()
@@ -665,4 +672,76 @@ async fn date_matches_whole_day_in_datetime_columns() {
     ids.sort();
     assert_eq!(ids, [1, 2, 3]);
     assert_eq!(r.hits.len(), 4);
+}
+
+#[tokio::test]
+async fn date_search_returns_bare_date_before_timestamp() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("day-order");
+    execute(
+        &path,
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, ts DATETIME);
+        INSERT INTO t(ts) VALUES ('2024-01-01 08:00:00'), ('2024-01-01');",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    for (limit, expected) in [(1, &[2][..]), (2, &[2, 1][..])] {
+        let result = search(&[(&source, &schema)], "2024-01-01", Some(limit))
+            .await
+            .unwrap();
+        let ids: Vec<_> = result
+            .hits
+            .iter()
+            .map(|hit| hit.row.row["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, expected);
+        assert_eq!(result.searched, 1);
+        assert_eq!(result.truncated, limit == 1);
+        assert!(result.errors.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn date_search_excludes_binary_prefix_before_limit() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("day-binary");
+    execute(
+        &path,
+        "CREATE TABLE t(id INTEGER PRIMARY KEY, ts DATETIME);
+        INSERT INTO t(ts) VALUES (x'323032342d30312d303100ff'),
+        (x'323032342d30312d3031'), ('2024-01-01T08:00:00');",
+    )
+    .await;
+    let (source, schema) = open(&path, "c").await;
+    let result = search(&[(&source, &schema)], "2024-01-01", Some(1))
+        .await
+        .unwrap();
+    assert!(result.errors.is_empty());
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].row.row["id"], 3);
+    assert!(!result.truncated);
+    assert_eq!(result.searched, 1);
+
+    execute(&path, "DELETE FROM t WHERE id = 3").await;
+    let result = search(&[(&source, &schema)], "2024-01-01", Some(1))
+        .await
+        .unwrap();
+    assert!(result.hits.is_empty());
+    assert!(!result.truncated);
+    assert!(result.errors.is_empty());
+}
+
+#[tokio::test]
+async fn date_search_binary_row_with_invalid_sibling() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("day-binary-sibling");
+    execute(&path, "CREATE TABLE t(id INTEGER PRIMARY KEY, created_at TEXT, other TEXT);
+        INSERT INTO t(created_at,other) VALUES (x'323032342d30312d303100ff',CAST(x'ff' AS TEXT)), ('2024-01-01T08:00:00','ok');").await;
+    let (source, schema) = open(&path, "c").await;
+    let result = search(&[(&source, &schema)], "2024-01-01", Some(1))
+        .await
+        .unwrap();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].row.row["id"], 2);
 }
