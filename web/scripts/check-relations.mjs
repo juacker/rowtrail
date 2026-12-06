@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
 
 // Mock mode: open relations from cards, page a large relation and one with an unknown count.
-// Waits until the camera and every node have finished moving and the cards have been redrawn.
+// Waits until the camera and every node have finished moving and the cards have been redrawn: a reveal moves the
+// camera one frame after its card changes and Sigma redraws the next, so the cards must hold still for three frames.
 async function idle(page) {
   for (let i = 0; i < 20; i++) {
     await page.waitForFunction(() => globalThis.graphView?.idle());
-    await page.evaluate(() => new Promise(done => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(done))));
-    if (await page.evaluate(() => globalThis.graphView.idle())) return;
+    const still = await page.evaluate(() => new Promise(done => {
+      const layer = () => globalThis.document.querySelector('.card-layer')?.style.transform;
+      const before = layer();
+      const frame = n => globalThis.requestAnimationFrame(() => n > 1 ? frame(n - 1) : done(layer() === before));
+      frame(3);
+    }));
+    if (still && await page.evaluate(() => globalThis.graphView.idle())) return;
   }
   throw new Error('Camera did not settle');
 }
@@ -22,6 +28,33 @@ function near(actual, expected, message) {
   }
 }
 
+// Where the focused control is: inside the canvas, and receiving the pointer there.
+function focusedInView(page) {
+  return page.evaluate(() => {
+    const focused = globalThis.document.activeElement;
+    const box = focused.getBoundingClientRect();
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    const inside = box.left >= canvas.left - 0.5 && box.right <= canvas.right + 0.5 && box.top >= canvas.top - 0.5 && box.bottom <= canvas.bottom + 0.5;
+    const hit = globalThis.document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return { inside, hit: focused.contains(hit), label: focused.getAttribute('aria-label') ?? focused.textContent };
+  });
+}
+
+// A control activated in place keeps focus while its card changes around it; it must stay in view within a few
+// frames of the change, and once everything has settled, without tabbing away.
+async function staysInView(page, name, label) {
+  await page.waitForFunction(text => globalThis.document.activeElement?.textContent === text, label);
+  let result;
+  for (let frame = 0; frame < 8; frame++) {
+    await page.evaluate(() => new Promise(done => globalThis.requestAnimationFrame(done)));
+    result = await focusedInView(page);
+    if (result.inside && result.hit) break;
+  }
+  assert.deepEqual(result, { inside: true, hit: true, label }, `${name}: "${label}" left the canvas when activated`);
+  await idle(page);
+  assert.deepEqual(await focusedInView(page), { inside: true, hit: true, label }, `${name}: "${label}" left the canvas once settled`);
+}
+
 // Tabs through every control of a card; each must be brought inside the canvas and receive the pointer there.
 async function tabThrough(page, card, name) {
   await card.getByRole('button', { name, exact: true }).focus();
@@ -30,14 +63,7 @@ async function tabThrough(page, card, name) {
     await page.keyboard.press('Tab');
     if (!await card.evaluate(el => el.contains(globalThis.document.activeElement))) break;
     await idle(page);
-    const result = await page.evaluate(() => {
-      const focused = globalThis.document.activeElement;
-      const box = focused.getBoundingClientRect();
-      const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
-      const inside = box.left >= canvas.left - 0.5 && box.right <= canvas.right + 0.5 && box.top >= canvas.top - 0.5 && box.bottom <= canvas.bottom + 0.5;
-      const hit = globalThis.document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-      return { inside, hit: focused.contains(hit), label: focused.getAttribute('aria-label') ?? focused.textContent };
-    });
+    const result = await focusedInView(page);
     assert.ok(result.inside, `${name}: "${result.label}" is focused outside the canvas`);
     assert.ok(result.hit, `${name}: "${result.label}" is covered where it is shown`);
   }
@@ -91,6 +117,11 @@ async function checkKeyboardReach(page, url, small) {
   await activate(page, maria, 'María García', /more$/);
   await maria.locator('.field-list').waitFor();
   await maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ }).waitFor();
+  await staysInView(page, 'María García', 'Show fewer fields');
+  await activate(page, maria, 'María García', /^Collapse$/);
+  await staysInView(page, 'María García', 'Expand');
+  await page.keyboard.press('Enter');
+  await staysInView(page, 'María García', 'Collapse');
   controls.push(await tabThrough(page, maria, 'María García'));
   await activate(page, maria, 'María García', /^Orders/);
   const group = page.getByRole('article', { name: '300 orders', exact: true });
@@ -123,6 +154,39 @@ async function checkKeyboardReach(page, url, small) {
 
 // A camera move made after a control gains keyboard focus wins over bringing that control into view.
 async function checkRevealYieldsToCamera(page, url) {
+  const { row } = await narrowFixture(page, url);
+  await row.getByRole('button', { name: '0', exact: true }).press('Enter');
+  await idle(page);
+  const close = row.getByRole('button', { name: 'Close' });
+  // A jump, then an animation like the app's own camera moves, each started right after focus; and a jump made as an
+  // animation under way at focus completes.
+  const cases = [[{ x: 0.75, y: 0.5, ratio: 0.5 }, 'jump'], [{ x: 0.5, y: 0.75, ratio: 0.5 }, 'animate'], [{ x: 0.5, y: 0.75, ratio: 0.5 }, 'after']];
+  for (const [target, kind] of cases) {
+    await close.evaluate(el => el.blur());
+    await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 0.5 }));
+    await idle(page);
+    const after = await close.evaluate(async (el, { target, kind }) => {
+      const camera = globalThis.cardFixture.renderer.getCamera();
+      if (kind === 'after') {
+        const done = camera.animate({ x: 0.52, y: 0.5, ratio: 0.5 }, { duration: 1 });
+        el.focus();
+        await done;
+        camera.setState(target);
+      } else {
+        el.focus();
+        if (kind === 'animate') await camera.animate(target, { duration: 300 });
+        else camera.setState(target);
+      }
+      for (let i = 0; i < 6; i++) await new Promise(done => globalThis.requestAnimationFrame(done));
+      const { x, y, ratio } = camera.getState();
+      return { visible: el.matches(':focus-visible'), x, y, ratio };
+    }, { target, kind });
+    assert.deepEqual(after, { visible: true, ...target }, `the reveal overwrote a camera move (${kind})`);
+  }
+}
+
+// Opens the narrow fixture with row "0" as a full card in a 320×320 canvas, nothing selected.
+async function narrowFixture(page, url) {
   await page.goto(`${url}?graph-stress&tiers=narrow`);
   await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
   await page.waitForFunction(() => globalThis.cardFixture?.renderer.getDimensions().width === 320);
@@ -131,25 +195,71 @@ async function checkRevealYieldsToCamera(page, url) {
   await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().setState({ x: 0.5, y: 0.55, ratio: 0.5 }));
   const row = page.getByRole('article', { name: '0', exact: true });
   await row.getByRole('button', { name: 'Collapse' }).waitFor();
-  await row.getByRole('button', { name: '0', exact: true }).press('Enter');
-  await idle(page);
-  const close = row.getByRole('button', { name: 'Close' });
-  // A jump, then an animation like the app's own camera moves, each started right after focus.
-  for (const [target, animate] of [[{ x: 0.75, y: 0.5, ratio: 0.5 }, false], [{ x: 0.5, y: 0.75, ratio: 0.5 }, true]]) {
-    await close.evaluate(el => el.blur());
-    await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 0.5 }));
+  const id = await row.evaluate(el => el.closest('[data-card-id]').dataset.cardId);
+  return { row, id };
+}
+
+// A focused control stays in view when its card grows around it without a focus change, as when an answer arrives,
+// and when a key activates it after the user moved the camera; a camera move made after the last key wins.
+async function checkRevealFollowsResize(page, url) {
+  for (const variant of ['answer', 'user moved', 'key after user move']) {
+    const { row, id } = await narrowFixture(page, url);
+    await page.evaluate(cardId => globalThis.cardFixture.store.toggleCollapsed(cardId), id);
+    await row.getByRole('button', { name: 'Expand' }).waitFor();
     await idle(page);
-    const after = await close.evaluate(async (el, { target, animate }) => {
+    // Put the collapsed card's actions just above the canvas bottom, then reach one from the keyboard.
+    const name = variant === 'answer' ? 'Close' : 'Expand';
+    const [box, canvas] = [await row.getByRole('button', { name }).boundingBox(), await page.getByTestId('graph-canvas').boundingBox()];
+    await page.evaluate(dy => {
+      const { renderer } = globalThis.cardFixture;
+      const { width, height } = renderer.getDimensions();
+      renderer.getCamera().setState(renderer.viewportToFramedGraph({ x: width / 2, y: height / 2 - dy }));
+    }, canvas.y + canvas.height - 12 - (box.y + box.height));
+    await idle(page);
+    await row.getByRole('button', { name: '0', exact: true }).focus();
+    await page.keyboard.press('Tab');
+    if (name === 'Close') await page.keyboard.press('Tab');
+    await idle(page);
+    assert.deepEqual(await focusedInView(page), { inside: true, hit: true, label: name }, `${variant}: ${name} before the card grew`);
+    if (variant !== 'answer') await page.evaluate(() => {
       const camera = globalThis.cardFixture.renderer.getCamera();
-      el.focus();
-      if (animate) await camera.animate(target, { duration: 300 });
-      else camera.setState(target);
-      for (let i = 0; i < 6; i++) await new Promise(done => globalThis.requestAnimationFrame(done));
-      const { x, y, ratio } = camera.getState();
-      return { visible: el.matches(':focus-visible'), x, y, ratio };
-    }, { target, animate });
-    assert.deepEqual(after, { visible: true, ...target }, animate ? 'after an animation' : 'after a jump');
+      camera.setState({ ...camera.getState(), x: camera.getState().x + 0.01 });
+    });
+    const before = await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().getState());
+    if (variant === 'key after user move') await page.keyboard.press('Enter');
+    else await page.evaluate(cardId => globalThis.cardFixture.store.toggleCollapsed(cardId), id);
+    await row.getByRole('button', { name: 'Collapse' }).waitFor();
+    await idle(page);
+    const after = await page.evaluate(() => globalThis.cardFixture.renderer.getCamera().getState());
+    if (variant === 'user moved') {
+      assert.deepEqual(after, before, 'a resize overwrote the camera move the user made');
+      continue;
+    }
+    const label = name === 'Close' ? 'Close' : 'Collapse';
+    assert.deepEqual(await focusedInView(page), { inside: true, hit: true, label }, `${variant}: ${label} after the card grew around it`);
+    assert.notEqual(after.y, before.y, `${variant}: the card grew without moving ${label} past the canvas edge, so this proves nothing`);
   }
+}
+
+// A card with many relations: every one is reachable from the keyboard in a 320×320 canvas, and the card is culled
+// as usual once it no longer holds focus.
+async function checkLongRelationList(page, url) {
+  const { row, id } = await narrowFixture(page, url);
+  const count = 60;
+  await page.evaluate(({ cardId, count }) => globalThis.cardFixture.store.update(cardId, 'row', { relations: { status: 'ready',
+    groups: Array.from({ length: count }, (_, i) => ({ relation: `r${i}`, direction: 'outgoing', target_entity: `Target ${i}`, count: 5 })) } }),
+    { cardId: id, count });
+  await row.getByRole('button', { name: /^Target 59/ }).waitFor();
+  const visited = await tabThrough(page, row, '0');
+  assert.ok(visited >= count + 3, `tabbed through ${visited} controls of a card with ${count} relations`);
+  await page.evaluate(() => globalThis.document.activeElement?.blur());
+  await page.evaluate(() => {
+    const camera = globalThis.cardFixture.renderer.getCamera();
+    camera.setState({ ...camera.getState(), x: camera.getState().x + 0.001 });
+  });
+  await idle(page);
+  assert.equal(await row.count(), 0, 'the tall card stayed mounted far past the canvas once it lost focus');
+  console.log(`Long relation list: ${visited} controls reached in a 320×320 canvas`);
 }
 
 export async function checkRelations(page, url, shots) {
@@ -253,5 +363,7 @@ export async function checkRelations(page, url, shots) {
   await checkKeyboardReach(page, url, false);
   await checkKeyboardReach(page, url, true);
   await checkRevealYieldsToCamera(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, reveal yields to camera jumps and animations passed');
+  await checkRevealFollowsResize(page, url);
+  await checkLongRelationList(page, url);
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, reveal on card resize, a 60-relation card and reveal yielding to camera moves passed');
 }

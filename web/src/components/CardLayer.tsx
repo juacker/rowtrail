@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import type { CameraState } from 'sigma/types';
 import type { Schema } from '../api';
 import type { mountGraph } from '../graph/renderer';
 import { cardBudget, cardTier, type Tier } from '../graph/card-tier';
@@ -59,17 +60,18 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const pad = tier === 'card' ? 108 : 40;
         const padTop = tier === 'card' ? cardOverhang : pad;
         const ids = new Set<string>();
-        const add = (id?: string | null) => {
+        const add = (id?: string | null, focused?: Element) => {
           if (!id || ids.has(id) || !store.graph.hasNode(id) || cards.length >= cardBudget) return;
           const node = store.graph.getNodeAttributes(id);
           const point = renderer.graphToViewport(node);
-          if (point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad) return;
+          if ((point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad) && !onCanvas(focused)) return;
           ids.add(id);
           const open = node.kind === 'group' ? node.group.opened.map(row => row !== undefined && store.graph.hasNode(row)) : [];
           cards.push({ id, node: { ...node }, open, selected: id === store.selected });
         };
+        // The card holding focus stays while any of it is on the canvas, however far a tall card hangs from its node.
         const active = document.activeElement?.closest<HTMLElement>('[data-card-id]');
-        add(layer.contains(active ?? null) ? active?.dataset.cardId : null);
+        if (active && layer.contains(active)) add(active.dataset.cardId, active.firstElementChild ?? undefined);
         add(store.selected);
         const left = Math.ceil((-pad - origin.x) / spacing), right = Math.floor((width + pad - origin.x) / spacing);
         const bottom = Math.ceil((origin.y - height - pad) / spacing), top = Math.floor((origin.y + padTop) / spacing);
@@ -89,47 +91,76 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       setSnapshot(last);
       if (wasDot !== (tier === 'dot')) renderer.setSettings({ hideEdgesOnMove: tier === 'dot', renderLabels: tier === 'dot' });
     };
+    const onCanvas = (card?: Element) => {
+      if (!card) return false;
+      const box = card.getBoundingClientRect(), canvas = renderer.getContainer().getBoundingClientRect();
+      return box.right > canvas.left && box.left < canvas.right && box.bottom > canvas.top && box.top < canvas.bottom;
+    };
     const wheel = (event: WheelEvent) => {
       if (scrollsInside(event.target, event.deltaY)) return;
       event.preventDefault();
       renderer.getCanvases().mouse?.dispatchEvent(new WheelEvent('wheel', event));
     };
-    // The canvas clips instead of scrolling, so a keyboard user needs the camera to bring the focused control into view.
+    // The canvas clips instead of scrolling, so a keyboard user needs the camera to bring the focused control into view:
+    // when it gains focus, and when its card changes size around it while it keeps focus.
+    const camera = renderer.getCamera();
     let frame = 0;
+    // The camera state that last showed the focused control; once the user moves the camera, a resize leaves it alone.
+    let shown: CameraState | null = null;
+    const same = (a: CameraState, b: CameraState) => a.x === b.x && a.y === b.y && a.ratio === b.ratio;
+    let stop = () => {};
+    const schedule = (target: HTMLElement) => {
+      stop();
+      // Waits until the browser has scrolled any list inside the card to the control, and until the camera move
+      // under way now has ended. Sigma gives each animation its own callback, kept until after its last update,
+      // so an update under any other callback is a newer move, animated or not, and wins over the reveal.
+      const move = camera.animationCallback;
+      let moved = false;
+      const watch = () => { if (move === undefined || camera.animationCallback !== move) moved = true; };
+      const reveal = () => {
+        if (!moved && target.isConnected && target === document.activeElement && (camera.isAnimated() || moving.size > 0)) {
+          frame = requestAnimationFrame(reveal);
+          return;
+        }
+        stop();
+        if (moved || !target.isConnected || target !== document.activeElement) return;
+        view.reveal(target.getBoundingClientRect());
+        shown = camera.getState();
+      };
+      camera.on('updated', watch);
+      frame = requestAnimationFrame(reveal);
+      stop = () => {
+        cancelAnimationFrame(frame);
+        camera.off('updated', watch);
+      };
+    };
+    const resized = new ResizeObserver(() => {
+      const target = document.activeElement;
+      if (!(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;
+      if (shown && !camera.isAnimated() && same(camera.getState(), shown)) schedule(target);
+    });
     const focusin = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
-      // Once the browser has scrolled any list inside the card to the control, and the camera move under way
-      // when focus arrived has ended. Any newer camera move, animated or not, wins over the reveal.
-      const camera = renderer.getCamera();
-      // Sigma gives each animation its own callback, so it identifies the move.
-      let move = camera.animationCallback;
-      let view0 = camera.getState();
-      const reveal = () => {
-        if (!target.isConnected || target !== document.activeElement) return;
-        if (camera.isAnimated()) {
-          if (camera.animationCallback === move) frame = requestAnimationFrame(reveal);
-          return;
-        }
-        const now = camera.getState();
-        if (move !== undefined) {
-          move = undefined;
-          view0 = now;
-        } else if (now.x !== view0.x || now.y !== view0.y || now.ratio !== view0.ratio) return;
-        if (moving.size > 0) frame = requestAnimationFrame(reveal);
-        else view.reveal(target.getBoundingClientRect());
-      };
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(reveal);
+      shown = null;
+      resized.disconnect();
+      const card = target.closest('article');
+      if (card) resized.observe(card);
+      schedule(target);
     };
+    // A key pressed on the focused control may change its card; keep the control in view from where the camera is now.
+    const keydown = () => { if (!camera.isAnimated()) shown = camera.getState(); };
     layer.addEventListener('wheel', wheel, { passive: false });
     layer.addEventListener('focusin', focusin);
+    layer.addEventListener('keydown', keydown);
     renderer.on('afterRender', draw);
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
       layer.removeEventListener('focusin', focusin);
-      cancelAnimationFrame(frame);
+      layer.removeEventListener('keydown', keydown);
+      resized.disconnect();
+      stop();
       renderer.off('afterRender', draw);
     };
   }, [store, view]);
