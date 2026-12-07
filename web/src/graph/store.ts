@@ -34,8 +34,8 @@ export type CanvasNode = RowNode | GroupNode;
 export function nodeEntity(node: CanvasNode) { return node.kind === 'row' ? node.row.entity : node.group.entity; }
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
 /**
- * `keepCards` zooms out no further than cards still show at least as chips, so a keyboard user keeps a target; it marks
- * a fit a keyboard relation open started, which a press on the canvas ends.
+ * `keepCards` marks a camera move that a keyboard relation open started, which a press on the canvas ends; a fit it
+ * marks zooms out no further than cards still show at least as chips, so a keyboard user keeps a target.
  */
 export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean }
 type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
@@ -125,8 +125,8 @@ export class GraphStore {
     return nodes;
   }
 
-  /** Opens the group card for one relation of a keyed row and, with `select`, selects it. */
-  openGroup(parent: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>, select = true) {
+  /** Opens the group card for one relation of a keyed row and, unless `focus` is false, selects it with those options. */
+  openGroup(parent: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>, focus: FocusOptions | false = {}) {
     if (!this.graph.hasNode(parent)) return null;
     const id = JSON.stringify(['group', parent, group.relation, group.direction]);
     if (!this.graph.hasNode(id)) {
@@ -137,7 +137,7 @@ export class GraphStore {
       this.connect(parent, id, group.relation, group.relationKind, group.direction);
       this.emit({ type: 'content' });
     }
-    if (select) this.select(id, { preserveZoom: true });
+    if (focus) this.select(id, { ...focus, preserveZoom: true });
     return id;
   }
 

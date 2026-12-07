@@ -50,10 +50,11 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
   }
 
   /**
-   * Up to 25 rows open as connected cards, framed by `view`; more, or an unknown count, open a group card. A response
-   * that arrives once `current` is false, after a newer user action, adds its rows without moving the camera or selection.
+   * Up to 25 rows open as connected cards, framed by `view`; more, or an unknown count, open a group card, selected with
+   * `view`. A response that arrives once `current` is false, after a newer user action, adds its rows without moving the
+   * camera or selection; one that grows into a group selects it only while `follows`, as focus can follow to it.
    */
-  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation, view: FocusOptions = {}, current = () => true) {
+  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation, view: FocusOptions = {}, current = () => true, follows = current) {
     const card = node(id);
     if (card?.kind !== 'row' || card.row.key === null || card.opening !== undefined) return;
     const { instance } = card;
@@ -62,7 +63,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     const common = { source, relation: group.relation, relationKind: kind, direction: group.direction, entity: group.target_entity, entityLabel };
     if (group.count < 0 || group.count > pageSize) {
       if (!admit(group.target_entity)) return;
-      const groupId = store.openGroup(id, { ...common, total: group.count, rows: [] });
+      const groupId = store.openGroup(id, { ...common, total: group.count, rows: [] }, view);
       const opened = groupId === null ? undefined : node(groupId);
       // Reopening keeps the pages already loaded; only an empty group fetches its first page.
       if (groupId !== null && opened?.kind === 'group' && opened.group.rows.length === 0) await loadMore(groupId);
@@ -74,12 +75,11 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
       if (!live(id, 'row', instance)) return;
       store.update<RowNode>(id, 'row', { opening: undefined });
       if (!admit(group.target_entity)) return;
-      const follow = current();
       if (total < 0 || total > pageSize) {
         // The count changed since it was read: page the relation instead of dropping rows.
-        store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize }, follow);
+        store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize }, follows() && view);
       } else {
-        store.addRelated(id, { id: group.relation, kind }, group.direction, rows, follow && view);
+        store.addRelated(id, { id: group.relation, kind }, group.direction, rows, current() && view);
       }
     } catch (error) {
       if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { opening: undefined, openError: describe(error) });
@@ -110,14 +110,14 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     store.update<GroupNode>(groupId, 'group', groupPatch(patch));
   }
 
-  /** Opens one row of a group as its own card, or selects it if it is already open. */
-  function openGroupRow(groupId: string, index: number) {
+  /** Opens one row of a group as its own card, or selects it if it is already open, with `view`. */
+  function openGroupRow(groupId: string, index: number, view: FocusOptions = {}) {
     const card = node(groupId);
     if (card?.kind !== 'group') return;
     const { group } = card;
     const open = group.opened[index];
     if (open !== undefined && store.graph.hasNode(open)) {
-      store.select(open, { preserveZoom: true });
+      store.select(open, { ...view, preserveZoom: true });
       return;
     }
     const target = group.rows[index];
@@ -127,7 +127,7 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     const opened = [...group.opened];
     opened[index] = id;
     store.update<GroupNode>(groupId, 'group', { group: { ...group, opened } });
-    store.select(id, { preserveZoom: true });
+    store.select(id, { ...view, preserveZoom: true });
   }
 
   return { relations, openRelation, loadMore, openGroupRow };

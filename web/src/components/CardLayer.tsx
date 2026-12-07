@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 import type { CameraState } from 'sigma/types';
 import type { Schema } from '../api';
 import type { mountGraph } from '../graph/renderer';
-import { cardBudget, cardTier, type Tier } from '../graph/card-tier';
+import { cardBudget, cardSpacing, cardTier, chipSpacing, type Tier } from '../graph/card-tier';
 import type { Explorer } from '../graph/explore';
 import { minimumSpacing, type CanvasNode, type GraphStore, type RowNode } from '../graph/store';
 import { createFocusHandoff, type FocusHandoff } from './card-focus';
@@ -128,8 +128,11 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     let shown: CameraState | null = null;
     const same = (a: CameraState, b: CameraState) => a.x === b.x && a.y === b.y && a.ratio === b.ratio;
     let stop = () => {};
-    /** Brings the control `pick` returns into view once the camera and the cards have settled; `after` runs then. */
-    const schedule = (pick: () => HTMLElement | null, after?: () => void) => {
+    /**
+     * Brings the control `pick` returns into view once the camera and the cards have settled; `after` runs then. With
+     * `hold`, a camera move that replaces the one under way is waited for too, and `pick` decides whether to reveal.
+     */
+    const schedule = (pick: () => HTMLElement | null, after?: () => void, hold = false) => {
       stop();
       // Waits until the browser has scrolled any list inside the card to the control, and until the camera move
       // under way now has ended and the cards are drawn where it ended, in the DOM. Sigma gives each animation its own callback,
@@ -145,7 +148,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         after?.();
       };
       const reveal = () => {
-        const target = moved ? null : pick();
+        const target = moved && !hold ? null : pick();
         const settled = !camera.isAnimated() && moving.size === 0 && same(camera.getState(), drawn)
           && (sent === null || committed.current === sent);
         if (target && !settled) {
@@ -167,13 +170,24 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       return held !== undefined && target.closest<HTMLElement>('[data-card-id]')?.dataset.cardId === held;
     };
     const focused = (target: HTMLElement) => () => target.isConnected && target === document.activeElement ? target : null;
-    // After an action from the keyboard that selected no card, such as rows opened in place: the control focused in the
-    // held card once the camera has fitted the new rows, the opener or, when the opener went away, the card's title.
+    // After an action from the keyboard that left focus in the held card, such as rows opened in place: the control
+    // focused there once the camera has settled, the opener or, when the opener went away, the card's title. Input that
+    // moves the camera, other than selecting the held card, ends the action and so the reveal.
     const stay = (live: () => boolean, done: () => void) => {
       schedule(() => {
         const target = document.activeElement;
         return live() && target instanceof HTMLElement && waiting(target) ? target : null;
-      }, done);
+      }, done, true);
+    };
+    // A canvas that shrinks while a card holds keyboard focus, as when a selection changes the details panel on a
+    // phone, would show the cards smaller, as chips or dots, and could remove that card with focus: the camera zooms
+    // in to keep the cards as they were.
+    const keepTier = () => {
+      const target = document.activeElement;
+      if (last.tier === 'dot' || !(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;
+      const spacing = view.spacing(camera.getState());
+      const entry = last.tier === 'card' ? cardSpacing : chipSpacing;
+      if (cardTier(spacing, last.tier) !== last.tier && spacing < entry) view.rescale(spacing / entry);
     };
     let observed: Element | null = null;
     const observe = (target: Element) => {
@@ -204,6 +218,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     layer.addEventListener('wheel', wheel, { passive: false });
     layer.addEventListener('focusin', focusin);
     layer.addEventListener('keydown', keydown);
+    renderer.on('resize', keepTier);
     renderer.on('afterRender', draw);
     renderer.scheduleRender();
     return () => {
@@ -212,6 +227,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       layer.removeEventListener('keydown', keydown);
       resized.disconnect();
       stop();
+      renderer.off('resize', keepTier);
       renderer.off('afterRender', draw);
       focus.dispose();
       handoff.current = null;
@@ -221,9 +237,9 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     committed.current = snapshot;
     handoff.current?.rendered();
   }, [snapshot]);
-  function opening(action: (current: () => boolean) => unknown, byPointer: boolean) {
+  function opening(action: (current: () => boolean, follows: () => boolean) => unknown, byPointer: boolean) {
     if (handoff.current) handoff.current.run(action, byPointer);
-    else void action(() => true);
+    else void action(() => true, () => true);
   }
   function close(id: string) {
     const layer = host.current;
@@ -245,7 +261,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
     if (node.kind === 'group') {
       return <GroupCard node={node} index={index} open={open} full={full} selected={selected} actions={{
-        ...common, more: () => void explorer?.loadMore(id), open: (row, byPointer) => { opening(() => explorer?.openGroupRow(id, row), byPointer); },
+        ...common, more: () => void explorer?.loadMore(id), open: (row, byPointer) => { opening(() => explorer?.openGroupRow(id, row, byPointer ? {} : { keepCards: true }), byPointer); },
       }} />;
     }
     const relations = () => { explorer?.relations(id).catch(() => undefined); };
@@ -262,7 +278,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
         const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
         // Fitting the new rows must not leave a keyboard user with no card to focus.
-        opening(current => explorer?.openRelation(id, { group, kind, entityLabel: target }, byPointer ? {} : { keepCards: true }, current), byPointer);
+        opening((current, follows) => explorer?.openRelation(id, { group, kind, entityLabel: target }, byPointer ? {} : { keepCards: true }, current, follows), byPointer);
       },
     }} />;
   }

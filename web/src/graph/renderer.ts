@@ -1,5 +1,6 @@
 import Sigma from 'sigma';
 import { NodePointProgram } from 'sigma/rendering';
+import type { CameraState } from 'sigma/types';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
 import { focusRatio } from './focus-ratio';
 import { chipSpacing } from './card-tier';
@@ -10,6 +11,7 @@ const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [nu
 const normalize = createNormalizationFunction(frame);
 const duration = 320;
 const revealMargin = 8;
+interface Target { x: number; y: number; ratio: number }
 
 /** How far a span must shift to fit between `min` and `max`; a span too long to fit aligns its start. */
 function overflow(start: number, end: number, min: number, max: number) {
@@ -47,11 +49,12 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   renderer.on('clickNode', ({ node }) => store.select(node));
   renderer.on('enterNode', ({ node }) => store.hover(node));
   renderer.on('leaveNode', () => store.hover(null));
-  // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends a fit that
-  // a keyboard relation open started (`keepCards`), replacing it as any newer animation does; other animations keep
-  // Sigma's behaviour. No pan boundaries are set, so the empty target leaves the camera be.
-  let keyboardFit: (() => void) | null = null;
-  const hold = () => { if (keyboardFit) void renderer.getCamera().animate({}, { duration: 1 }); };
+  // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends a camera
+  // move that a keyboard relation open started (`keepCards`), its fit or the move to the card it selects, replacing it
+  // as any newer animation does; other animations keep Sigma's behaviour. No pan boundaries are set, so the empty
+  // target leaves the camera be.
+  let active: { state: Target; until: number; keyboard: boolean; done: () => void } | null = null;
+  const hold = () => { if (active?.keyboard) void renderer.getCamera().animate({}, { duration: 1 }); };
   renderer.getMouseCaptor().on('mousedown', hold);
   renderer.getTouchCaptor().on('touchdown', hold);
 
@@ -96,16 +99,29 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     const camera = renderer.getCamera();
     let ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
-    if (event.keepCards) {
-      // On-screen spacing shrinks in proportion as the ratio grows.
-      const spacing = renderer.graphToViewport({ x: minimumSpacing, y: 0 }).x - renderer.graphToViewport({ x: 0, y: 0 }).x;
-      ratio = Math.min(ratio, Math.max(camera.ratio, camera.ratio * spacing / chipSpacing));
-    }
-    // Sigma calls an animation's callback when it ends or a newer one replaces it, which ends the keyboard ownership.
-    const done = () => { if (keyboardFit === done) keyboardFit = null; };
-    camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' }, done);
-    keyboardFit = event.keepCards ? done : null;
+    // On-screen spacing shrinks in proportion as the ratio grows.
+    if (event.keepCards) ratio = Math.min(ratio, Math.max(camera.ratio, camera.ratio * spacing(camera.getState()) / chipSpacing));
+    animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, motion.matches ? 1 : duration, event.keepCards === true);
   });
+
+  /** On-screen distance between neighbouring grid cells for a camera state, at the canvas's current size. */
+  function spacing(cameraState: CameraState) {
+    return renderer.graphToViewport({ x: minimumSpacing, y: 0 }, { cameraState }).x - renderer.graphToViewport({ x: 0, y: 0 }, { cameraState }).x;
+  }
+  // Sigma calls an animation's callback when it ends or a newer one replaces it, which ends its ownership.
+  function animate(state: Target, ms: number, keyboard: boolean) {
+    const done = () => { if (active?.done === done) active = null; };
+    renderer.getCamera().animate(state, { duration: ms, easing: 'cubicOut' }, done);
+    active = { state, until: Date.now() + ms, keyboard, done };
+  }
+  /** Scales the zoom ratio, and the target of a camera move of ours under way; a pointer zoom or inertia keeps the camera. */
+  function rescale(factor: number) {
+    const camera = renderer.getCamera();
+    const running = active;
+    if (camera.isAnimated() && !running) return;
+    camera.setState({ ratio: camera.ratio * factor });
+    if (running) animate({ ...running.state, ratio: running.state.ratio * factor }, Math.max(1, running.until - Date.now()), running.keyboard);
+  }
   if (store.selected) store.focus(store.selected);
 
   /** Pans just enough to bring a rectangle on screen, such as a focused control of a card that hangs past the edge. */
@@ -119,7 +135,8 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.getCamera().setState(renderer.viewportToFramedGraph({ x: width / 2 + dx, y: height / 2 + dy }));
   }
   const idle = () => !renderer.getCamera().isAnimated() && moving.size === 0;
-  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle, camera: () => renderer.getCamera(), nodes: () => graph.order } });
+  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle, camera: () => renderer.getCamera(), nodes: () => graph.order,
+    selected: () => store.selected === null ? null : graph.getNodeAttribute(store.selected, 'label') } });
   let alive = true;
   let stopStress: (() => void) | undefined;
   let probeOnly = false;
@@ -139,5 +156,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, reveal };
+  return { renderer, moving, dispose, probeOnly, reveal, spacing, rescale };
 }

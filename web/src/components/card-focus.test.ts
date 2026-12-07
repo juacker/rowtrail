@@ -2,7 +2,7 @@
 import { afterEach, expect, it } from 'vitest';
 import type { RowRef } from '../api';
 import { GraphStore } from '../graph/store';
-import { createFocusHandoff } from './card-focus';
+import { createFocusHandoff, focusTitleOnRemoval } from './card-focus';
 
 const row = (id: number): RowRef => ({ entity: 'orders', key: { id }, label: `ORD-${id}`, row: { id } });
 
@@ -252,12 +252,79 @@ it('keeps the action when focus falls back to a control Tab does not reach', () 
   handoff.dispose();
 });
 
-it('stays where a key in the opener card leaves focus once the action has chosen a card', () => {
+it('moves focus from the opener to the chosen card after a key that leaves it there', () => {
   const { store, handoff, destination, mount, opener } = setup();
   handoff.run(() => store.select(destination), false);
+  opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true }));
+  const { title } = mount(destination);
+  handoff.rendered();
+  expect(document.activeElement).toBe(title);
+  expect(handoff.holding()).toBeUndefined();
+  handoff.dispose();
+});
+
+it('keeps focus that Tab moved within the opener card, and holds that card, once the action has chosen another card', () => {
+  const { store, handoff, source, destination, mount, anchor, opener, stays } = setup();
+  handoff.run(() => store.select(destination), false);
   opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  const reached = anchor.querySelector<HTMLElement>('.row-title')!;
+  reached.focus();
   mount(destination);
   handoff.rendered();
-  expect(document.activeElement).toBe(opener);
+  expect(document.activeElement).toBe(reached);
+  expect(stays).toHaveLength(1);
+  expect(stays[0]!.live()).toBe(true);
+  expect(handoff.holding()).toBe(source);
+  handoff.dispose();
+});
+
+it('keeps holding the opener card when the user selects it once the action stays or has chosen a card', async () => {
+  const { store, handoff, source, destination, stays } = setup();
+  handoff.run(() => Promise.resolve(), false);
+  await tick();
+  store.select(source);
+  expect(stays).toHaveLength(1);
+  expect(stays[0]!.live()).toBe(true);
+  expect(handoff.holding()).toBe(source);
+  store.select(destination);
+  expect(stays[0]!.live()).toBe(false);
+  handoff.run(() => store.select(destination), false);
+  store.select(source);
+  expect(stays).toHaveLength(2);
+  expect(stays[1]!.live()).toBe(true);
+  expect(handoff.holding()).toBe(source);
+  handoff.dispose();
+});
+
+it('tells a keyboard action focus would not follow once it moved to another control of the opener card', () => {
+  const { handoff, anchor } = setup();
+  let current!: () => boolean;
+  let follows!: () => boolean;
+  handoff.run((check, follow) => { current = check; follows = follow; return new Promise(() => undefined); }, false);
+  expect(follows()).toBe(true);
+  anchor.querySelector<HTMLElement>('.row-title')!.focus();
+  expect(current()).toBe(true);
+  expect(follows()).toBe(false);
+  handoff.dispose();
+});
+
+it.each([['follows to the chosen card', false], ['stays on the title after a Tab in that card', true]])('when the opener goes away and focus falls to its card title, focus %s', (_, tabbed) => {
+  const { store, handoff, destination, mount, anchor, opener, stays } = setup();
+  handoff.run(() => store.select(destination), false);
+  const sourceTitle = anchor.querySelector<HTMLElement>('.row-title')!;
+  let part = opener;
+  if (tabbed) {
+    part = document.createElement('button');
+    anchor.querySelector('article')!.append(part);
+    part.focus();
+  }
+  focusTitleOnRemoval(part)!();
+  part.remove();
+  opener.remove();
+  expect(document.activeElement).toBe(sourceTitle);
+  const { title } = mount(destination);
+  handoff.rendered();
+  expect(document.activeElement).toBe(tabbed ? sourceTitle : title);
+  expect(stays).toHaveLength(tabbed ? 1 : 0);
   handoff.dispose();
 });

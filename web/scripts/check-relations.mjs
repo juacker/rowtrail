@@ -512,8 +512,9 @@ async function checkLateResponse(page, url) {
   });
 }
 
-// Keys pressed while a relation opened with Enter on Juan Pérez's expanded card is loading ('request') or as the camera
-// starts fitting its rows ('fit'), with the page clock paused so they land there. A key that leaves focus in Juan's
+// Keys pressed while a relation opened with Enter on Juan Pérez's expanded card is loading ('request'), as the camera
+// starts fitting its rows ('fit'), or once the fit has turned the card into a chip and focus fell from the opener to
+// Juan's title ('title'), or two frames into the fit ('mid'), with the page clock paused so they land there. A key that leaves focus in Juan's
 // card, such as Shift, Enter on the busy opener or Tab to another of its controls, keeps the open under way: the camera
 // fits the rows, then focus is on the control the keys reached, or on Juan's title when that control went away, in view
 // and receiving the pointer there. Tab out of Juan's card during the request wins: focus stays where Tab took it, and
@@ -541,12 +542,21 @@ async function checkKeysDuringOpen(page, url, { viewport, relation, keys, when }
     let reached;
     try {
       await tab.keyboard.press('Enter');
-      if (when === 'fit') {
+      if (when !== 'request') {
         for (let i = 0; !await tab.evaluate(() => globalThis.graphView.camera().isAnimated()); i++) {
           assert.ok(i < 200, `${name}: the camera never started fitting the rows`);
           await tab.clock.runFor(16);
         }
-      } else {
+      }
+      if (when === 'title') {
+        for (let i = 0; !await tab.evaluate(() => globalThis.document.activeElement.matches('.row-title')); i++) {
+          assert.ok(i < 40 && await tab.evaluate(() => globalThis.graphView.camera().isAnimated()), `${name}: focus did not fall to Juan's title during the fit`);
+          await tab.clock.runFor(8);
+        }
+      } else if (when === 'mid') {
+        await tab.clock.runFor(32);
+        assert.ok(await tab.evaluate(() => globalThis.document.activeElement.matches('.relation-button')), `${name}: the opener went away before the keys`);
+      } else if (when === 'request') {
         assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes, `${name}: the response was not held`);
       }
       for (const key of keys) await tab.keyboard.press(key);
@@ -566,16 +576,228 @@ async function checkKeysDuringOpen(page, url, { viewport, relation, keys, when }
       return { card: el.closest('article')?.getAttribute('aria-label') ?? null, reached: el.dataset.reached !== undefined,
         title: el.classList.contains('row-title'), gone: !globalThis.document.querySelector('[data-reached]'), text: el.textContent.slice(0, 30) };
     });
-    assert.equal(await tab.evaluate(() => globalThis.fitted), reached.card === 'Juan Pérez' || when === 'fit',
+    assert.equal(await tab.evaluate(() => globalThis.fitted), reached.card === 'Juan Pérez' || when !== 'request',
       `${name}: the camera ${reached.card === 'Juan Pérez' ? 'did not fit' : 'fitted'} the rows`);
     if (reached.card === 'Juan Pérez') {
       assert.ok(focus.card === 'Juan Pérez' && (focus.reached || (focus.gone && focus.title)),
         `${name}: focus is on "${focus.text}" in ${focus.card}, not on "${reached.text}" or Juan's title`);
       const result = await focusedInView(tab);
       assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
+      // The cards are drawn at the camera's grid spacing, 4 graph units of 64 px each; a keyboard fit keeps chips.
+      const spacing = await tab.evaluate(() => new globalThis.DOMMatrix(globalThis.document.querySelector('.card-layer').style.transform).a * 256);
+      assert.ok(spacing >= 88 - 1e-6, `${name}: the fit zoomed out to a ${spacing.toFixed(2)} px grid, past the chips' 88 px`);
     } else {
       assert.ok(focus.reached, `${name}: focus moved from "${reached.text}" in ${reached.card} to "${focus.text}" in ${focus.card}`);
     }
+  });
+}
+
+// Opens María García from her account by keyboard and shows all her fields, which loads her relations; with `group`,
+// also opens her 300 orders as a group card by keyboard and waits for its first page.
+async function openMaria(page, url, group = false) {
+  await page.goto(url);
+  await page.getByRole('searchbox').fill('maria.garcia@example.com');
+  await page.getByRole('searchbox').press('Enter');
+  await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+  const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
+  await zoomTo(page, account, 'maria.garcia@example.com');
+  await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
+  await activate(page, account, 'maria.garcia@example.com', /^Users/);
+  const maria = page.getByRole('article', { name: 'María García', exact: true });
+  await maria.waitFor({ state: 'attached', timeout: 5000 });
+  await zoomTo(page, maria, 'María García');
+  await activate(page, maria, 'María García', /more$/);
+  await maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ }).waitFor();
+  await idle(page);
+  if (!group) return { card: maria, name: 'María García', opener: /^Orders/ };
+  await activate(page, maria, 'María García', /^Orders/);
+  await focusFollows(page, 'opening 300 orders', '300 orders');
+  const orders = page.getByRole('article', { name: '300 orders', exact: true });
+  await zoomTo(page, orders, '300 orders');
+  await orders.getByRole('status').filter({ hasText: 'Showing 25 of 300' }).waitFor();
+  return { card: orders, name: '300 orders', opener: /^ORD-000001/ };
+}
+
+// A drag during the camera move to the group card that Orders on María García's card opens, or to the row ORD-000001
+// of that group opens (`target`), as `dragDuringFit` describes: from the keyboard, the drag wins; from a click or tap,
+// the move keeps running as Sigma's does.
+async function checkDragDuringHandoff(page, url, { viewport, target, gesture, start = 'keyboard' }) {
+  await inOwnContext(page, viewport, gesture === 'touch', async (tab) => {
+    const name = `${viewport.join('×')}, ${target === 'row' ? '300 orders → ORD-000001' : 'María García → Orders'} with a ${gesture} drag during the move${start === 'keyboard' ? '' : ` (${start})`}`;
+    const { card, name: label, opener } = await openMaria(tab, url, target === 'row');
+    await tabTo(tab, card, label, opener);
+    await dragDuringFit(tab, name, gesture, 1, start);
+  });
+}
+
+// Keys pressed in the source card while the camera moves to the card a keyboard action selected, before focus has
+// followed there: the group card of María García's Orders, or the row ORD-000001 of that group (`target`). A key that
+// leaves focus on the opener, such as Shift, keeps the handoff: focus follows to the selected card's title. Tab to
+// another control of the source card keeps that control focused. Either way focus ends in view and receiving the
+// pointer, and the selected card stays selected.
+async function checkKeysDuringHandoff(page, url, { viewport, target, keys }) {
+  const destination = target === 'row' ? 'ORD-000001' : '300 orders';
+  const name = `${viewport.join('×')}, ${target === 'row' ? '300 orders → ORD-000001' : 'María García → Orders'} with ${keys.join('+')} during the move`;
+  await inOwnContext(page, viewport, false, async (tab) => {
+    const { card, name: label, opener } = await openMaria(tab, url, target === 'row');
+    await tabTo(tab, card, label, opener);
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    let reached;
+    try {
+      await tab.keyboard.press('Enter');
+      for (let i = 0; !await tab.evaluate(() => globalThis.graphView.camera().isAnimated()); i++) {
+        assert.ok(i < 200, `${name}: the camera never moved to ${destination}`);
+        await tab.clock.runFor(16);
+      }
+      for (const key of keys) await tab.keyboard.press(key);
+      reached = await tab.evaluate(() => {
+        const el = globalThis.document.activeElement;
+        el.dataset.reached = '';
+        return { card: el.closest('article')?.getAttribute('aria-label') ?? null, text: el.textContent.slice(0, 30), title: el.matches('.row-title') };
+      });
+      assert.equal(reached.card, label, `${name}: focus left ${label} before the keys ended`);
+      await tab.clock.runFor(3000);
+    } finally {
+      await tab.clock.resume();
+    }
+    if (keys.every(key => key === 'Shift')) {
+      await focusFollows(tab, name, destination);
+    } else {
+      await idle(tab);
+      const focus = await tab.evaluate(() => {
+        const el = globalThis.document.activeElement;
+        return { card: el.closest('article')?.getAttribute('aria-label') ?? null, reached: el.dataset.reached !== undefined, text: el.textContent.slice(0, 30) };
+      });
+      assert.ok(focus.reached, `${name}: focus moved from "${reached.text}" in ${reached.card} to "${focus.text}" in ${focus.card}`);
+      const result = await focusedInView(tab);
+      assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
+    }
+    assert.equal(await tab.evaluate(() => globalThis.graphView.selected()), destination, `${name}: ${destination} is not selected`);
+  });
+}
+
+// Juan Pérez's Orders, advertised with 2 rows, answers with 25 of 40 while the paused page clock holds the response:
+// the relation opens as a group card. With focus still on the opener, the group is selected and focus follows to its
+// title. After Tab to another control of Juan's card while the request ran, that control keeps focus in view and the
+// group is added without selecting it or moving the camera.
+async function checkGrownResponse(page, url, { viewport, tab: tabbed }) {
+  const name = `${viewport.join('×')}, Juan Pérez → Orders growing to 40 rows${tabbed ? ' after Tab during the request' : ''}`;
+  await inOwnContext(page, viewport, false, async (tab) => {
+    const juan = await openJuan(tab, url);
+    if (!await juan.and(tab.locator('.row-card')).count()) await zoomTo(tab, juan, 'Juan Pérez');
+    await tabTo(tab, juan, 'Juan Pérez', /^Orders/);
+    const count = Number((await tab.evaluate(() => globalThis.document.activeElement.textContent)).match(/(\d+)$/)[1]);
+    assert.ok(count <= 25, `${name}: Orders advertises ${count} rows`);
+    const nodes = await tab.evaluate(() => globalThis.graphView.nodes());
+    const selected = await tab.evaluate(() => globalThis.graphView.selected());
+    await tab.evaluate((nodes) => {
+      // The next related rows answer with 25 rows of 40, copies of the first; the camera records moves made after.
+      const text = globalThis.Response.prototype.text;
+      globalThis.Response.prototype.text = async function () {
+        const body = await text.call(this);
+        const parsed = JSON.parse(body || 'null');
+        if (!globalThis.grow || !Array.isArray(parsed?.rows) || !parsed.rows.length) return body;
+        globalThis.grow = false;
+        const [first] = parsed.rows;
+        const rows = Array.from({ length: 25 }, (_, i) => ({ ...first, label: `${first.label} ${i + 1}`,
+          key: Object.fromEntries(Object.entries(first.key).map(([k, v]) => [k, typeof v === 'number' ? v + 100000 + i : `${v}-${i}`])) }));
+        return JSON.stringify({ ...parsed, rows, total: 40 });
+      };
+      globalThis.grow = true;
+      const camera = globalThis.graphView.camera();
+      const animate = camera.animate.bind(camera);
+      globalThis.moved = false;
+      camera.animate = (...args) => {
+        if (globalThis.graphView.nodes() > nodes) globalThis.moved = true;
+        return animate(...args);
+      };
+    }, nodes);
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    let reached;
+    try {
+      await tab.keyboard.press('Enter');
+      assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes, `${name}: the response was not held`);
+      if (tabbed) await tab.keyboard.press('Tab');
+      reached = await tab.evaluate(() => {
+        const el = globalThis.document.activeElement;
+        el.dataset.reached = '';
+        return { card: el.closest('article')?.getAttribute('aria-label') ?? null, text: el.textContent.slice(0, 30) };
+      });
+      assert.equal(reached.card, 'Juan Pérez', `${name}: Tab left Juan's card`);
+      await tab.clock.runFor(3000);
+    } finally {
+      await tab.clock.resume();
+    }
+    await tab.waitForFunction(nodes => globalThis.graphView.nodes() === nodes + 1, nodes, { timeout: 5000 })
+      .catch(() => assert.fail(`${name}: the group card was not added`));
+    if (!tabbed) {
+      await focusFollows(tab, name, '40 orders');
+      return;
+    }
+    await idle(tab);
+    const focus = await tab.evaluate(() => {
+      const el = globalThis.document.activeElement;
+      return { card: el.closest('article')?.getAttribute('aria-label') ?? null, reached: el.dataset.reached !== undefined, text: el.textContent.slice(0, 30) };
+    });
+    assert.ok(focus.reached, `${name}: focus moved from "${reached.text}" to "${focus.text}" in ${focus.card}`);
+    const result = await focusedInView(tab);
+    assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
+    assert.equal(await tab.evaluate(() => globalThis.moved), false, `${name}: the camera moved to the group`);
+    assert.equal(await tab.evaluate(() => globalThis.graphView.selected()), selected, `${name}: the selection changed`);
+  });
+}
+
+// Enter on Juan Pérez's title after Addresses opened in place from the keyboard, once it settled ('settled') or while
+// its rows were loading ('request'): selecting Juan changes the details panel, which on a phone shrinks the canvas, and
+// focus stays on his title, on a card, in view and receiving the pointer.
+async function checkSelectSourceAfterOpen(page, url, { viewport, when }) {
+  const name = `${viewport.join('×')}, Enter on Juan Pérez's title ${when === 'settled' ? 'after' : 'while loading'} Addresses`;
+  await inOwnContext(page, viewport, false, async (tab) => {
+    const juan = await openJuan(tab, url);
+    if (!await juan.and(tab.locator('.row-card')).count()) await zoomTo(tab, juan, 'Juan Pérez');
+    await tabTo(tab, juan, 'Juan Pérez', /^Addresses/);
+    const toTitle = async () => {
+      for (let i = 0; !await tab.evaluate(() => globalThis.document.activeElement.matches('.row-title')); i++) {
+        assert.ok(i < 60 && await juan.evaluate(el => el.contains(globalThis.document.activeElement)), `${name}: Shift+Tab did not reach Juan's title`);
+        await tab.keyboard.press('Shift+Tab');
+      }
+    };
+    const height = () => tab.getByTestId('graph-canvas').evaluate(el => el.getBoundingClientRect().height);
+    let before;
+    if (when === 'settled') {
+      const nodes = await tab.evaluate(() => globalThis.graphView.nodes());
+      await tab.keyboard.press('Enter');
+      await tab.waitForFunction(nodes => globalThis.graphView.nodes() > nodes, nodes);
+      await idle(tab);
+      await toTitle();
+      before = await height();
+      await tab.keyboard.press('Enter');
+    } else {
+      await tab.clock.install();
+      await tab.clock.pauseAt(new Date(Date.now() + 1000));
+      try {
+        await tab.keyboard.press('Enter');
+        await toTitle();
+        before = await height();
+        await tab.keyboard.press('Enter');
+        await tab.clock.runFor(3000);
+      } finally {
+        await tab.clock.resume();
+      }
+    }
+    await idle(tab);
+    const after = await height();
+    console.log(`${name}: canvas ${Math.round(before)} → ${Math.round(after)} px high`);
+    assert.equal(await tab.evaluate(() => globalThis.graphView.selected()), 'Juan Pérez', `${name}: Juan is not selected`);
+    const focus = await tab.evaluate(() => {
+      const el = globalThis.document.activeElement;
+      return { card: el.closest('article')?.getAttribute('aria-label') ?? null, title: el.matches('.row-title'), tier: globalThis.document.querySelector('.card-layer').dataset.tier };
+    });
+    assert.ok(focus.card === 'Juan Pérez' && focus.title && focus.tier !== 'dot', `${name}: focus is not on Juan's title on a card: ${JSON.stringify(focus)}`);
+    const result = await focusedInView(tab);
+    assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
   });
 }
 
@@ -1009,6 +1231,20 @@ export async function checkRelations(page, url, shots) {
   await checkKeysDuringOpen(page, url, { viewport: [414, 896], relation: 'Addresses', keys: ['Shift'], when: 'fit' });
   for (const keys of [['Shift'], ['Enter'], ['Tab']]) await checkKeysDuringOpen(page, url, { viewport: [390, 844], relation: 'Addresses', keys, when: 'request' });
   await checkKeysDuringOpen(page, url, { viewport: [1440, 900], relation: 'Event log', keys: ['Tab', 'Tab', 'Tab'], when: 'request' });
+  for (const viewport of [[390, 844], [414, 896]]) await checkKeysDuringOpen(page, url, { viewport, relation: 'Addresses', keys: ['Enter'], when: 'title' });
+  await checkKeysDuringOpen(page, url, { viewport: [414, 896], relation: 'Addresses', keys: ['Enter'], when: 'mid' });
+  for (const when of ['settled', 'request']) await checkSelectSourceAfterOpen(page, url, { viewport: [414, 896], when });
+  for (const target of ['group', 'row']) {
+    for (const start of ['keyboard', 'pointer']) await checkDragDuringHandoff(page, url, { viewport: [1440, 900], target, gesture: 'mouse', start });
+  }
+  await checkDragDuringHandoff(page, url, { viewport: [390, 844], target: 'group', gesture: 'touch' });
+  for (const viewport of [[390, 844], [414, 896]]) {
+    for (const keys of [['Shift'], ['Tab']]) await checkKeysDuringHandoff(page, url, { viewport, target: 'group', keys });
+  }
+  await checkKeysDuringHandoff(page, url, { viewport: [1440, 900], target: 'group', keys: ['Shift'] });
+  for (const keys of [['Shift'], ['Tab']]) await checkKeysDuringHandoff(page, url, { viewport: [414, 896], target: 'row', keys });
+  for (const tabbed of [false, true]) await checkGrownResponse(page, url, { viewport: [1440, 900], tab: tabbed });
+  await checkGrownResponse(page, url, { viewport: [390, 844], tab: true });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);

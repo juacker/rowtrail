@@ -147,6 +147,33 @@ it.each([['direct rows', 5, 5], ['a count that grew past 25', 20, 40]])('adds a 
   }
 });
 
+it.each([[true, 'selects it with the keyboard mark'], [false, 'adds it unselected without moving the camera']])('when a count grew past 25 and focus can follow is %s, %s', async (follows) => {
+  const { store, related, explorer, id } = setup(40);
+  store.select(id);
+  let finish!: () => void;
+  related.mockImplementationOnce(({ limit = 25 }: RelatedRequest) => new Promise(resolve => { finish = () => resolve({ rows: orders(1, limit), total: 40 }); }));
+  const opening = explorer.openRelation(id, { group: { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count: 2 }, kind: 'fk', entityLabel: 'Orders' }, { keepCards: true }, () => true, () => follows);
+  const events = vi.fn();
+  store.subscribe(event => { if (event.type === 'focus' || event.type === 'selection') events(event); });
+  finish();
+  await opening;
+  const { id: groupId, group } = groupOf(store);
+  expect([group.rows.length, group.total]).toEqual([25, 40]);
+  expect(store.selected).toBe(follows ? groupId : id);
+  if (follows) expect(events).toHaveBeenCalledWith({ type: 'focus', nodes: [groupId], keepCards: true, preserveZoom: true });
+  else expect(events).not.toHaveBeenCalled();
+});
+
+it('marks the move to a group row opened from the keyboard', async () => {
+  const { store, explorer, open } = setup(40);
+  await open();
+  const { id: groupId } = groupOf(store);
+  const events = vi.fn();
+  store.subscribe(event => { if (event.type === 'focus') events(event); });
+  explorer.openGroupRow(groupId, 3, { keepCards: true });
+  expect(events).toHaveBeenCalledWith({ type: 'focus', nodes: [groupOf(store).group.opened[3]], keepCards: true, preserveZoom: true });
+});
+
 it('drops responses for a card closed while they load', async () => {
   const { store, related, id, open } = setup(5);
   let finish!: () => void;
