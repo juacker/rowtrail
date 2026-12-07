@@ -47,6 +47,11 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   renderer.on('clickNode', ({ node }) => store.select(node));
   renderer.on('enterNode', ({ node }) => store.hover(node));
   renderer.on('leaveNode', () => store.hover(null));
+  // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends the
+  // animation, replacing it as any newer one does. No pan boundaries are set, so the empty target leaves the camera be.
+  const hold = () => { if (renderer.getCamera().isAnimated()) void renderer.getCamera().animate({}, { duration: 1 }); };
+  renderer.getMouseCaptor().on('mousedown', hold);
+  renderer.getTouchCaptor().on('touchdown', hold);
 
   const moving = new Map<string, { start: number; from: Point; target: Point }>();
   let tick = 0;
@@ -109,7 +114,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.getCamera().setState(renderer.viewportToFramedGraph({ x: width / 2 + dx, y: height / 2 + dy }));
   }
   const idle = () => !renderer.getCamera().isAnimated() && moving.size === 0;
-  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle, camera: () => renderer.getCamera() } });
+  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle, camera: () => renderer.getCamera(), nodes: () => graph.order } });
   let alive = true;
   let stopStress: (() => void) | undefined;
   let probeOnly = false;

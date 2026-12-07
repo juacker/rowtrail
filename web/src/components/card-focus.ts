@@ -42,8 +42,9 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: 
   /**
    * Runs an action that may select another card. Unless a pointer click activated it, focus follows from the focused
    * control: how the control was focused does not matter, since a pointer can click a control focused by Tab.
+   * The action is passed `current`, which turns false once newer input or another selection supersedes a keyboard action.
    */
-  function run(action: () => unknown, byPointer: boolean) {
+  function run(action: (current: () => boolean) => unknown, byPointer: boolean) {
     const opener = document.activeElement;
     const armed: Pending | null = !byPointer && opener instanceof HTMLElement && layer.contains(opener)
       ? { opener, source: opener.closest<HTMLElement>('[data-card-id]')?.dataset.cardId } : null;
@@ -57,7 +58,7 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: 
       armed.staying = true;
       stay(() => pending === armed, () => { if (pending === armed) pending = null; });
     };
-    void Promise.resolve(action()).then(settle, settle);
+    void Promise.resolve(action(armed ? () => pending === armed : () => true)).then(settle, settle);
   }
 
   /** The card of a control activated from the keyboard, while focus may still return to it or stay in it. */

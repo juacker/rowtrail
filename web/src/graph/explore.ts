@@ -49,8 +49,11 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
     return request;
   }
 
-  /** Up to 25 rows open as connected cards, framed by `view`; more, or an unknown count, open a group card. */
-  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation, view: FocusOptions = {}) {
+  /**
+   * Up to 25 rows open as connected cards, framed by `view`; more, or an unknown count, open a group card. A response
+   * that arrives once `current` is false, after a newer user action, adds its rows without moving the camera or selection.
+   */
+  async function openRelation(id: string, { group, kind, entityLabel }: OpenRelation, view: FocusOptions = {}, current = () => true) {
     const card = node(id);
     if (card?.kind !== 'row' || card.row.key === null || card.opening !== undefined) return;
     const { instance } = card;
@@ -71,11 +74,12 @@ export function createExplorer(api: Pick<ApiClient, 'neighbors' | 'related'>, st
       if (!live(id, 'row', instance)) return;
       store.update<RowNode>(id, 'row', { opening: undefined });
       if (!admit(group.target_entity)) return;
+      const follow = current();
       if (total < 0 || total > pageSize) {
         // The count changed since it was read: page the relation instead of dropping rows.
-        store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize });
+        store.openGroup(id, { ...common, total, rows, done: rows.length < pageSize }, follow);
       } else {
-        store.addRelated(id, { id: group.relation, kind }, group.direction, rows, view);
+        store.addRelated(id, { id: group.relation, kind }, group.direction, rows, follow && view);
       }
     } catch (error) {
       if (live(id, 'row', instance)) store.update<RowNode>(id, 'row', { opening: undefined, openError: describe(error) });

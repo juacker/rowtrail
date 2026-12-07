@@ -256,15 +256,16 @@ async function openJuan(page, url) {
 
 // Rows opened in place from the keyboard, one relation after another, on Juan Pérez's expanded card: once the camera
 // has fitted each, focus is on the opener, or on Juan's title when the opener went away, inside the canvas and
-// receiving the pointer there. With `wheel`, a wheel zoom made while the camera fits the last relation wins: nothing
-// moves the camera after the zoom.
-async function checkInPlaceOpen(page, url, { viewport, relations, wheel = false }) {
+// receiving the pointer there. With a `gesture` made while the camera fits the last relation, the gesture wins: nothing
+// moves the camera after a wheel zoom, and a drag by mouse or touch keeps the camera where it took it.
+async function checkInPlaceOpen(page, url, { viewport, relations, gesture }) {
   await page.setViewportSize({ width: viewport[0], height: viewport[1] });
   try {
     const juan = await openJuan(page, url);
     for (const [index, relation] of relations.entries()) {
-      const zooming = wheel && index === relations.length - 1;
-      const name = `${viewport.join('×')}, Juan Pérez → ${relations.slice(0, index + 1).join(' → ')}${zooming ? ' with a wheel zoom during the fit' : ''}`;
+      const during = index === relations.length - 1 ? gesture : undefined;
+      const zooming = during === 'wheel';
+      const name = `${viewport.join('×')}, Juan Pérez → ${relations.slice(0, index + 1).join(' → ')}${during ? ` with a ${during} ${zooming ? 'zoom' : 'drag'} during the fit` : ''}`;
       if (!await juan.and(page.locator('.row-card')).count()) await zoomTo(page, juan, 'Juan Pérez');
       if (!await juan.locator('.relation-button').count()) {
         await activate(page, juan, 'Juan Pérez', /more$/);
@@ -300,6 +301,10 @@ async function checkInPlaceOpen(page, url, { viewport, relations, wheel = false 
           }, { capture: true, once: true });
         }, { x: canvas.x + 20, y: canvas.y + 20 });
       }
+      if (during === 'mouse' || during === 'touch') {
+        await dragDuringFit(page, name, during, count);
+        return;
+      }
       await page.keyboard.press('Enter');
       if (zooming) {
         await page.waitForFunction(() => globalThis.fitting !== undefined, null, { timeout: 5000 });
@@ -329,6 +334,71 @@ async function checkInPlaceOpen(page, url, { viewport, relations, wheel = false 
     }
   } finally {
     await page.setViewportSize({ width: 1440, height: 900 });
+  }
+}
+
+// Presses Enter on the focused relation and, with the page clock paused while the camera fits the rows, drags bare
+// canvas by `pointer`: trusted input, as Sigma pans on it. The rows open, and the camera stays where the drag took it,
+// past the end of the fit and after release.
+async function dragDuringFit(page, name, pointer, count) {
+  const nodes = await page.evaluate(() => globalThis.graphView.nodes());
+  await page.evaluate(() => globalThis.document.addEventListener('pointerdown', (event) => {
+    globalThis.press = { fitting: !globalThis.graphView.idle(), trusted: event.isTrusted };
+  }, { capture: true, once: true }));
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  const camera = () => page.evaluate(() => globalThis.graphView.camera().getState());
+  try {
+    await page.keyboard.press('Enter');
+    for (let i = 0; !await page.evaluate(() => globalThis.graphView.camera().isAnimated()); i++) {
+      assert.ok(i < 200, `${name}: the camera never started fitting the rows`);
+      await page.clock.runFor(16);
+    }
+    await page.clock.runFor(64);
+    const point = await emptyPoint(page);
+    assert.ok(point, `${name}: no bare canvas to drag`);
+    const canvas = await page.getByTestId('graph-canvas').boundingBox();
+    const to = { x: point.x + (point.x < canvas.x + canvas.width / 2 ? 100 : -100), y: point.y + (point.y < canvas.y + canvas.height / 2 ? 100 : -100) };
+    const start = await camera();
+    const touch = pointer === 'touch' ? await page.context().newCDPSession(page) : null;
+    const steps = Array.from({ length: 4 }, (_, i) => ({ x: point.x + (to.x - point.x) * (i + 1) / 4, y: point.y + (to.y - point.y) * (i + 1) / 4 }));
+    if (touch) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      for (const step of steps) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [step] });
+    } else {
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.down();
+      for (const step of steps) await page.mouse.move(step.x, step.y);
+    }
+    assert.deepEqual(await page.evaluate(() => globalThis.press), { fitting: true, trusted: true }, `${name}: the drag did not start during the fit`);
+    const dragged = await camera();
+    assert.ok(Math.hypot(dragged.x - start.x, dragged.y - start.y) > 0.01, `${name}: the drag did not move the camera`);
+    const same = (state, when) => assert.ok(Math.abs(state.x - dragged.x) < 1e-9 && Math.abs(state.y - dragged.y) < 1e-9 && state.ratio === dragged.ratio,
+      `${name}: the camera moved from where the drag took it ${when}: ${JSON.stringify(dragged)} → ${JSON.stringify(state)}`);
+    // Held past the fit's end, then released with the pointer at rest.
+    await page.clock.runFor(1000);
+    same(await camera(), 'by the end of the fit');
+    if (touch) await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    else await page.mouse.up();
+    await page.clock.runFor(1000);
+    same(await camera(), 'after release');
+  } finally {
+    await page.clock.resume();
+  }
+  // The rows opened, though the camera, left where the drag took it, may not show them.
+  assert.equal(await page.evaluate(() => globalThis.graphView.nodes()), nodes + count, `${name}: the ${count} rows did not open`);
+  await idle(page);
+}
+
+// Runs `checkInPlaceOpen` with a drag in its own browser context: the page clock stays installed across navigations.
+async function checkDragDuringFit(page, url, { viewport, relations, gesture }) {
+  const context = await page.context().browser().newContext({ viewport: { width: viewport[0], height: viewport[1] }, ...gesture === 'touch' ? { hasTouch: true, isMobile: true } : {} });
+  try {
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(15000);
+    await checkInPlaceOpen(tab, url, { viewport, relations, gesture });
+  } finally {
+    await context.close();
   }
 }
 
@@ -749,12 +819,14 @@ export async function checkRelations(page, url, shots) {
   for (const viewport of [[390, 844], [414, 896]]) await checkOpenMovesFocus(page, url, { viewport });
   for (const viewport of [[390, 844], [414, 896]]) await checkInPlaceOpen(page, url, { viewport, relations: ['Addresses'] });
   await checkInPlaceOpen(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders', 'Event log'] });
-  await checkInPlaceOpen(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders'], wheel: true });
+  await checkInPlaceOpen(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders'], gesture: 'wheel' });
+  await checkDragDuringFit(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders'], gesture: 'mouse' });
+  for (const gesture of ['mouse', 'touch']) await checkDragDuringFit(page, url, { viewport: [390, 844], relations: ['Addresses'], gesture });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);
   await checkRevealFollowsResize(page, url);
   await checkLongRelationList(page, url);
   await checkTallCardByPointer(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom and a mouse or touch drag during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
 }

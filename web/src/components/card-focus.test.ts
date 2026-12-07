@@ -183,3 +183,25 @@ it('stops holding when the destination card takes focus', () => {
   expect(stays).toHaveLength(0);
   handoff.dispose();
 });
+
+it.each([
+  ['a key', (layer: HTMLElement) => { layer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); }],
+  ['the pointer', (layer: HTMLElement) => { layer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); }],
+])('tells a keyboard action it is no longer current after %s', (_, act) => {
+  const { layer, handoff } = setup();
+  let current!: () => boolean;
+  handoff.run((check) => { current = check; return new Promise(() => undefined); }, false);
+  expect(current()).toBe(true);
+  act(layer);
+  expect(current()).toBe(false);
+  handoff.dispose();
+});
+
+it('keeps a pointer action current', () => {
+  const { layer, handoff } = setup();
+  let current!: () => boolean;
+  handoff.run((check) => { current = check; }, true);
+  layer.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+  expect(current()).toBe(true);
+  handoff.dispose();
+});

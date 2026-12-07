@@ -119,6 +119,34 @@ it('pages the relation when its count grew past 25 after it was read', async () 
   expect(groupOf(store).group.rows).toHaveLength(25);
 });
 
+it.each([['direct rows', 5, 5], ['a count that grew past 25', 20, 40]])('adds a late response superseded by a newer action without moving the camera or selection (%s)', async (_, count, rows) => {
+  const { store, related, explorer, id } = setup(rows);
+  const other = store.addRow({ ...user, key: { id: 3 }, label: 'Beta', row: { id: 3 } });
+  store.select(id);
+  let finish!: () => void;
+  related.mockImplementationOnce(({ limit = 25 }: RelatedRequest) => new Promise(resolve => { finish = () => resolve({ rows: orders(1, Math.min(limit, rows)), total: rows }); }));
+  let current = true;
+  const opening = explorer.openRelation(id, { group: { relation: 'orders.user_id', direction: 'incoming', target_entity: 'orders', count }, kind: 'fk', entityLabel: 'Orders' }, { keepCards: true }, () => current);
+  store.select(other);
+  current = false;
+  const focus = vi.fn();
+  store.subscribe(event => { if (event.type === 'focus' || event.type === 'selection') focus(event); });
+  finish();
+  await opening;
+  expect(focus).not.toHaveBeenCalled();
+  expect(store.selected).toBe(other);
+  if (rows <= 25) {
+    expect(store.graph.inDegree(id)).toBe(rows);
+  } else {
+    const { id: groupId, group } = groupOf(store);
+    expect(store.graph.hasEdge(groupId, id)).toBe(true);
+    expect([group.rows.length, group.total, group.done]).toEqual([25, 40, false]);
+    await explorer.loadMore(groupId);
+    expect(groupOf(store).group.rows).toHaveLength(40);
+    expect(store.selected).toBe(other);
+  }
+});
+
 it('drops responses for a card closed while they load', async () => {
   const { store, related, id, open } = setup(5);
   let finish!: () => void;

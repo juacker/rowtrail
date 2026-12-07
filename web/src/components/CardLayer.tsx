@@ -222,9 +222,9 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     committed.current = snapshot;
     handoff.current?.rendered();
   }, [snapshot]);
-  function opening(action: () => unknown, byPointer: boolean) {
+  function opening(action: (current: () => boolean) => unknown, byPointer: boolean) {
     if (handoff.current) handoff.current.run(action, byPointer);
-    else void action();
+    else void action(() => true);
   }
   function close(id: string) {
     const layer = host.current;
@@ -260,7 +260,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
         const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
         // Fitting the new rows must not leave a keyboard user with no card to focus.
-        opening(() => explorer?.openRelation(id, { group, kind, entityLabel: target }, byPointer ? {} : { keepCards: true }), byPointer);
+        opening(current => explorer?.openRelation(id, { group, kind, entityLabel: target }, byPointer ? {} : { keepCards: true }, current), byPointer);
       },
     }} />;
   }

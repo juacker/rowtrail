@@ -122,8 +122,8 @@ export class GraphStore {
     return nodes;
   }
 
-  /** Opens (or reselects) the group card for one relation of a keyed row. */
-  openGroup(parent: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>) {
+  /** Opens the group card for one relation of a keyed row and, with `select`, selects it. */
+  openGroup(parent: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>, select = true) {
     if (!this.graph.hasNode(parent)) return null;
     const id = JSON.stringify(['group', parent, group.relation, group.direction]);
     if (!this.graph.hasNode(id)) {
@@ -134,7 +134,7 @@ export class GraphStore {
       this.connect(parent, id, group.relation, group.relationKind, group.direction);
       this.emit({ type: 'content' });
     }
-    this.select(id, { preserveZoom: true });
+    if (select) this.select(id, { preserveZoom: true });
     return id;
   }
 
