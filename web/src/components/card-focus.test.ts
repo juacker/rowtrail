@@ -205,3 +205,59 @@ it('keeps a pointer action current', () => {
   expect(current()).toBe(true);
   handoff.dispose();
 });
+
+it.each([
+  ['Shift', (opener: HTMLElement) => { opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true })); }],
+  ['Enter on the busy opener', (opener: HTMLElement) => { opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }],
+  ['Tab to another control of the card', (opener: HTMLElement) => {
+    opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    opener.closest('article')!.querySelector<HTMLElement>('.row-title')!.focus();
+  }],
+])('keeps the action under way and the opener card held after %s in that card', async (_, act) => {
+  const { handoff, source, opener, stays } = setup();
+  let current!: () => boolean;
+  let answer!: () => void;
+  handoff.run((check) => { current = check; return new Promise<void>(resolve => { answer = resolve; }); }, false);
+  act(opener);
+  expect(current()).toBe(true);
+  answer();
+  await tick();
+  expect(stays).toHaveLength(1);
+  act(opener);
+  expect(stays[0]!.live()).toBe(true);
+  expect(handoff.holding()).toBe(source);
+  handoff.dispose();
+});
+
+it('lets go when the user moves focus out of the opener card', async () => {
+  const { handoff, outside, stays } = setup();
+  let current!: () => boolean;
+  handoff.run((check) => { current = check; return Promise.resolve(); }, false);
+  await tick();
+  outside.focus();
+  expect(current()).toBe(false);
+  expect(stays[0]!.live()).toBe(false);
+  expect(handoff.holding()).toBeUndefined();
+  handoff.dispose();
+});
+
+it('keeps the action when focus falls back to a control Tab does not reach', () => {
+  const { layer, handoff, source } = setup();
+  let current!: () => boolean;
+  handoff.run((check) => { current = check; return new Promise(() => undefined); }, false);
+  layer.tabIndex = -1;
+  layer.focus();
+  expect(current()).toBe(true);
+  expect(handoff.holding()).toBe(source);
+  handoff.dispose();
+});
+
+it('stays where a key in the opener card leaves focus once the action has chosen a card', () => {
+  const { store, handoff, destination, mount, opener } = setup();
+  handoff.run(() => store.select(destination), false);
+  opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  mount(destination);
+  handoff.rendered();
+  expect(document.activeElement).toBe(opener);
+  handoff.dispose();
+});

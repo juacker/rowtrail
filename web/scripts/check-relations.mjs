@@ -257,15 +257,16 @@ async function openJuan(page, url) {
 // Rows opened in place from the keyboard, one relation after another, on Juan Pérez's expanded card: once the camera
 // has fitted each, focus is on the opener, or on Juan's title when the opener went away, inside the canvas and
 // receiving the pointer there. With a `gesture` made while the camera fits the last relation, the gesture wins: nothing
-// moves the camera after a wheel zoom, and a drag by mouse or touch keeps the camera where it took it.
-async function checkInPlaceOpen(page, url, { viewport, relations, gesture }) {
+// moves the camera after a wheel zoom, and a drag by mouse or touch keeps the camera where it took it. `start` varies
+// the drag's controls, as `dragDuringFit` describes.
+async function checkInPlaceOpen(page, url, { viewport, relations, gesture, start = 'keyboard' }) {
   await page.setViewportSize({ width: viewport[0], height: viewport[1] });
   try {
     const juan = await openJuan(page, url);
     for (const [index, relation] of relations.entries()) {
       const during = index === relations.length - 1 ? gesture : undefined;
       const zooming = during === 'wheel';
-      const name = `${viewport.join('×')}, Juan Pérez → ${relations.slice(0, index + 1).join(' → ')}${during ? ` with a ${during} ${zooming ? 'zoom' : 'drag'} during the fit` : ''}`;
+      const name = `${viewport.join('×')}, Juan Pérez → ${relations.slice(0, index + 1).join(' → ')}${during ? ` with a ${during} ${zooming ? 'zoom' : 'drag'} during the fit` : ''}${during && start !== 'keyboard' ? ` (${start})` : ''}`;
       if (!await juan.and(page.locator('.row-card')).count()) await zoomTo(page, juan, 'Juan Pérez');
       if (!await juan.locator('.relation-button').count()) {
         await activate(page, juan, 'Juan Pérez', /more$/);
@@ -302,7 +303,7 @@ async function checkInPlaceOpen(page, url, { viewport, relations, gesture }) {
         }, { x: canvas.x + 20, y: canvas.y + 20 });
       }
       if (during === 'mouse' || during === 'touch') {
-        await dragDuringFit(page, name, during, count);
+        await dragDuringFit(page, name, during, count, start);
         return;
       }
       await page.keyboard.press('Enter');
@@ -337,30 +338,76 @@ async function checkInPlaceOpen(page, url, { viewport, relations, gesture }) {
   }
 }
 
-// Presses Enter on the focused relation and, with the page clock paused while the camera fits the rows, drags bare
-// canvas by `pointer`: trusted input, as Sigma pans on it. The rows open, and the camera stays where the drag took it,
-// past the end of the fit and after release.
-async function dragDuringFit(page, name, pointer, count) {
+// Opens the focused relation and, with the page clock paused while a camera animation runs, drags bare canvas by
+// `pointer`: trusted input, as Sigma pans on it. `start` decides what runs when the drag starts:
+// - 'keyboard': the fit of rows opened with Enter, which the drag ends: the camera stays where the drag took it, past
+//   the end of the fit and after release;
+// - 'pointer': the fit of rows opened by a click or tap on the same control, which the drag leaves as Sigma does: the
+//   fit puts the camera back at its end;
+// - 'replaced': a wheel zoom that replaced the keyboard fit, and 'finished': a wheel zoom made once the keyboard fit
+//   ended; the zoom keeps running as Sigma's does, so the press ends only a keyboard fit while it runs.
+async function dragDuringFit(page, name, pointer, count, start) {
   const nodes = await page.evaluate(() => globalThis.graphView.nodes());
-  await page.evaluate(() => globalThis.document.addEventListener('pointerdown', (event) => {
-    globalThis.press = { fitting: !globalThis.graphView.idle(), trusted: event.isTrusted };
-  }, { capture: true, once: true }));
+  const opener = await page.evaluate(() => {
+    const box = globalThis.document.activeElement.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  });
+  await page.evaluate(() => {
+    // Records where the latest camera animation goes; a press that ends one animates to an empty target.
+    const camera = globalThis.graphView.camera();
+    const animate = camera.animate.bind(camera);
+    camera.animate = (state, ...rest) => {
+      if (Object.keys(state).length) globalThis.target = { ...state };
+      return animate(state, ...rest);
+    };
+  });
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));
   const camera = () => page.evaluate(() => globalThis.graphView.camera().getState());
-  try {
-    await page.keyboard.press('Enter');
+  const animating = async (what) => {
     for (let i = 0; !await page.evaluate(() => globalThis.graphView.camera().isAnimated()); i++) {
-      assert.ok(i < 200, `${name}: the camera never started fitting the rows`);
+      assert.ok(i < 200, `${name}: ${what} never started`);
       await page.clock.runFor(16);
     }
+  };
+  const touch = pointer === 'touch' ? await page.context().newCDPSession(page) : null;
+  const wheel = async () => {
+    const point = await emptyPoint(page);
+    assert.ok(point, `${name}: no bare canvas to zoom`);
+    const fit = await page.evaluate(() => globalThis.target);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel(0, -240);
+    assert.notDeepEqual(await page.evaluate(() => globalThis.target), fit, `${name}: the wheel did not zoom`);
+  };
+  try {
+    if (start === 'pointer') {
+      if (touch) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [opener] });
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else {
+        await page.mouse.click(opener.x, opener.y);
+      }
+    } else {
+      await page.keyboard.press('Enter');
+    }
+    await animating('the fit of the rows');
     await page.clock.runFor(64);
+    if (start === 'replaced') await wheel();
+    if (start === 'finished') {
+      await page.clock.runFor(2000);
+      assert.ok(await page.evaluate(() => globalThis.graphView.idle()), `${name}: the fit did not end`);
+      await wheel();
+      await animating('the wheel zoom');
+    }
+    if (start === 'replaced' || start === 'finished') await page.clock.runFor(16);
     const point = await emptyPoint(page);
     assert.ok(point, `${name}: no bare canvas to drag`);
     const canvas = await page.getByTestId('graph-canvas').boundingBox();
     const to = { x: point.x + (point.x < canvas.x + canvas.width / 2 ? 100 : -100), y: point.y + (point.y < canvas.y + canvas.height / 2 ? 100 : -100) };
-    const start = await camera();
-    const touch = pointer === 'touch' ? await page.context().newCDPSession(page) : null;
+    await page.evaluate(() => globalThis.document.addEventListener('pointerdown', (event) => {
+      globalThis.press = { fitting: !globalThis.graphView.idle(), trusted: event.isTrusted };
+    }, { capture: true, once: true }));
+    const before = await camera();
     const steps = Array.from({ length: 4 }, (_, i) => ({ x: point.x + (to.x - point.x) * (i + 1) / 4, y: point.y + (to.y - point.y) * (i + 1) / 4 }));
     if (touch) {
       await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
@@ -370,36 +417,166 @@ async function dragDuringFit(page, name, pointer, count) {
       await page.mouse.down();
       for (const step of steps) await page.mouse.move(step.x, step.y);
     }
-    assert.deepEqual(await page.evaluate(() => globalThis.press), { fitting: true, trusted: true }, `${name}: the drag did not start during the fit`);
+    assert.deepEqual(await page.evaluate(() => globalThis.press), { fitting: true, trusted: true }, `${name}: the drag did not start during the animation`);
     const dragged = await camera();
-    assert.ok(Math.hypot(dragged.x - start.x, dragged.y - start.y) > 0.01, `${name}: the drag did not move the camera`);
-    const same = (state, when) => assert.ok(Math.abs(state.x - dragged.x) < 1e-9 && Math.abs(state.y - dragged.y) < 1e-9 && state.ratio === dragged.ratio,
-      `${name}: the camera moved from where the drag took it ${when}: ${JSON.stringify(dragged)} → ${JSON.stringify(state)}`);
-    // Held past the fit's end, then released with the pointer at rest.
+    assert.ok(Math.hypot(dragged.x - before.x, dragged.y - before.y) > 0.01, `${name}: the drag did not move the camera`);
+    const at = (state, expected, what) => assert.ok(Math.abs(state.x - expected.x) < 1e-9 && Math.abs(state.y - expected.y) < 1e-9 && Math.abs(state.ratio - expected.ratio) < 1e-9,
+      `${name}: the camera is not ${what}: ${JSON.stringify(state)}, expected ${JSON.stringify(expected)}`);
+    // Held past the animation's end, then released with the pointer at rest.
     await page.clock.runFor(1000);
-    same(await camera(), 'by the end of the fit');
+    if (start === 'keyboard') {
+      at(await camera(), dragged, 'where the drag took it by the end of the fit');
+    } else {
+      at(await camera(), await page.evaluate(() => globalThis.target), 'where the animation took it, over the drag');
+    }
     if (touch) await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     else await page.mouse.up();
     await page.clock.runFor(1000);
-    same(await camera(), 'after release');
+    if (start === 'keyboard') at(await camera(), dragged, 'where the drag took it after release');
   } finally {
     await page.clock.resume();
   }
-  // The rows opened, though the camera, left where the drag took it, may not show them.
+  // The rows opened, though the camera may not show them.
   assert.equal(await page.evaluate(() => globalThis.graphView.nodes()), nodes + count, `${name}: the ${count} rows did not open`);
   await idle(page);
 }
 
-// Runs `checkInPlaceOpen` with a drag in its own browser context: the page clock stays installed across navigations.
-async function checkDragDuringFit(page, url, { viewport, relations, gesture }) {
-  const context = await page.context().browser().newContext({ viewport: { width: viewport[0], height: viewport[1] }, ...gesture === 'touch' ? { hasTouch: true, isMobile: true } : {} });
+// Runs `fn` on a page of its own browser context: the page clock stays installed across navigations.
+async function inOwnContext(page, viewport, touch, fn) {
+  const context = await page.context().browser().newContext({ viewport: { width: viewport[0], height: viewport[1] }, ...touch ? { hasTouch: true, isMobile: true } : {} });
   try {
     const tab = await context.newPage();
     tab.setDefaultTimeout(15000);
-    await checkInPlaceOpen(tab, url, { viewport, relations, gesture });
+    await fn(tab);
   } finally {
     await context.close();
   }
+}
+
+// Runs `checkInPlaceOpen` with a drag.
+async function checkDragDuringFit(page, url, { viewport, relations, gesture, start }) {
+  await inOwnContext(page, viewport, gesture === 'touch', tab => checkInPlaceOpen(tab, url, { viewport, relations, gesture, start }));
+}
+
+// A keyboard-opened relation whose rows arrive after a click selected another card: the rows open, and neither the
+// camera nor the selection moves to them. The mock answers on a timer, so the paused page clock holds the response.
+async function checkLateResponse(page, url) {
+  await inOwnContext(page, [1440, 900], false, async (tab) => {
+    const name = '1440×900, Juan Pérez → Orders answered after a click on an address';
+    const juan = await openJuan(tab, url);
+    const before = await cardLabels(tab);
+    await tabTo(tab, juan, 'Juan Pérez', /^Addresses/);
+    await tab.keyboard.press('Enter');
+    await tab.waitForFunction(before => globalThis.document.querySelectorAll('.card-layer article').length > before.length, before);
+    await idle(tab);
+    const address = tab.locator('.card-layer article').filter({ hasNot: tab.locator('.relation-button') }).locator('.row-title');
+    let target = null;
+    for (const title of await address.all()) {
+      target = await title.evaluate((el, before) => {
+        const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        return el.contains(globalThis.document.elementFromPoint(x, y)) && !before.includes(el.closest('article').getAttribute('aria-label'))
+          ? { x, y, label: el.closest('article').getAttribute('aria-label') } : null;
+      }, before);
+      if (target) break;
+    }
+    assert.ok(target, `${name}: no address card to click`);
+    await tabTo(tab, juan, 'Juan Pérez', /^Orders/);
+    const count = Number((await tab.evaluate(() => globalThis.document.activeElement.textContent)).match(/(\d+)$/)[1]);
+    assert.ok(count > 0 && count <= 25, `${name}: ${count} rows do not open in place`);
+    const nodes = await tab.evaluate(() => globalThis.graphView.nodes());
+    await tab.evaluate((nodes) => {
+      // Whether the camera started moving once the rows were added.
+      const camera = globalThis.graphView.camera();
+      const animate = camera.animate.bind(camera);
+      globalThis.late = false;
+      camera.animate = (...args) => {
+        if (globalThis.graphView.nodes() > nodes) globalThis.late = true;
+        return animate(...args);
+      };
+    }, nodes);
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    try {
+      await tab.keyboard.press('Enter');
+      assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes, `${name}: the response was not held`);
+      await tab.mouse.click(target.x, target.y);
+      await tab.clock.runFor(3000);
+    } finally {
+      await tab.clock.resume();
+    }
+    await idle(tab);
+    assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes + count, `${name}: the ${count} rows did not open`);
+    assert.equal(await tab.locator('article[data-selected=true]').getAttribute('aria-label'), target.label, `${name}: ${target.label} is no longer selected`);
+    assert.equal(await tab.evaluate(() => globalThis.document.activeElement.closest('article')?.getAttribute('aria-label')), target.label, `${name}: focus left ${target.label}`);
+    assert.equal(await tab.evaluate(() => globalThis.late), false, `${name}: the camera moved to the rows`);
+  });
+}
+
+// Keys pressed while a relation opened with Enter on Juan Pérez's expanded card is loading ('request') or as the camera
+// starts fitting its rows ('fit'), with the page clock paused so they land there. A key that leaves focus in Juan's
+// card, such as Shift, Enter on the busy opener or Tab to another of its controls, keeps the open under way: the camera
+// fits the rows, then focus is on the control the keys reached, or on Juan's title when that control went away, in view
+// and receiving the pointer there. Tab out of Juan's card during the request wins: focus stays where Tab took it, and
+// the rows open without moving the camera.
+async function checkKeysDuringOpen(page, url, { viewport, relation, keys, when }) {
+  const name = `${viewport.join('×')}, Juan Pérez → ${relation} with ${keys.join('+')} during the ${when}`;
+  await inOwnContext(page, viewport, false, async (tab) => {
+    const juan = await openJuan(tab, url);
+    if (!await juan.and(tab.locator('.row-card')).count()) await zoomTo(tab, juan, 'Juan Pérez');
+    await tabTo(tab, juan, 'Juan Pérez', new RegExp(`^${relation}`));
+    const count = Number((await tab.evaluate(() => globalThis.document.activeElement.textContent)).match(/(\d+)$/)[1]);
+    const nodes = await tab.evaluate(() => globalThis.graphView.nodes());
+    await tab.evaluate((nodes) => {
+      // Whether the camera started moving once the rows were added.
+      const camera = globalThis.graphView.camera();
+      const animate = camera.animate.bind(camera);
+      globalThis.fitted = false;
+      camera.animate = (...args) => {
+        if (globalThis.graphView.nodes() > nodes) globalThis.fitted = true;
+        return animate(...args);
+      };
+    }, nodes);
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    let reached;
+    try {
+      await tab.keyboard.press('Enter');
+      if (when === 'fit') {
+        for (let i = 0; !await tab.evaluate(() => globalThis.graphView.camera().isAnimated()); i++) {
+          assert.ok(i < 200, `${name}: the camera never started fitting the rows`);
+          await tab.clock.runFor(16);
+        }
+      } else {
+        assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes, `${name}: the response was not held`);
+      }
+      for (const key of keys) await tab.keyboard.press(key);
+      reached = await tab.evaluate(() => {
+        const el = globalThis.document.activeElement;
+        el.dataset.reached = '';
+        return { card: el.closest('article')?.getAttribute('aria-label') ?? null, text: el.textContent.slice(0, 30) };
+      });
+      await tab.clock.runFor(3000);
+    } finally {
+      await tab.clock.resume();
+    }
+    await idle(tab);
+    assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes + count, `${name}: the ${count} rows did not open`);
+    const focus = await tab.evaluate(() => {
+      const el = globalThis.document.activeElement;
+      return { card: el.closest('article')?.getAttribute('aria-label') ?? null, reached: el.dataset.reached !== undefined,
+        title: el.classList.contains('row-title'), gone: !globalThis.document.querySelector('[data-reached]'), text: el.textContent.slice(0, 30) };
+    });
+    assert.equal(await tab.evaluate(() => globalThis.fitted), reached.card === 'Juan Pérez' || when === 'fit',
+      `${name}: the camera ${reached.card === 'Juan Pérez' ? 'did not fit' : 'fitted'} the rows`);
+    if (reached.card === 'Juan Pérez') {
+      assert.ok(focus.card === 'Juan Pérez' && (focus.reached || (focus.gone && focus.title)),
+        `${name}: focus is on "${focus.text}" in ${focus.card}, not on "${reached.text}" or Juan's title`);
+      const result = await focusedInView(tab);
+      assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
+    } else {
+      assert.ok(focus.reached, `${name}: focus moved from "${reached.text}" in ${reached.card} to "${focus.text}" in ${focus.card}`);
+    }
+  });
 }
 
 // A relation whose row is already plotted far away opens in place from the keyboard in a 320×320 canvas with reduced
@@ -822,6 +999,16 @@ export async function checkRelations(page, url, shots) {
   await checkInPlaceOpen(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders'], gesture: 'wheel' });
   await checkDragDuringFit(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders'], gesture: 'mouse' });
   for (const gesture of ['mouse', 'touch']) await checkDragDuringFit(page, url, { viewport: [390, 844], relations: ['Addresses'], gesture });
+  // The same press, on fits and zooms that a keyboard open did not start or no longer runs.
+  await checkDragDuringFit(page, url, { viewport: [1440, 900], relations: ['Addresses'], gesture: 'mouse', start: 'pointer' });
+  await checkDragDuringFit(page, url, { viewport: [390, 844], relations: ['Addresses'], gesture: 'touch', start: 'pointer' });
+  for (const start of ['replaced', 'finished']) await checkDragDuringFit(page, url, { viewport: [1440, 900], relations: ['Addresses'], gesture: 'mouse', start });
+  await checkLateResponse(page, url);
+  // Keys that act on nothing, or that move focus within or out of the card, while the open is under way.
+  for (const viewport of [[390, 844], [414, 896]]) await checkKeysDuringOpen(page, url, { viewport, relation: 'Addresses', keys: ['Tab'], when: 'fit' });
+  await checkKeysDuringOpen(page, url, { viewport: [414, 896], relation: 'Addresses', keys: ['Shift'], when: 'fit' });
+  for (const keys of [['Shift'], ['Enter'], ['Tab']]) await checkKeysDuringOpen(page, url, { viewport: [390, 844], relation: 'Addresses', keys, when: 'request' });
+  await checkKeysDuringOpen(page, url, { viewport: [1440, 900], relation: 'Event log', keys: ['Tab', 'Tab', 'Tab'], when: 'request' });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);

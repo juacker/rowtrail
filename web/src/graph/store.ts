@@ -33,7 +33,10 @@ export type CanvasNode = RowNode | GroupNode;
 /** The entity a node's rows belong to: its own row's, or a group's related rows'. */
 export function nodeEntity(node: CanvasNode) { return node.kind === 'row' ? node.row.entity : node.group.entity; }
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
-/** `keepCards` zooms out no further than cards still show at least as chips, so a keyboard user keeps a target. */
+/**
+ * `keepCards` zooms out no further than cards still show at least as chips, so a keyboard user keeps a target; it marks
+ * a fit a keyboard relation open started, which a press on the canvas ends.
+ */
 export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean }
 type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
 const origin = { x: 0, y: 0 };

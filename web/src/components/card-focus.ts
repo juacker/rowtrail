@@ -12,20 +12,31 @@ export function focusTitleOnRemoval(part: HTMLElement | null) {
  * Keyboard focus follows an action from a card control to the card it selects, such as a relation opening a group
  * card, once that card is rendered: the camera moves to the new card and would leave focus on a control it no longer
  * shows. An action that selects nothing, such as rows opened in place, leaves focus in the opener's card, and `stay`
- * is called to bring it into view once the camera settles. The user's next key, pointer or wheel input, or a selection
- * of another card, cancels the handoff.
+ * is called to bring it into view once the camera settles. Pointer or wheel input, a selection of another card, or the
+ * user moving focus out of the opener's card cancels the handoff. A key pressed in that card cancels it only once the
+ * action has chosen a card for focus: until then a key such as Shift, Tab to another of its controls, or Enter on the
+ * busy opener leaves the action under way, and the control then focused in the card is the one brought into view.
  */
 export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: (live: () => boolean, done: () => void) => void = () => undefined) {
   interface Pending { opener: HTMLElement; source?: string; card?: string; staying?: boolean }
   let pending: Pending | null = null;
   const cancel = () => { pending = null; };
+  const inSource = (target: EventTarget | null) => pending?.source !== undefined && target instanceof Element
+    && layer.contains(target) && target.closest<HTMLElement>('[data-card-id]')?.dataset.cardId === pending.source;
+  const key = (event: KeyboardEvent) => { if (pending?.card !== undefined || !inSource(event.target)) cancel(); };
+  // Only the user's navigation counts: removing a focused card part moves focus to a control Tab does not reach.
+  const focusin = (event: FocusEvent) => {
+    if (event.target instanceof HTMLElement && event.target.tabIndex >= 0 && !inSource(event.target)) cancel();
+  };
   const unsubscribe = store.subscribe((event) => {
     if (event.type !== 'selection' || !pending) return;
     if (pending.card === undefined && !pending.staying && store.selected !== null) pending.card = store.selected;
     else if (pending.card !== store.selected) pending = null;
   });
-  const inputs = ['keydown', 'pointerdown', 'wheel'] as const;
+  const inputs = ['pointerdown', 'wheel'] as const;
   for (const type of inputs) document.addEventListener(type, cancel, true);
+  document.addEventListener('keydown', key, true);
+  document.addEventListener('focusin', focusin, true);
 
   /** Call once the cards are rendered: focuses the selected card's title if it is there. */
   function rendered() {
@@ -67,6 +78,8 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: 
   function dispose() {
     unsubscribe();
     for (const type of inputs) document.removeEventListener(type, cancel, true);
+    document.removeEventListener('keydown', key, true);
+    document.removeEventListener('focusin', focusin, true);
   }
 
   return { run, rendered, holding, dispose };

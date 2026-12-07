@@ -88,7 +88,6 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         // only cards whose node is out of range are measured. The one holding focus goes first.
         const active = document.activeElement?.closest<HTMLElement>('[data-card-id]');
         if (active && layer.contains(active)) add(active.dataset.cardId, active.firstElementChild);
-        add(held);
         add(store.selected);
         for (const anchor of layer.children) {
           if (anchor instanceof HTMLElement) add(anchor.dataset.cardId, anchor.firstElementChild);
@@ -257,6 +256,9 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       },
       retryRelations: relations,
       open: (group, byPointer) => {
+        // A card opens one relation at a time; an activation the explorer refuses must not supersede the open under way.
+        const card = store.graph.hasNode(id) ? store.graph.getNodeAttributes(id) : undefined;
+        if (card?.kind === 'row' && card.opening !== undefined) return;
         const kind = index.relations.get(group.relation)?.kind ?? 'inferred';
         const target = index.entities.get(group.target_entity)?.display_name ?? group.target_entity;
         // Fitting the new rows must not leave a keyboard user with no card to focus.

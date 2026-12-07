@@ -47,9 +47,11 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   renderer.on('clickNode', ({ node }) => store.select(node));
   renderer.on('enterNode', ({ node }) => store.hover(node));
   renderer.on('leaveNode', () => store.hover(null));
-  // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends the
-  // animation, replacing it as any newer one does. No pan boundaries are set, so the empty target leaves the camera be.
-  const hold = () => { if (renderer.getCamera().isAnimated()) void renderer.getCamera().animate({}, { duration: 1 }); };
+  // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends a fit that
+  // a keyboard relation open started (`keepCards`), replacing it as any newer animation does; other animations keep
+  // Sigma's behaviour. No pan boundaries are set, so the empty target leaves the camera be.
+  let keyboardFit: (() => void) | null = null;
+  const hold = () => { if (keyboardFit) void renderer.getCamera().animate({}, { duration: 1 }); };
   renderer.getMouseCaptor().on('mousedown', hold);
   renderer.getTouchCaptor().on('touchdown', hold);
 
@@ -99,7 +101,10 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
       const spacing = renderer.graphToViewport({ x: minimumSpacing, y: 0 }).x - renderer.graphToViewport({ x: 0, y: 0 }).x;
       ratio = Math.min(ratio, Math.max(camera.ratio, camera.ratio * spacing / chipSpacing));
     }
-    void camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' });
+    // Sigma calls an animation's callback when it ends or a newer one replaces it, which ends the keyboard ownership.
+    const done = () => { if (keyboardFit === done) keyboardFit = null; };
+    camera.animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, { duration: motion.matches ? 1 : duration, easing: 'cubicOut' }, done);
+    keyboardFit = event.keepCards ? done : null;
   });
   if (store.selected) store.focus(store.selected);
 
