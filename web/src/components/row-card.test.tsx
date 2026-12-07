@@ -12,7 +12,7 @@ const entity: Entity = { id: 'one', table: 'people', schema: '', connection_id: 
   label_column: 'label', row_estimate: null, columns: Object.keys(values).map(name => ({ name, sql_type: 'text', nullable: true,
     is_pk: name === 'id', semantic: name === 'payload' ? 'json' : name as Semantic })) };
 const relation = (id: string, kind: Relation['kind'], from: string): Relation => ({
-  id, kind, confidence: 1, name: id, from: { entity: from, columns: [`${id}_id`] }, to: { entity: 'one', columns: ['id'] } });
+  id, kind, navigable: true, confidence: 1, name: id, from: { entity: from, columns: [`${id}_id`] }, to: { entity: 'one', columns: ['id'] } });
 const index = {
   entities: new Map([['one', entity], ['orders', { ...entity, id: 'orders', display_name: 'Orders' }], ['events', { ...entity, id: 'events', display_name: 'Events' }]]),
   relations: new Map([['owner', relation('owner', 'fk', 'orders')], ['actor', relation('actor', 'inferred', 'events')]]),

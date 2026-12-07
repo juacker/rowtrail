@@ -10,7 +10,7 @@ import { GroupCard, type GroupCardActions } from './group-card';
 const rows = Array.from({ length: 25 }, (_, i) => ({ entity: 'events', key: { id: i }, label: `Event ${i + 1}`, row: {} }));
 const index = {
   entities: new Map([['events', { id: 'events', display_name: 'Space events' } as Entity]]),
-  relations: new Map([['rel', { id: 'rel', kind: 'fk' as const, confidence: 1, name: 'rel', from: { entity: 'events', columns: ['space_id'] }, to: { entity: 'spaces', columns: ['id'] } }]]),
+  relations: new Map([['rel', { id: 'rel', kind: 'fk' as const, navigable: true, confidence: 1, name: 'rel', from: { entity: 'events', columns: ['space_id'] }, to: { entity: 'spaces', columns: ['id'] } }]]),
 };
 
 function node(patch: Partial<Group>): GroupNode {
