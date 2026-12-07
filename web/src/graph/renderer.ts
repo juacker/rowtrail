@@ -11,6 +11,7 @@ const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [nu
 const normalize = createNormalizationFunction(frame);
 const duration = 320;
 const revealMargin = 8;
+const modifiers = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'Fn']);
 interface Target { x: number; y: number; ratio: number }
 
 /** How far a span must shift to fit between `min` and `max`; a span too long to fit aligns its start. */
@@ -55,8 +56,16 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   // target leaves the camera be.
   let active: { state: Target; until: number; keyboard: boolean; done: () => void } | null = null;
   const hold = () => { if (active?.keyboard) void renderer.getCamera().animate({}, { duration: 1 }); };
-  renderer.getMouseCaptor().on('mousedown', hold);
-  renderer.getTouchCaptor().on('touchdown', hold);
+  // Whether the latest camera input came from the pointer: a press, a pinch or a wheel on the canvas, which a key other
+  // than a modifier hands back to the keyboard. A pinch or a settled wheel zoom leaves no animation to tell by.
+  let pointer = false;
+  const press = () => { pointer = true; hold(); };
+  const point = () => { pointer = true; };
+  const key = (event: KeyboardEvent) => { if (!modifiers.has(event.key)) pointer = false; };
+  renderer.getMouseCaptor().on('mousedown', press);
+  renderer.getMouseCaptor().on('wheel', point);
+  renderer.getTouchCaptor().on('touchdown', press);
+  document.addEventListener('keydown', key, true);
 
   const moving = new Map<string, { start: number; from: Point; target: Point }>();
   let tick = 0;
@@ -114,11 +123,14 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.getCamera().animate(state, { duration: ms, easing: 'cubicOut' }, done);
     active = { state, until: Date.now() + ms, keyboard, done };
   }
-  /** Scales the zoom ratio, and the target of a camera move of ours under way; a pointer zoom or inertia keeps the camera. */
+  /**
+   * Scales the zoom ratio, and the target of a camera move of ours under way, while the keyboard has the camera: after a
+   * pointer, pinch or wheel input, or during a camera move the app did not start, the camera stays where it is.
+   */
   function rescale(factor: number) {
     const camera = renderer.getCamera();
     const running = active;
-    if (camera.isAnimated() && !running) return;
+    if (pointer || (camera.isAnimated() && !running)) return;
     camera.setState({ ratio: camera.ratio * factor });
     if (running) animate({ ...running.state, ratio: running.state.ratio * factor }, Math.max(1, running.until - Date.now()), running.keyboard);
   }
@@ -148,6 +160,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     alive = false;
     if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Reflect.deleteProperty(window, 'graphView');
     stopStress?.();
+    document.removeEventListener('keydown', key, true);
     unsubscribe();
     cancelAnimationFrame(tick);
     graph.off('nodeAdded', move);

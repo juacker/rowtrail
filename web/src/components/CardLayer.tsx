@@ -181,7 +181,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
     // A canvas that shrinks while a card holds keyboard focus, as when a selection changes the details panel on a
     // phone, would show the cards smaller, as chips or dots, and could remove that card with focus: the camera zooms
-    // in to keep the cards as they were.
+    // in to keep the cards as they were, unless the pointer has moved the camera since the last key.
     const keepTier = () => {
       const target = document.activeElement;
       if (last.tier === 'dot' || !(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;

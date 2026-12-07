@@ -801,6 +801,87 @@ async function checkSelectSourceAfterOpen(page, url, { viewport, when }) {
   });
 }
 
+// With Orders on Juan Pérez's card focused from the keyboard, a wheel zoom or a pinch over bare canvas, then a smaller
+// window: the camera keeps the zoom the pointer gave it, through the resize and, for a pinch held through it, after
+// release, though the cards may then show smaller. Shift alone after the zoom changes nothing; Tab hands the camera
+// back to the keyboard, and the smaller canvas zooms in to keep the focused card's tier, which shows the resize would
+// have changed the zoom.
+async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key }) {
+  const name = `${viewport.join('×')} → ${resized.join('×')}, ${gesture === 'pinch' ? 'a held pinch' : 'a settled wheel zoom'}${key ? ` then ${key}` : ''}`;
+  const context = await page.context().browser().newContext({ viewport: { width: viewport[0], height: viewport[1] }, hasTouch: gesture === 'pinch' });
+  try {
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(15000);
+    const juan = await openJuan(tab, url);
+    await tabTo(tab, juan, 'Juan Pérez', /^Orders/);
+    const state = () => tab.evaluate(() => {
+      const { x, y, ratio } = globalThis.graphView.camera().getState();
+      const el = globalThis.document.activeElement;
+      return { x, y, ratio, tier: globalThis.document.querySelector('.card-layer').dataset.tier,
+        focus: el.closest('article')?.getAttribute('aria-label') === 'Juan Pérez' && el.matches(':focus-visible') };
+    });
+    const start = await state();
+    let touch = null;
+    if (gesture === 'wheel') {
+      const point = await emptyPoint(tab);
+      assert.ok(point, `${name}: no bare canvas to zoom over`);
+      await tab.mouse.move(point.x, point.y);
+      await tab.mouse.wheel(0, 240);
+    } else {
+      // Two fingers on bare canvas on one line, brought together.
+      const [a, b] = await tab.evaluate(() => {
+        const doc = globalThis.document;
+        const canvas = doc.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+        const bare = (x, y) => doc.elementFromPoint(x, y)?.tagName === 'CANVAS';
+        for (let y = canvas.bottom - 12; y > canvas.top + 12; y -= 12) {
+          for (let x = canvas.left + 12; x < canvas.right - 172; x += 12) {
+            if ([0, 40, 80, 120, 160].every(dx => bare(x + dx, y))) return [{ x, y }, { x: x + 160, y }];
+          }
+        }
+        return [];
+      });
+      assert.ok(a && b, `${name}: no bare canvas to pinch on`);
+      touch = await tab.context().newCDPSession(tab);
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a, b] });
+      for (let i = 1; i <= 4; i++) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a.x + 5 * i, y: a.y }, { x: b.x - 5 * i, y: b.y }] });
+      }
+      if (key) {
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        touch = null;
+      }
+    }
+    await idle(tab);
+    const zoomed = await state();
+    assert.ok(zoomed.ratio > start.ratio && zoomed.tier !== 'dot' && zoomed.focus, `${name}: the zoom did not leave Orders focused on a smaller card: ${JSON.stringify({ start, zoomed })}`);
+    if (key) {
+      await tab.keyboard.press(key);
+      await idle(tab);
+    }
+    const before = await state();
+    const width = () => tab.getByTestId('graph-canvas').evaluate(el => Math.round(el.getBoundingClientRect().width));
+    const from = await width();
+    await tab.setViewportSize({ width: resized[0], height: resized[1] });
+    await tab.waitForFunction(from => Math.round(globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect().width) !== from, from);
+    await idle(tab);
+    const after = await state();
+    console.log(`${name}: canvas ${from} → ${await width()} px wide, zoom ratio ${before.ratio.toFixed(3)} → ${after.ratio.toFixed(3)}, ${before.tier} → ${after.tier}`);
+    if (touch) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await idle(tab);
+      assert.deepEqual((({ x, y, ratio }) => ({ x, y, ratio }))(await state()), { x: after.x, y: after.y, ratio: after.ratio }, `${name}: the camera moved on release`);
+    }
+    if (key === 'Tab') {
+      assert.ok(after.focus, `${name}: focus left Juan's card`);
+      assert.ok(after.ratio < before.ratio && after.tier === before.tier, `${name}: the camera did not zoom in to keep the ${before.tier} tier: ${JSON.stringify({ before, after })}`);
+    } else {
+      assert.ok(Math.abs(after.ratio - before.ratio) < 1e-9, `${name}: the resize changed the zoom: ${JSON.stringify({ before, after })}`);
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 // A relation whose row is already plotted far away opens in place from the keyboard in a 320×320 canvas with reduced
 // motion: fitting both ends cannot keep the opener in view, so focus is on the opener or the source title in view.
 async function checkDistantInPlaceOpen(page, url) {
@@ -1245,11 +1326,16 @@ export async function checkRelations(page, url, shots) {
   for (const keys of [['Shift'], ['Tab']]) await checkKeysDuringHandoff(page, url, { viewport: [414, 896], target: 'row', keys });
   for (const tabbed of [false, true]) await checkGrownResponse(page, url, { viewport: [1440, 900], tab: tabbed });
   await checkGrownResponse(page, url, { viewport: [390, 844], tab: true });
+  for (const key of [undefined, 'Tab']) {
+    for (const gesture of ['wheel', 'pinch']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture, key });
+    await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [390, 600], gesture: 'wheel', key });
+  }
+  await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture: 'wheel', key: 'Shift' });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);
   await checkRevealFollowsResize(page, url);
   await checkLongRelationList(page, url);
   await checkTallCardByPointer(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom and a mouse or touch drag during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom and a mouse or touch drag during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, a wheel or pinch zoom kept through a window resize unless a key followed it, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
 }
