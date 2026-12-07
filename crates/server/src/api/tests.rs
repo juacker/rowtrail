@@ -90,3 +90,42 @@ async fn a_canceled_traversal_releases_its_connection() {
     writer.kill().unwrap();
     writer.wait().unwrap();
 }
+
+#[tokio::test]
+async fn an_older_refresh_never_replaces_a_newer_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refresh.db");
+    sqlite(&path, "CREATE TABLE one (id INTEGER PRIMARY KEY);");
+    let state = State::default();
+    state
+        .add(&format!("sqlite://{}", path.display()), None)
+        .await
+        .unwrap();
+    let connection = state.connection("c1").unwrap();
+    let before = connection.source.introspect().await.unwrap();
+    sqlite(&path, "CREATE TABLE two (id INTEGER PRIMARY KEY);");
+    let after = connection.source.introspect().await.unwrap();
+    assert_eq!((before.len(), after.len()), (1, 2));
+
+    // The older refresh has read the schema before the change and waits to publish it while the
+    // newer refresh starts.
+    let (release, released) = tokio::sync::oneshot::channel();
+    let older = connection.refresh(async move |_: &Source| {
+        released.await.unwrap();
+        Ok(before)
+    });
+    let newer = async {
+        tokio::task::yield_now().await;
+        connection.refresh(async |_: &Source| Ok(after)).await
+    };
+    let finish_older = async {
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        release.send(()).unwrap();
+    };
+    let (older, newer, ()) = tokio::join!(older, newer, finish_older);
+    older.unwrap();
+    newer.unwrap();
+    assert_eq!(connection.schema().entities.len(), 2);
+}

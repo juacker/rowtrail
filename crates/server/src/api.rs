@@ -10,7 +10,7 @@ use rowtrail_core::{
     explore::{self, Direction, ExploreError, Page},
     infer::infer_schema,
     row::RowRef,
-    schema::Schema,
+    schema::{RawTable, Schema},
     search::{self, SearchResult},
     source::{ConnectionSpec, DatabaseErrorKind, Source, SourceError},
 };
@@ -137,6 +137,7 @@ struct Connection {
     database: String,
     source: Source,
     schema: RwLock<Arc<Schema>>,
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 impl Connection {
@@ -146,6 +147,19 @@ impl Connection {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+    /// Read the schema again and publish it. One refresh runs at a time, so an older read never
+    /// replaces the schema a newer one published.
+    async fn refresh(
+        &self,
+        introspect: impl AsyncFnOnce(&Source) -> Result<Vec<RawTable>, SourceError>,
+    ) -> Result<(), SourceError> {
+        let _running = self.refreshing.lock().await;
+        let tables = introspect(&self.source).await?;
+        *self.schema.write().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(infer_schema(&self.id, &tables));
+        Ok(())
+    }
+
     fn info(&self) -> ConnectionInfo {
         ConnectionInfo {
             id: self.id.clone(),
@@ -228,6 +242,7 @@ impl State {
             id,
             database,
             source,
+            refreshing: Default::default(),
         });
         let info = connection.info();
         self.connections
@@ -312,11 +327,10 @@ async fn refresh(
     Path(id): Path<String>,
 ) -> Result<Json<ConnectionInfo>, ApiError> {
     let connection = state.connection(&id)?;
-    let tables = connection.source.introspect().await.map_err(read_error)?;
-    *connection
-        .schema
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(infer_schema(&connection.id, &tables));
+    connection
+        .refresh(Source::introspect)
+        .await
+        .map_err(read_error)?;
     Ok(Json(connection.info()))
 }
 
