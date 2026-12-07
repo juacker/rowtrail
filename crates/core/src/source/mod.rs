@@ -90,6 +90,9 @@ pub enum DatabaseErrorKind {
     MissingColumn,
     #[error("database file does not exist")]
     MissingFile,
+    /// The file or a WAL side file could not be opened or created for reading.
+    #[error("database file could not be opened read-only")]
+    CannotOpen,
     #[error("other database error")]
     Other,
 }

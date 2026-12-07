@@ -34,10 +34,10 @@ impl Session {
     ) -> Result<Self, SourceError> {
         // An absolute path also prevents SQLite interpreting a filename as a file: URI.
         let path = path.canonicalize().map_err(|err| {
-            SourceError::Connect(if err.kind() == std::io::ErrorKind::NotFound {
-                DatabaseErrorKind::MissingFile
-            } else {
-                DatabaseErrorKind::Other
+            SourceError::Connect(match err.kind() {
+                std::io::ErrorKind::NotFound => DatabaseErrorKind::MissingFile,
+                std::io::ErrorKind::PermissionDenied => DatabaseErrorKind::CannotOpen,
+                _ => DatabaseErrorKind::Other,
             })
         })?;
         let options = SqliteConnectOptions::new()
@@ -216,12 +216,14 @@ fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
     let Some(database) = error.as_database_error() else {
         return DatabaseErrorKind::Other;
     };
-    let code = database
-        .code()
-        .and_then(|code| code.parse::<i32>().ok())
-        .map(|code| code & 0xff);
-    match code {
+    let code = database.code().and_then(|code| code.parse::<i32>().ok());
+    // SQLITE_READONLY_DIRECTORY: a missing WAL side file cannot be created next to the database.
+    if code == Some(1544) {
+        return DatabaseErrorKind::CannotOpen;
+    }
+    match code.map(|code| code & 0xff) {
         Some(5 | 6) => DatabaseErrorKind::Busy,
+        Some(14) => DatabaseErrorKind::CannotOpen,
         Some(1) if database.message().starts_with("no such table: ") => {
             DatabaseErrorKind::MissingTable
         }
@@ -1009,5 +1011,62 @@ mod tests {
         assert_eq!(s.execute(&count).await.unwrap()[0][0].1, Value::Integer(4));
         s.pool.close().await;
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unopenable_files_and_missing_wal_side_files_report_cannot_open() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore<'a>(&'a Path);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let (dir, path, mut writer) = fixture().await;
+        writer.execute("PRAGMA journal_mode=WAL").await.unwrap();
+        writer.close().await.unwrap();
+        let _restore = Restore(dir.path());
+        let wal = dir.path().join("fixture.db-wal");
+        assert!(!wal.exists());
+        let read = ReadQuery::rows("main", "t", vec![], 1);
+        let first_read = async || {
+            let session = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+            session.execute(&read).await.unwrap_err()
+        };
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(dir.path().join("probe"), b"").is_ok() {
+            return; // Permissions are not enforced for this user (root).
+        }
+        // SQLITE_READONLY_DIRECTORY: neither side file exists and neither can be created.
+        assert_eq!(
+            first_read().await,
+            SourceError::Query(DatabaseErrorKind::CannotOpen)
+        );
+
+        // SQLITE_CANTOPEN: the -wal file exists but the -shm file cannot be created.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&wal, b"").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(
+            first_read().await,
+            SourceError::Query(DatabaseErrorKind::CannotOpen)
+        );
+
+        // An unreadable main file fails while connecting.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            Session::open(&path, DEFAULT_TIMEOUT).await.err(),
+            Some(SourceError::Connect(DatabaseErrorKind::CannotOpen))
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        // A folder the user cannot search hides the file itself.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            Session::open(&path, DEFAULT_TIMEOUT).await.err(),
+            Some(SourceError::Connect(DatabaseErrorKind::CannotOpen))
+        );
     }
 }
