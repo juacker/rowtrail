@@ -11,15 +11,17 @@ export function focusTitleOnRemoval(part: HTMLElement | null) {
 /**
  * Keyboard focus follows an action from a card control to the card it selects, such as a relation opening a group
  * card, once that card is rendered: the camera moves to the new card and would leave focus on a control it no longer
- * shows. The user's next key, pointer or wheel input, or a selection of another card, cancels the handoff.
+ * shows. An action that selects nothing, such as rows opened in place, leaves focus in the opener's card, and `stay`
+ * is called to bring it into view once the camera settles. The user's next key, pointer or wheel input, or a selection
+ * of another card, cancels the handoff.
  */
-export function createFocusHandoff(store: GraphStore, layer: HTMLElement) {
-  interface Pending { opener: HTMLElement; card?: string }
+export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: (live: () => boolean, done: () => void) => void = () => undefined) {
+  interface Pending { opener: HTMLElement; source?: string; card?: string; staying?: boolean }
   let pending: Pending | null = null;
   const cancel = () => { pending = null; };
   const unsubscribe = store.subscribe((event) => {
     if (event.type !== 'selection' || !pending) return;
-    if (pending.card === undefined && store.selected !== null) pending.card = store.selected;
+    if (pending.card === undefined && !pending.staying && store.selected !== null) pending.card = store.selected;
     else if (pending.card !== store.selected) pending = null;
   });
   const inputs = ['keydown', 'pointerdown', 'wheel'] as const;
@@ -43,22 +45,30 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement) {
    */
   function run(action: () => unknown, byPointer: boolean) {
     const opener = document.activeElement;
-    const armed: Pending | null = !byPointer && opener instanceof HTMLElement && layer.contains(opener) ? { opener } : null;
+    const armed: Pending | null = !byPointer && opener instanceof HTMLElement && layer.contains(opener)
+      ? { opener, source: opener.closest<HTMLElement>('[data-card-id]')?.dataset.cardId } : null;
     pending = armed;
     const settle = () => {
       if (!armed || pending !== armed) return;
-      if (armed.card === undefined) pending = null;
-      else rendered();
+      if (armed.card !== undefined) {
+        rendered();
+        return;
+      }
+      armed.staying = true;
+      stay(() => pending === armed, () => { if (pending === armed) pending = null; });
     };
     void Promise.resolve(action()).then(settle, settle);
   }
+
+  /** The card of a control activated from the keyboard, while focus may still return to it or stay in it. */
+  function holding() { return pending?.source; }
 
   function dispose() {
     unsubscribe();
     for (const type of inputs) document.removeEventListener(type, cancel, true);
   }
 
-  return { run, rendered, dispose };
+  return { run, rendered, holding, dispose };
 }
 
 export type FocusHandoff = ReturnType<typeof createFocusHandoff>;

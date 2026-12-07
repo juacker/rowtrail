@@ -109,7 +109,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.getCamera().setState(renderer.viewportToFramedGraph({ x: width / 2 + dx, y: height / 2 + dy }));
   }
   const idle = () => !renderer.getCamera().isAnimated() && moving.size === 0;
-  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle } });
+  if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle, camera: () => renderer.getCamera() } });
   let alive = true;
   let stopStress: (() => void) | undefined;
   let probeOnly = false;

@@ -230,6 +230,205 @@ async function checkOpenMovesFocus(page, url, { viewport = [1440, 900], small = 
   }
 }
 
+// The labels of the cards on the canvas.
+function cardLabels(page) {
+  return page.locator('.card-layer article').evaluateAll(cards => cards.map(card => card.getAttribute('aria-label')));
+}
+
+// Opens Juan Pérez from his account by keyboard and shows all his fields, which loads his relations.
+async function openJuan(page, url) {
+  await page.goto(url);
+  await page.getByRole('searchbox').fill('juan.perez@example.com');
+  await page.getByRole('searchbox').press('Enter');
+  await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+  const account = page.getByRole('article', { name: 'juan.perez@example.com', exact: true });
+  await zoomTo(page, account, 'juan.perez@example.com');
+  await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
+  await activate(page, account, 'juan.perez@example.com', /^Users/);
+  const juan = page.getByRole('article', { name: 'Juan Pérez', exact: true });
+  await juan.waitFor({ state: 'attached', timeout: 5000 });
+  await zoomTo(page, juan, 'Juan Pérez');
+  await activate(page, juan, 'Juan Pérez', /more$/);
+  await juan.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ }).waitFor();
+  await idle(page);
+  return juan;
+}
+
+// Rows opened in place from the keyboard, one relation after another, on Juan Pérez's expanded card: once the camera
+// has fitted each, focus is on the opener, or on Juan's title when the opener went away, inside the canvas and
+// receiving the pointer there. With `wheel`, a wheel zoom made while the camera fits the last relation wins: nothing
+// moves the camera after the zoom.
+async function checkInPlaceOpen(page, url, { viewport, relations, wheel = false }) {
+  await page.setViewportSize({ width: viewport[0], height: viewport[1] });
+  try {
+    const juan = await openJuan(page, url);
+    for (const [index, relation] of relations.entries()) {
+      const zooming = wheel && index === relations.length - 1;
+      const name = `${viewport.join('×')}, Juan Pérez → ${relations.slice(0, index + 1).join(' → ')}${zooming ? ' with a wheel zoom during the fit' : ''}`;
+      if (!await juan.and(page.locator('.row-card')).count()) await zoomTo(page, juan, 'Juan Pérez');
+      if (!await juan.locator('.relation-button').count()) {
+        await activate(page, juan, 'Juan Pérez', /more$/);
+        await juan.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ }).waitFor();
+      }
+      await tabTo(page, juan, 'Juan Pérez', new RegExp(`^${relation}`));
+      const count = Number((await page.evaluate(() => globalThis.document.activeElement.textContent)).match(/(\d+)$/)[1]);
+      assert.ok(count > 0 && count <= 25, `${name}: ${count} rows do not open in place`);
+      const before = await cardLabels(page);
+      if (zooming) {
+        const canvas = await page.getByTestId('graph-canvas').boundingBox();
+        await page.evaluate(({ x, y }) => {
+          const camera = globalThis.graphView.camera();
+          // At the wheel, whether the camera was still fitting the opened rows; from then on, camera moves made outside
+          // an animation, as a reveal is: Sigma animates a wheel zoom.
+          globalThis.document.addEventListener('wheel', () => {
+            globalThis.fitting = !globalThis.graphView.idle();
+            globalThis.jumps = 0;
+            camera.on('updated', () => { if (camera.animationCallback === undefined) globalThis.jumps++; });
+          }, { capture: true, once: true });
+          // Zooms in at the canvas's top left corner, away from the opener, a frame after the camera starts fitting the
+          // rows: dispatched in the page, as a round trip from the test can outlast the fit on a loaded machine.
+          globalThis.document.addEventListener('keydown', () => {
+            const started = () => {
+              if (!camera.isAnimated()) return;
+              camera.off('updated', started);
+              globalThis.requestAnimationFrame(() => {
+                globalThis.document.elementFromPoint(x, y).dispatchEvent(new globalThis.WheelEvent('wheel',
+                  { bubbles: true, cancelable: true, clientX: x, clientY: y, deltaY: -240 }));
+              });
+            };
+            camera.on('updated', started);
+          }, { capture: true, once: true });
+        }, { x: canvas.x + 20, y: canvas.y + 20 });
+      }
+      await page.keyboard.press('Enter');
+      if (zooming) {
+        await page.waitForFunction(() => globalThis.fitting !== undefined, null, { timeout: 5000 });
+        assert.ok(await page.evaluate(() => globalThis.fitting), `${name}: the wheel came after the fit`);
+      }
+      // The relation opens: its rows are added as new cards.
+      await page.waitForFunction(({ before, count }) => Array.from(globalThis.document.querySelectorAll('.card-layer article'))
+        .filter(card => !before.includes(card.getAttribute('aria-label'))).length >= count, { before, count }, { timeout: 5000 })
+        .catch(() => assert.fail(`${name}: the ${count} rows did not open as cards`));
+      if (zooming) {
+        await idle(page);
+        for (let i = 0; i < 30; i++) await page.evaluate(() => new Promise(done => globalThis.requestAnimationFrame(done)));
+        assert.equal(await page.evaluate(() => globalThis.jumps), 0, `${name}: the camera moved after the zoom, over the user's input`);
+        return;
+      }
+      await idle(page);
+      const opener = juan.getByRole('region', { name: 'Relations' }).getByRole('button', { name: new RegExp(`^${relation}`) });
+      const expected = await opener.count() ? new RegExp(`^${relation}`) : /^Juan Pérez$/;
+      const focus = await page.evaluate(() => {
+        const el = globalThis.document.activeElement;
+        return { card: el.closest('article')?.getAttribute('aria-label') ?? null, text: el.textContent ?? '', className: el.className };
+      });
+      assert.ok(focus.card === 'Juan Pérez' && expected.test(focus.text),
+        `${name}: focus is on "${focus.className} ${focus.text.slice(0, 30)}" in ${focus.card}, not on ${expected}`);
+      const result = await focusedInView(page);
+      assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+}
+
+// A relation whose row is already plotted far away opens in place from the keyboard in a 320×320 canvas with reduced
+// motion: fitting both ends cannot keep the opener in view, so focus is on the opener or the source title in view.
+async function checkDistantInPlaceOpen(page, url) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const name = '320×320 canvas, reduced motion, distant row';
+  try {
+    await narrowFixture(page, url);
+    const plot = async (text, type) => {
+      await page.getByRole('searchbox').fill(text);
+      await page.getByRole('searchbox').press('Enter');
+      await page.getByTestId('search-results').getByRole('button', { name: type }).first().click();
+      await idle(page);
+      return page.evaluate(() => globalThis.cardFixture.store.selected);
+    };
+    const source = await plot('maria.garcia@example.com', /accounts/i);
+    // Fills the cells around the account, so María García's row is placed far from it.
+    await page.evaluate(source => {
+      const { store } = globalThis.cardFixture;
+      for (let i = 0; i < 200; i++) store.addRelated(source, { id: 'seed', kind: 'fk' }, 'outgoing', [{ entity: 'seed', key: { id: i }, label: `Seed ${i}`, row: {} }], false);
+    }, source);
+    await idle(page);
+    const target = await plot('María García', /users/i);
+    await page.evaluate(source => globalThis.cardFixture.store.select(source, { preserveZoom: true }), source);
+    const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
+    await zoomTo(page, account, 'maria.garcia@example.com');
+    await account.getByRole('button', { name: /^Users/ }).waitFor();
+    await tabTo(page, account, 'maria.garcia@example.com', /^Users/);
+    assert.deepEqual(await focusedInView(page), { inside: true, hit: true, label: 'UsersIncoming · Foreign key · account_id1' },
+      `${name}: Users is not in view before it is opened`);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(({ source, target }) => globalThis.cardFixture.store.graph.areNeighbors(source, target), { source, target });
+    await idle(page);
+    const far = await page.evaluate(({ source, target }) => {
+      const { store, renderer } = globalThis.cardFixture;
+      const a = renderer.graphToViewport(store.graph.getNodeAttributes(source)), b = renderer.graphToViewport(store.graph.getNodeAttributes(target));
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }, { source, target });
+    assert.ok(far > 400, `${name}: the rows are ${Math.round(far)} px apart, too close to test`);
+    const focus = await page.evaluate(() => {
+      const el = globalThis.document.activeElement;
+      return { card: el.closest('article')?.getAttribute('aria-label') ?? null, text: el.textContent ?? '', className: el.className };
+    });
+    assert.ok(focus.card === 'maria.garcia@example.com' && /^Users|^maria\.garcia@example\.com$/.test(focus.text),
+      `${name}: focus is on "${focus.className} ${focus.text.slice(0, 30)}" in ${focus.card}`);
+    const result = await focusedInView(page);
+    assert.deepEqual({ inside: result.inside, hit: result.hit }, { inside: true, hit: true }, `${name}: "${result.label}" is not in view`);
+  } finally {
+    await page.emulateMedia({ reducedMotion: null });
+  }
+}
+
+// A mouse click and a touch tap open a relation with the fit they had before: on a phone the camera zooms out to fit
+// both rows, past the zoom that shows cards, and focus is not moved.
+async function checkPointerOpenFit(page, url) {
+  const viewport = { width: 390, height: 844 };
+  for (const touch of [false, true]) {
+    const context = touch ? await page.context().browser().newContext({ viewport, hasTouch: true, isMobile: true }) : null;
+    const tab = context ? await context.newPage() : page;
+    const name = `390×844, Users by ${touch ? 'touch' : 'mouse'}`;
+    try {
+      await tab.setViewportSize(viewport);
+      await tab.goto(url);
+      await tab.getByRole('searchbox').fill('maria.garcia@example.com');
+      await tab.getByRole('searchbox').press('Enter');
+      await tab.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+      const account = tab.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
+      await zoomTo(tab, account, 'maria.garcia@example.com');
+      const users = account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ });
+      await users.waitFor();
+      // Brings Users into reach by dragging bare canvas, without the keyboard.
+      for (let i = 0; ; i++) {
+        assert.ok(i < 30, `${name}: Users never came within reach`);
+        const box = await users.boundingBox(), canvas = await tab.getByTestId('graph-canvas').boundingBox();
+        const hit = await users.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          return el.contains(globalThis.document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        });
+        if (box.y >= canvas.y && box.y + box.height <= canvas.y + canvas.height && hit) break;
+        const point = await emptyPoint(tab);
+        const dy = Math.max(-canvas.height / 3, Math.min(canvas.height / 3, canvas.y + canvas.height / 2 - (box.y + box.height / 2)));
+        await tab.mouse.move(point.x, point.y);
+        await tab.mouse.down();
+        await tab.mouse.move(point.x, point.y + dy, { steps: 4 });
+        await tab.mouse.up();
+        await idle(tab);
+      }
+      await (touch ? users.tap() : users.click());
+      await tab.getByRole('article', { name: 'María García', exact: true }).waitFor({ state: 'attached', timeout: 5000 }).catch(() => undefined);
+      await idle(tab);
+      assert.equal(await tab.locator('.card-layer').getAttribute('data-tier'), 'dot', `${name}: the fit kept cards`);
+      assert.ok(!await tab.evaluate(() => globalThis.document.activeElement?.classList.contains('row-title')), `${name}: focus moved to a title`);
+    } finally {
+      await context?.close();
+    }
+  }
+}
+
 // A camera move made after a control gains keyboard focus wins over bringing that control into view.
 async function checkRevealYieldsToCamera(page, url) {
   const { row } = await narrowFixture(page, url);
@@ -548,9 +747,14 @@ export async function checkRelations(page, url, shots) {
     for (const reduced of [false, true]) await checkOpenMovesFocus(page, url, { small, reduced });
   }
   for (const viewport of [[390, 844], [414, 896]]) await checkOpenMovesFocus(page, url, { viewport });
+  for (const viewport of [[390, 844], [414, 896]]) await checkInPlaceOpen(page, url, { viewport, relations: ['Addresses'] });
+  await checkInPlaceOpen(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders', 'Event log'] });
+  await checkInPlaceOpen(page, url, { viewport: [1440, 900], relations: ['Addresses', 'Orders'], wheel: true });
+  await checkDistantInPlaceOpen(page, url);
+  await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);
   await checkRevealFollowsResize(page, url);
   await checkLongRelationList(page, url);
   await checkTallCardByPointer(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus following a group and a group row opened from the keyboard but not a pointer click, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
 }

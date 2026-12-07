@@ -14,7 +14,8 @@ function setup() {
   const source = store.addRow(row(1));
   const destination = store.addRow(row(2));
   store.select(source);
-  const handoff = createFocusHandoff(store, layer);
+  const stays: { live: () => boolean; done: () => void }[] = [];
+  const handoff = createFocusHandoff(store, layer, (live, done) => { stays.push({ live, done }); });
   const mount = (id: string) => {
     const anchor = document.createElement('div');
     anchor.dataset.cardId = id;
@@ -26,7 +27,7 @@ function setup() {
   opener.focus();
   const outside = document.createElement('button');
   document.body.append(outside);
-  return { store, layer, handoff, source, destination, mount, anchor, opener, outside };
+  return { store, layer, handoff, source, destination, mount, anchor, opener, outside, stays };
 }
 
 const tick = () => new Promise(resolve => setTimeout(resolve));
@@ -112,10 +113,12 @@ it('moves focus when the opener card was culled while the destination was mounti
 });
 
 it('stops waiting when the action selects nothing, as when it is refused or opens rows in place', async () => {
-  const { store, handoff, destination, mount, opener } = setup();
+  const { store, handoff, destination, mount, opener, stays } = setup();
   handoff.run(() => Promise.resolve(), false);
   await tick();
+  expect(stays).toHaveLength(1);
   store.select(destination);
+  expect(stays[0]!.live()).toBe(false);
   mount(destination);
   handoff.rendered();
   expect(document.activeElement).toBe(opener);
@@ -129,5 +132,54 @@ it('stops waiting when another card is selected before the destination renders',
   mount(destination);
   handoff.rendered();
   expect(document.activeElement).toBe(opener);
+  handoff.dispose();
+});
+
+it('holds the opener card from a keyboard activation until the camera has settled after an action that selected nothing', async () => {
+  const { handoff, source, stays } = setup();
+  let answer!: () => void;
+  handoff.run(() => new Promise<void>(resolve => { answer = resolve; }), false);
+  expect(handoff.holding()).toBe(source);
+  answer();
+  await tick();
+  expect(stays).toHaveLength(1);
+  expect(stays[0]!.live()).toBe(true);
+  expect(handoff.holding()).toBe(source);
+  stays[0]!.done();
+  expect(handoff.holding()).toBeUndefined();
+  expect(stays[0]!.live()).toBe(false);
+  handoff.dispose();
+});
+
+it('holds nothing for a pointer activation', async () => {
+  const { handoff, stays } = setup();
+  handoff.run(() => Promise.resolve(), true);
+  expect(handoff.holding()).toBeUndefined();
+  await tick();
+  expect(stays).toHaveLength(0);
+  handoff.dispose();
+});
+
+it.each([
+  ['a key', new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })],
+  ['the pointer', new MouseEvent('pointerdown', { bubbles: true })],
+  ['the wheel', new WheelEvent('wheel', { bubbles: true })],
+])('lets go of the opener card when the user acts with %s before the camera settles', async (_, input) => {
+  const { layer, handoff, stays } = setup();
+  handoff.run(() => Promise.resolve(), false);
+  await tick();
+  layer.dispatchEvent(input);
+  expect(handoff.holding()).toBeUndefined();
+  expect(stays[0]!.live()).toBe(false);
+  handoff.dispose();
+});
+
+it('stops holding when the destination card takes focus', () => {
+  const { store, handoff, destination, mount, stays } = setup();
+  handoff.run(() => store.select(destination), false);
+  mount(destination);
+  handoff.rendered();
+  expect(handoff.holding()).toBeUndefined();
+  expect(stays).toHaveLength(0);
   handoff.dispose();
 });
