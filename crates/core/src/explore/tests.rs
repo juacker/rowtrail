@@ -27,14 +27,20 @@ async fn counts_at_most_pool_size_relations_concurrently() {
     let active = Cell::new(0);
     let peak = Cell::new(0);
     let key = serde_json::json!({"id": 1}).as_object().unwrap().clone();
-    let groups = neighbors_with(&source, &schema, "c:main.parent", &key, async |query| {
-        active.set(active.get() + 1);
-        peak.set(peak.get().max(active.get()));
-        tokio::task::yield_now().await;
-        let rows = source.execute(query).await;
-        active.set(active.get() - 1);
-        rows
-    })
+    let groups = neighbors_with(
+        &source,
+        &schema,
+        "c:main.parent",
+        &key,
+        async |source: &Source, query| {
+            active.set(active.get() + 1);
+            peak.set(peak.get().max(active.get()));
+            tokio::task::yield_now().await;
+            let rows = source.execute(query).await;
+            active.set(active.get() - 1);
+            rows
+        },
+    )
     .await
     .unwrap()
     .unwrap()
@@ -85,7 +91,7 @@ async fn outgoing_reads_never_mix_two_versions_of_the_row() {
             .unwrap()
             .id;
         let updated = Cell::new(false);
-        let read = async |query: &ReadQuery| {
+        let read = async |source: &Source, query: &ReadQuery| {
             if !updated.replace(true) {
                 let mut writer = options.connect().await.unwrap();
                 writer.execute(update).await.unwrap();
