@@ -523,31 +523,53 @@ mod tests {
         );
     }
 
+    struct Trace {
+        encoding_delay: Duration,
+        statements: std::sync::Mutex<Vec<String>>,
+    }
+    impl Trace {
+        fn started(&self, sql: &str) -> bool {
+            self.statements.lock().unwrap().iter().any(|s| s == sql)
+        }
+    }
+
+    /// Records each statement that starts running on the connection and delays `PRAGMA encoding`.
     #[expect(unsafe_code)]
-    async fn delay_encoding_read(conn: &mut SqliteConnection, delay: Duration) {
+    async fn trace_statements(
+        conn: &mut SqliteConnection,
+        encoding_delay: Duration,
+    ) -> &'static Trace {
         use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 
-        extern "C" fn trace(
+        extern "C" fn record(
             _: c_uint,
             context: *mut c_void,
             _: *mut c_void,
             sql: *mut c_void,
         ) -> c_int {
             // SAFETY: SQLITE_TRACE_STMT passes the statement's NUL-terminated SQL text, and the
-            // context is the leaked Duration below.
-            let (sql, delay) = unsafe {
+            // context is the leaked Trace below.
+            let (sql, trace) = unsafe {
                 (
                     CStr::from_ptr(sql as *const c_char),
-                    *(context as *const Duration),
+                    &*(context as *const Trace),
                 )
             };
+            trace
+                .statements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(sql.to_string_lossy().into_owned());
             if sql.to_bytes() == b"PRAGMA encoding" {
-                std::thread::sleep(delay);
+                std::thread::sleep(trace.encoding_delay);
             }
             0
         }
 
-        let context = Box::into_raw(Box::new(delay)).cast::<c_void>();
+        let trace: &'static Trace = Box::leak(Box::new(Trace {
+            encoding_delay,
+            statements: Default::default(),
+        }));
         let mut handle = conn.lock_handle().await.unwrap();
         // SAFETY: the guard holds the connection exclusively. The context is leaked, so it outlives
         // the connection.
@@ -555,11 +577,32 @@ mod tests {
             libsqlite3_sys::sqlite3_trace_v2(
                 handle.as_raw_handle().as_ptr(),
                 libsqlite3_sys::SQLITE_TRACE_STMT,
-                Some(trace),
-                context,
+                Some(record),
+                std::ptr::from_ref(trace).cast_mut().cast(),
             )
         };
         assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+        trace
+    }
+
+    /// The connection's identity and the bytes its parsed schema occupies.
+    #[expect(unsafe_code)]
+    async fn schema_memory(conn: &mut SqliteConnection) -> (usize, i32) {
+        let mut handle = conn.lock_handle().await.unwrap();
+        let db = handle.as_raw_handle().as_ptr();
+        let (mut used, mut highwater) = (0, 0);
+        // SAFETY: the guard holds the connection exclusively for the call.
+        let rc = unsafe {
+            libsqlite3_sys::sqlite3_db_status(
+                db,
+                libsqlite3_sys::SQLITE_DBSTATUS_SCHEMA_USED,
+                &mut used,
+                &mut highwater,
+                0,
+            )
+        };
+        assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+        (db as usize, used)
     }
 
     #[tokio::test]
@@ -571,11 +614,12 @@ mod tests {
             .unwrap();
         session.schema_timeout = Duration::from_secs(3);
         let mut conn = session.pool.acquire().await.unwrap();
-        delay_encoding_read(&mut conn, delay).await;
+        let trace = trace_statements(&mut conn, delay).await;
         drop(conn);
         let start = Instant::now();
         let result = session.introspect().await;
         let elapsed = start.elapsed();
+        assert!(trace.started("PRAGMA encoding"));
         session.timeout = Duration::from_secs(2);
         assert!(matches!(result, Err(SourceError::Timeout)), "{result:?}");
         assert!(elapsed < delay, "{elapsed:?}");
@@ -591,7 +635,8 @@ mod tests {
 
     #[tokio::test]
     async fn cold_schema_load_is_interrupted_at_the_statement_budget() {
-        // SQLite parses the schema while preparing a connection's first statement that needs it.
+        // SQLite parses the schema while preparing a connection's first statement that needs it,
+        // here `PRAGMA encoding`.
         const TABLES: usize = 400;
         const COLUMNS: usize = 100;
         let (_dir, path, mut writer) = fixture().await;
@@ -607,35 +652,27 @@ mod tests {
             .await
             .unwrap();
         writer.close().await.unwrap();
-        let mut cold = SqliteConnectOptions::new()
-            .filename(&path)
-            .read_only(true)
-            .connect()
+        let mut session = Session::open_pool(&path, Duration::from_millis(10), 1)
             .await
             .unwrap();
-        let start = Instant::now();
-        sqlx::query("SELECT count(*) FROM sqlite_schema")
-            .fetch_one(&mut cold)
-            .await
-            .unwrap();
-        let load = start.elapsed();
-        cold.close().await.unwrap();
-        let budget = Duration::from_millis(10);
-        assert!(
-            load > budget * 10,
-            "the fixture loads too fast to tell: {load:?}"
-        );
-        let mut session = Session::open_pool(&path, budget, 1).await.unwrap();
         session.schema_timeout = Duration::from_secs(10);
-        let start = Instant::now();
+        let mut conn = session.pool.acquire().await.unwrap();
+        let trace = trace_statements(&mut conn, Duration::ZERO).await;
+        let (worker, unloaded) = schema_memory(&mut conn).await;
+        drop(conn);
         let result = session.introspect().await;
-        let elapsed = start.elapsed();
         assert!(
             matches!(result, Err(SourceError::Timeout)),
             "{:?}",
             result.map(|t| t.len())
         );
-        assert!(elapsed < load / 2, "{elapsed:?}");
+        // The checkout waits for the worker, so this observes where the worker stopped, whatever
+        // the caller's timers did.
+        let mut conn = session.pool.acquire().await.unwrap();
+        assert_eq!(schema_memory(&mut conn).await, (worker, unloaded));
+        assert!(trace.started("BEGIN"));
+        assert!(!trace.started("PRAGMA encoding"));
+        drop(conn);
         session.timeout = Duration::from_secs(5);
         assert_eq!(
             session
@@ -645,6 +682,9 @@ mod tests {
                 .1,
             Value::Integer(3)
         );
+        let mut conn = session.pool.acquire().await.unwrap();
+        let (_, loaded) = schema_memory(&mut conn).await;
+        assert!(loaded > unloaded, "{loaded} <= {unloaded}");
     }
     #[tokio::test]
     async fn blocked_catalog_statement_times_out_before_schema_deadline() {
