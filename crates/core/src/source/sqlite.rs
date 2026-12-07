@@ -167,8 +167,10 @@ impl CheckedRead {
 
 type Statement = sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
 
-/// The progress handler interrupts the statement, including a schema load during its
-/// preparation, once the budget is spent. A failure after that point is a timeout.
+/// SQLite calls the progress handler every 1000 virtual-machine steps, including while
+/// preparing a statement that loads the schema, and the statement fails at the first call
+/// after the budget is spent. Work between calls runs on, so the worker can outlast the
+/// budget; callers bound their own wait with a timer. A failure after the budget is a timeout.
 async fn fetch_interruptible(
     statement: Statement,
     connection: &mut SqliteConnection,
