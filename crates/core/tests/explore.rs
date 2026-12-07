@@ -781,6 +781,55 @@ async fn declared_relations_match_like_foreign_key_checks() {
 }
 
 #[tokio::test]
+async fn affinity_mismatches_stay_in_the_schema_but_are_not_navigable() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("affinity.db");
+    // The catalog reports "" for both an explicitly empty type (NUMERIC) and an omitted one
+    // (BLOB). STRICT ANY keeps text as text; ordinary ANY converts '001' to an integer.
+    execute(
+        &path,
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE empty_parent (id INTEGER PRIMARY KEY, code \"\" UNIQUE);
+         INSERT INTO empty_parent VALUES (1, '001');
+         CREATE TABLE undeclared_child (id INTEGER PRIMARY KEY, code REFERENCES empty_parent(code));
+         INSERT INTO undeclared_child VALUES (1, '001');
+         CREATE TABLE strict_parent (id INTEGER PRIMARY KEY, code ANY UNIQUE) STRICT;
+         INSERT INTO strict_parent VALUES (1, 1), (2, '001');
+         CREATE TABLE ordinary_any (id INTEGER PRIMARY KEY, code ANY REFERENCES strict_parent(code));
+         INSERT INTO ordinary_any VALUES (1, '001');
+         CREATE TABLE strict_child (id INTEGER PRIMARY KEY,
+           code ANY REFERENCES strict_parent(code)) STRICT;
+         INSERT INTO strict_child VALUES (1, '001');
+         CREATE TABLE owners (id INTEGER PRIMARY KEY);
+         INSERT INTO owners VALUES (1);
+         CREATE TABLE assets (id INTEGER PRIMARY KEY, owner_id SERIAL);
+         INSERT INTO assets VALUES (1, 1);",
+    )
+    .await;
+    let (source, schema) = open(&path).await;
+    assert_unavailable(
+        &source,
+        &schema,
+        declared(&schema, "undeclared_child", "code"),
+    )
+    .await;
+    assert_unavailable(&source, &schema, declared(&schema, "ordinary_any", "code")).await;
+    let inferred = relation(&schema, "assets", "owner_id");
+    assert!(inferred.contains(":inferred:"), "{inferred}");
+    assert_unavailable(&source, &schema, inferred).await;
+    let rel = declared(&schema, "strict_child", "code");
+    let found = both_ways(
+        &source,
+        &schema,
+        rel,
+        ("strict_child", 1),
+        ("strict_parent", 2),
+    )
+    .await;
+    assert_eq!(found, [(1, 1), (1, 1)], "STRICT ANY on both sides");
+}
+
+#[tokio::test]
 async fn incoming_rows_join_the_exact_source_row() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("identity.db");
