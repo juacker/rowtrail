@@ -384,37 +384,16 @@ async fn row(
         .ok_or_else(|| ApiError::not_found("row not found"))
 }
 
-/// Run a traversal on a blocking thread. The compiler cannot prove core's traversal futures
-/// `Send`, which a multi-threaded server requires of handler futures.
-async fn traverse<T, F>(work: impl FnOnce() -> F + Send + 'static) -> Result<T, ApiError>
-where
-    F: Future<Output = Result<Option<T>, ExploreError>>,
-    T: Send + 'static,
-{
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || runtime.block_on(work()))
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal",
-                "the read stopped unexpectedly",
-            )
-        })?
-        .map_err(explore_error)?
-        .ok_or_else(|| ApiError::not_found("row not found"))
-}
-
 async fn neighbors(
     extract::State(state): Shared,
     Body(body): Body<RowRequest>,
 ) -> Result<Json<explore::Neighbors>, ApiError> {
     let (connection, schema) = state.owner(&body.entity)?;
-    traverse(move || async move {
-        explore::neighbors(&connection.source, &schema, &body.entity, &body.key).await
-    })
-    .await
-    .map(Json)
+    explore::neighbors(&connection.source, &schema, &body.entity, &body.key)
+        .await
+        .map_err(explore_error)?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("row not found"))
 }
 
 #[derive(Deserialize)]
@@ -439,18 +418,20 @@ async fn related(
             .map(|l| l.min(rowtrail_core::query::MAX_ROWS.into()) as u32),
         offset: body.offset,
     };
-    traverse(move || async move {
-        explore::related(
-            &connection.source,
-            &schema,
-            &body.entity,
-            &body.key,
-            &body.relation,
-            body.direction,
-            page,
-        )
-        .await
-    })
+    explore::related(
+        &connection.source,
+        &schema,
+        &body.entity,
+        &body.key,
+        &body.relation,
+        body.direction,
+        page,
+    )
     .await
+    .map_err(explore_error)?
     .map(Json)
+    .ok_or_else(|| ApiError::not_found("row not found"))
 }
+
+#[cfg(test)]
+mod tests;

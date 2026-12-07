@@ -194,11 +194,12 @@ impl<'a> Traversal<'a> {
 
     async fn total(
         &self,
-        read: &impl AsyncFn(&ReadQuery) -> Result<Vec<Row>, SourceError>,
+        source: &Source,
+        read: &impl AsyncFn(&Source, &ReadQuery) -> Result<Vec<Row>, SourceError>,
     ) -> Result<i64, SourceError> {
         let query =
             ReadQuery::count(&self.target.schema, &self.target.table).join(self.join.clone());
-        match read(&query).await {
+        match read(source, &query).await {
             Ok(rows) => match rows.first().and_then(|row| row.first()) {
                 Some((_, Value::Integer(n))) => Ok(*n),
                 _ => Err(SourceError::Query(DatabaseErrorKind::Other)),
@@ -223,10 +224,7 @@ pub async fn neighbors(
     entity_id: &str,
     key: &Map<String, Json>,
 ) -> Result<Option<Neighbors>, ExploreError> {
-    neighbors_with(source, schema, entity_id, key, async |query| {
-        source.execute(query).await
-    })
-    .await
+    neighbors_with(source, schema, entity_id, key, Source::execute).await
 }
 
 async fn neighbors_with(
@@ -234,7 +232,7 @@ async fn neighbors_with(
     schema: &Schema,
     entity_id: &str,
     key: &Map<String, Json>,
-    read: impl AsyncFn(&ReadQuery) -> Result<Vec<Row>, SourceError>,
+    read: impl AsyncFn(&Source, &ReadQuery) -> Result<Vec<Row>, SourceError>,
 ) -> Result<Option<Neighbors>, ExploreError> {
     let entity = entity_by_id(schema, entity_id)?;
     let Some((values, key)) = find(source, entity, key).await? else {
@@ -251,7 +249,7 @@ async fn neighbors_with(
     let mut groups = Vec::with_capacity(traversals.len());
     // Each read's timeout includes its wait for a connection, so never queue more than the pool.
     for batch in traversals.chunks(POOL_SIZE as usize) {
-        let counts = join_all(batch.iter().map(|t| t.total(&read))).await;
+        let counts = join_all(batch.iter().map(|t| t.total(source, &read))).await;
         for (t, count) in batch.iter().zip(counts) {
             groups.push(NeighborGroup {
                 relation: t.relation.id.clone(),
@@ -280,7 +278,7 @@ pub async fn related(
         (entity_id, key),
         (relation_id, direction),
         page,
-        async |query| source.execute(query).await,
+        Source::execute,
     )
     .await
 }
@@ -291,7 +289,7 @@ async fn related_with(
     (entity_id, key): (&str, &Map<String, Json>),
     (relation_id, direction): (&str, Direction),
     page: Page,
-    read: impl AsyncFn(&ReadQuery) -> Result<Vec<Row>, SourceError>,
+    read: impl AsyncFn(&Source, &ReadQuery) -> Result<Vec<Row>, SourceError>,
 ) -> Result<Option<Related>, ExploreError> {
     let entity = entity_by_id(schema, entity_id)?;
     let relation = schema
@@ -333,7 +331,7 @@ async fn related_with(
         rows = rows.order_by(column, Order::Asc);
     }
     let rows = rows.join(traversal.join.clone());
-    let (rows, total) = join(read(&rows), traversal.total(&read)).await;
+    let (rows, total) = join(read(source, &rows), traversal.total(source, &read)).await;
     Ok(Some(Related {
         rows: rows?
             .into_iter()
