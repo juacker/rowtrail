@@ -147,8 +147,9 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     animate(cardTarget, motion.matches ? 1 : duration, false, true);
   });
   resized.observe(container);
-  // Zooming or dragging the camera takes it over from a search hit's framing; a click or tap on the empty canvas
-  // does not.
+  // Zooming or dragging the camera, or keyboard focus moving into a card (`release`, called by the card layer, which
+  // then keeps the focused control in view), takes it over from a search hit's framing; a click or tap on the empty
+  // canvas does not.
   const release = () => { cardTarget = null; };
   // The captors emit these before animating the zoom.
   mouse.on('wheel', release).on('doubleClick', release);
@@ -233,5 +234,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, reveal, spacing, keyboard, destination, rescale };
+  return { renderer, moving, dispose, probeOnly, reveal, release, spacing, keyboard, destination, rescale };
 }

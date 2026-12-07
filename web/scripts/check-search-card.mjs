@@ -214,6 +214,52 @@ export async function checkSearchCard(browser, url) {
     assert.deepEqual(errors, []);
     await page.close();
   }
+  // Keyboard focus moved into the hit's card is newer input than the framing: a later shrink keeps the
+  // focused control whole and under the pointer instead of recentring the hit. The hit opens from the
+  // keyboard, leaving focus on Results, or by a click, after which Tab walks the card from its title.
+  const intoCard = [
+    { from: tablet, to: short, open: 'keyboard', control: 'Close' },
+    { from: { width: 414, height: 896 }, to: { width: 414, height: 600 }, open: 'keyboard', control: 'Close' },
+    { from: wide, to: { width: 1440, height: 340 }, open: 'pointer', control: /^Users/ },
+  ];
+  for (const { from, to, open, control } of intoCard) {
+    const name = `${from.width}×${from.height} → ${to.width}×${to.height}, ${open === 'keyboard' ? 'Shift+Tab from Results' : 'Tab from the title'} into the hit's card`;
+    const page = await browser.newPage({ viewport: from });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(url);
+    await page.locator('[data-ready=true]').waitFor();
+    await page.getByRole('searchbox').fill('juan.perez@example.com');
+    await page.getByRole('searchbox').press('Enter');
+    const hit = page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first();
+    if (open === 'keyboard') await hit.press('Enter'); else await hit.click();
+    await page.getByRole('region', { name: 'Relations', exact: true }).getByRole('button', { name: /^Users/ }).waitFor();
+    await settle(page);
+    const focused = () => page.evaluate(() => {
+      const target = globalThis.document.activeElement;
+      const box = target.getBoundingClientRect(), canvas = globalThis.document.querySelector('.graph-canvas').getBoundingClientRect();
+      const hit = globalThis.document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return { label: target.textContent, card: target.closest('.card-layer') !== null,
+        inside: box.left >= canvas.left && box.top >= canvas.top && box.right <= canvas.right && box.bottom <= canvas.bottom,
+        hit: hit !== null && target.contains(hit) };
+    });
+    if (open === 'keyboard') {
+      assert.equal((await focused()).label, '← Results', `${name}: focus before Shift+Tab`);
+      await page.keyboard.press('Shift+Tab');
+    } else {
+      await page.getByRole('article', { name: 'juan.perez@example.com', exact: true }).getByRole('button', { name: 'juan.perez@example.com', exact: true }).focus();
+      for (let i = 0; i < 30 && !control.test((await focused()).label); i++) await page.keyboard.press('Tab');
+    }
+    await settle(page);
+    const before = await focused();
+    assert.ok(typeof control === 'string' ? before.label === control : control.test(before.label), `${name}: focus is on ${before.label}`);
+    assert.deepEqual({ ...before, label: undefined }, { label: undefined, card: true, inside: true, hit: true }, `${name}: before the shrink`);
+    await page.setViewportSize(to);
+    await settle(page);
+    assert.deepEqual(await focused(), before, `${name}: after the shrink`);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
   // Growing the canvas while the hit is framed must redraw the WebGL layers that the resize cleared.
   // No app flow grows the canvas without a window resize; the probe narrows the side panels instead.
   {

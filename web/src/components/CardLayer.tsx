@@ -222,6 +222,8 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     const focusin = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
+      // Keyboard focus in a card is newer input than a search hit's framing, which would recentre the hit on a resize.
+      view.release();
       shown = null;
       observe(target);
       if (!waiting(target)) schedule(focused(target));
