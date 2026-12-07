@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { checkCardTiers, checkNarrowCard } from './check-card-tiers.mjs';
 import { checkRelations } from './check-relations.mjs';
+import { checkSearchCard } from './check-search-card.mjs';
 import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 import { frameStatistics, assertSmoothPan } from '../src/mock/frame-statistics.ts';
@@ -89,6 +90,7 @@ try {
   await checkCardTiers(page, url);
   await checkNarrowCard(page, url);
   await checkRelations(page, url, process.env.RELATIONS_SHOTS);
+  await checkSearchCard(browser, url);
   assert.deepEqual(errors, []);
   disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });
   const fallback = await disabledBrowser.newPage();

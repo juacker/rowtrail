@@ -113,7 +113,7 @@ async function checkKeyboardReach(page, url, small) {
   if (small) await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
   await page.getByRole('searchbox').fill('maria.garcia@example.com');
   await page.getByRole('searchbox').press('Enter');
-  await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+  await page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
   const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
   await zoomTo(page, account, 'maria.garcia@example.com');
   await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
@@ -191,7 +191,7 @@ async function checkOpenMovesFocus(page, url, { viewport = [1440, 900], small = 
     if (small) await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
     await page.getByRole('searchbox').fill('maria.garcia@example.com');
     await page.getByRole('searchbox').press('Enter');
-    await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+    await page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
     const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
     await zoomTo(page, account, 'maria.garcia@example.com');
     await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
@@ -240,7 +240,7 @@ async function openJuan(page, url) {
   await page.goto(url);
   await page.getByRole('searchbox').fill('juan.perez@example.com');
   await page.getByRole('searchbox').press('Enter');
-  await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+  await page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
   const account = page.getByRole('article', { name: 'juan.perez@example.com', exact: true });
   await zoomTo(page, account, 'juan.perez@example.com');
   await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
@@ -598,7 +598,7 @@ async function openMaria(page, url, group = false) {
   await page.goto(url);
   await page.getByRole('searchbox').fill('maria.garcia@example.com');
   await page.getByRole('searchbox').press('Enter');
-  await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+  await page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
   const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
   await zoomTo(page, account, 'maria.garcia@example.com');
   await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).waitFor();
@@ -997,18 +997,18 @@ async function checkDistantInPlaceOpen(page, url) {
     const plot = async (text, type) => {
       await page.getByRole('searchbox').fill(text);
       await page.getByRole('searchbox').press('Enter');
-      await page.getByTestId('search-results').getByRole('button', { name: type }).first().click();
+      await page.getByTestId('search-results').getByRole('region', { name: type }).getByRole('button').first().click();
       await idle(page);
       return page.evaluate(() => globalThis.cardFixture.store.selected);
     };
-    const source = await plot('maria.garcia@example.com', /accounts/i);
+    const source = await plot('maria.garcia@example.com', /^accounts/i);
     // Fills the cells around the account, so María García's row is placed far from it.
     await page.evaluate(source => {
       const { store } = globalThis.cardFixture;
       for (let i = 0; i < 200; i++) store.addRelated(source, { id: 'seed', kind: 'fk' }, 'outgoing', [{ entity: 'seed', key: { id: i }, label: `Seed ${i}`, row: {} }], false);
     }, source);
     await idle(page);
-    const target = await plot('María García', /users/i);
+    const target = await plot('María García', /^users/i);
     await page.evaluate(source => globalThis.cardFixture.store.select(source, { preserveZoom: true }), source);
     const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
     await zoomTo(page, account, 'maria.garcia@example.com');
@@ -1051,7 +1051,7 @@ async function checkPointerOpenFit(page, url) {
       await tab.goto(url);
       await tab.getByRole('searchbox').fill('maria.garcia@example.com');
       await tab.getByRole('searchbox').press('Enter');
-      await tab.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+      await tab.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
       const account = tab.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
       await zoomTo(tab, account, 'maria.garcia@example.com');
       const users = account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ });
@@ -1274,7 +1274,7 @@ async function checkTallCardByPointer(page, url) {
     await page.goto(url);
     await page.getByRole('searchbox').fill('maria.garcia@example.com');
     await page.getByRole('searchbox').press('Enter');
-    await page.getByTestId('search-results').getByRole('button', { name: /accounts/i }).click();
+    await page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
     const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
     await zoomTo(page, account, 'maria.garcia@example.com');
     await account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ }).press('Enter');
@@ -1305,7 +1305,7 @@ export async function checkRelations(page, url, shots) {
   await page.getByRole('searchbox').fill('maria.garcia@example.com');
   await page.getByRole('searchbox').press('Enter');
   const results = page.getByTestId('search-results');
-  await results.getByRole('button', { name: /accounts/i }).click();
+  await results.getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
   const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
   const users = account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ });
   await users.waitFor();
@@ -1370,7 +1370,7 @@ export async function checkRelations(page, url, shots) {
   await page.getByRole('button', { name: '← Results' }).click().catch(() => {});
   await page.getByRole('searchbox').fill('maria.garcia@example.com');
   await page.getByRole('searchbox').press('Enter');
-  await results.getByRole('button', { name: /customers/i }).click();
+  await results.getByRole('region', { name: /^customers/i }).getByRole('button').first().click();
   const customer = page.locator('article[data-selected=true]');
   const events = customer.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Web events/ });
   await events.waitFor();
@@ -1386,7 +1386,7 @@ export async function checkRelations(page, url, shots) {
   await page.getByRole('button', { name: '← Results' }).click().catch(() => {});
   await page.getByRole('searchbox').fill('Electronics');
   await page.getByRole('searchbox').press('Enter');
-  await results.getByRole('button', { name: /categories/i }).first().click();
+  await results.getByRole('region', { name: /^categories/i }).getByRole('button').first().click();
   const category = page.locator('article[data-selected=true]');
   await category.getByRole('button', { name: /more$|Show all/ }).click();
   const parent = category.locator('.field-list > div').filter({ has: page.getByRole('term').filter({ hasText: /^parent_id$/ }) });

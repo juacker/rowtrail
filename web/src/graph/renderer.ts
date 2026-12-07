@@ -2,7 +2,7 @@ import Sigma from 'sigma';
 import { NodePointProgram } from 'sigma/rendering';
 import type { CameraState } from 'sigma/types';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
-import { focusRatio } from './focus-ratio';
+import { cardRatio, focusRatio } from './focus-ratio';
 import { chipSpacing } from './card-tier';
 import { minimumSpacing, type GraphStore, type Point, type RelationEdge, type CanvasNode } from './store';
 
@@ -51,10 +51,11 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   renderer.on('leaveNode', () => store.hover(null));
   // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends a camera
   // move that a keyboard relation open started (`keepCards`), its fit or the move to the card it selects, replacing it
-  // as any newer animation does; other animations keep Sigma's behaviour. No pan boundaries are set, so the empty
-  // target leaves the camera be.
-  let active: { state: Target; until: number; keyboard: boolean; done: () => void } | null = null;
-  const hold = () => { if (active?.keyboard) void renderer.getCamera().animate({}, { duration: 1 }); };
+  // as any newer animation does, and a drag ends the framing of a search hit's card (`card`); other animations keep
+  // Sigma's behaviour. No pan boundaries are set, so the empty target leaves the camera be.
+  let active: { state: Target; until: number; keyboard: boolean; card: boolean; done: () => void } | null = null;
+  const camera = renderer.getCamera();
+  const hold = () => { if (active?.keyboard) void camera.animate({}, { duration: 1 }); };
   // Whether the latest camera input came from the pointer: a press, a wheel, a drag or a pinch on the canvas, but not
   // hovering, or a control clicked or tapped, which may change the canvas size. A keyboard action, Tab moving focus or a
   // key activating a control, hands the camera back; other keys leave it. A pinch or a settled wheel zoom leaves no
@@ -101,6 +102,8 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   graph.on('cleared', reset);
   graph.forEachNode((key, attributes) => move({ key, attributes }));
 
+  // The camera framing a search hit's card, until the selection changes or the user zooms or drags the camera.
+  let cardTarget: Target | null = null;
   const unsubscribe = store.subscribe((event) => {
     if (event.type !== 'focus') {
       // Sigma already consumes Graphology mutations. Only external display state needs a refresh.
@@ -114,23 +117,64 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
       left = Math.min(left, x); right = Math.max(right, x);
       bottom = Math.min(bottom, y); top = Math.max(top, y);
     }
-    const camera = renderer.getCamera();
-    let ratio = event.nodes.length === 1 ? focusRatio(camera.ratio)
+    let ratio = event.preserveZoom ? camera.ratio : event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
     // On-screen spacing shrinks in proportion as the ratio grows.
     if (event.keepCards) ratio = Math.min(ratio, Math.max(camera.ratio, camera.ratio * spacing(camera.getState()) / chipSpacing));
-    animate({ x: (left + right) / 2, y: (bottom + top) / 2, ratio: event.preserveZoom ? camera.ratio : ratio }, motion.matches ? 1 : duration, event.keepCards === true);
+    if (event.showCard) ratio = Math.min(ratio, cardLimit());
+    const target = { x: (left + right) / 2, y: (bottom + top) / 2, ratio };
+    cardTarget = event.showCard ? target : null;
+    animate(target, motion.matches ? 1 : duration, event.keepCards === true, event.showCard === true);
   });
+
+  /** The largest ratio that shows full cards. */
+  function cardLimit() {
+    // Sigma refreshes its projection and normalisation only when it renders a non-empty graph, and
+    // layout may have resized the container since. Project with the laid-out size and the fixed frame.
+    renderer.resize();
+    // A changed size clears the canvases; the camera may not move to redraw them.
+    renderer.scheduleRender();
+    const state = camera.getState();
+    const project = (x: number) => renderer.framedGraphToViewport(normalize({ x, y: 0 }), { cameraState: state }).x;
+    return cardRatio(project(minimumSpacing) - project(0), state.ratio);
+  }
+  // Opening a hit can change the panels, and with them the canvas size, after the camera was framed.
+  const resized = new ResizeObserver(() => {
+    if (cardTarget === null || !store.selectedAsCard) return;
+    const limit = cardLimit();
+    if (limit >= cardTarget.ratio) return;
+    cardTarget = { ...cardTarget, ratio: limit };
+    animate(cardTarget, motion.matches ? 1 : duration, false, true);
+  });
+  resized.observe(container);
+  // Zooming or dragging the camera takes it over from a search hit's framing; a click or tap on the empty canvas
+  // does not.
+  const release = () => { cardTarget = null; };
+  // The captors emit these before animating the zoom.
+  mouse.on('wheel', release).on('doubleClick', release);
+  touch.on('doubletap', release);
+  // The captors set isMoving just before a drag, pan or pinch moves the camera. The drag also stops
+  // a framing animation, which would otherwise keep moving the camera back; an empty animation
+  // replaces it without moving the camera. That holds only while cameraPanBoundaries is unset:
+  // with it, Sigma 3.0.3 fills the empty target with the full state and a zero-length animation
+  // can write NaN into the camera.
+  const dragged = () => {
+    if (!mouse.isMoving && !touch.isMoving) return;
+    release();
+    if (!active?.card) return;
+    void camera.animate({}, { duration: 0 });
+  };
+  camera.on('updated', dragged);
 
   /** On-screen distance between neighbouring grid cells for a camera state, at the canvas's current size. */
   function spacing(cameraState: CameraState) {
     return renderer.graphToViewport({ x: minimumSpacing, y: 0 }, { cameraState }).x - renderer.graphToViewport({ x: 0, y: 0 }, { cameraState }).x;
   }
   // Sigma calls an animation's callback when it ends or a newer one replaces it, which ends its ownership.
-  function animate(state: Target, ms: number, keyboard: boolean) {
+  function animate(state: Target, ms: number, keyboard: boolean, card: boolean) {
     const done = () => { if (active?.done === done) active = null; };
     renderer.getCamera().animate(state, { duration: ms, easing: 'cubicOut' }, done);
-    active = { state, until: Date.now() + ms, keyboard, done };
+    active = { state, until: Date.now() + ms, keyboard, card, done };
   }
   /** Whether the keyboard has the camera: not after pointer input, nor during a camera move the app did not start. */
   function keyboard() {
@@ -145,14 +189,13 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
    * has the camera; otherwise the camera stays where it is. Returns whether it zoomed.
    */
   function rescale(factor: number, ending = factor) {
-    const camera = renderer.getCamera();
     const running = active;
     if (!keyboard()) return false;
     if (factor !== 1) camera.setState({ ratio: camera.ratio * factor });
-    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard);
+    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard, running.card);
     return true;
   }
-  if (store.selected) store.focus(store.selected);
+  if (store.selected) store.focus(store.selected, { showCard: store.selectedAsCard });
 
   /** Pans just enough to bring a rectangle on screen, such as a focused control of a card that hangs past the edge. */
   function reveal(rect: DOMRect) {
@@ -181,6 +224,8 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     document.removeEventListener('keydown', key, true);
     document.removeEventListener('click', activate, true);
     unsubscribe();
+    resized.disconnect();
+    camera.off('updated', dragged);
     cancelAnimationFrame(tick);
     graph.off('nodeAdded', move);
     graph.off('nodeDropped', forget);

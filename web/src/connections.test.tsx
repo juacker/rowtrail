@@ -323,7 +323,7 @@ it('labels a missing row estimate and preserves a zero estimate', async () => {
 
 it('confirms removal, drops only matching graph nodes, and refreshes both catalog endpoints', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const other = { ...info, id: 'c10', name: 'Movies' };
   const entities = [
     { connection_id: info.id, id: 'opaque-people', display_name: 'People', row_estimate: null },
@@ -344,7 +344,7 @@ it('confirms removal, drops only matching graph nodes, and refreshes both catalo
     await user.click(await screen.findByRole('button', { name: new RegExp(row.label) }));
     await user.click(screen.getByRole('button', { name: '← Results' }));
   }
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   const graph = store.graph;
   expect(graph.order).toBe(2);
@@ -385,7 +385,7 @@ it('removes a connection from an empty canvas while schema reads keep failing', 
 
 it('retries removal with fresh ownership after a failed add refresh, keeping search available', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const movies = { ...info, id: 'c2', name: 'Movies' };
   const booksEntity = { connection_id: info.id, id: 'c2:books', display_name: 'Books table', row_estimate: null };
   const moviesEntity = { connection_id: movies.id, id: 'opaque-films', display_name: 'Films table', row_estimate: null };
@@ -419,7 +419,7 @@ it('retries removal with fresh ownership after a failed add refresh, keeping sea
   await user.type(search, 'row{Enter}');
   await user.click(await screen.findByRole('button', { name: /Books table row/ }));
   await user.click(screen.getByRole('button', { name: '← Results' }));
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   const remove = screen.getByRole('button', { name: 'Remove Movies' });
   await user.click(remove);
@@ -481,7 +481,7 @@ it('keeps the owner of a plotted row after its table disappears from the schema'
 
 it('keeps search usable during DELETE and excludes unowned and late results from the graph', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const movies = { ...info, id: 'c2', name: 'Movies' };
   const books = { connection_id: info.id, id: 'c2:books', display_name: 'Book', row_estimate: null };
   const film = { connection_id: movies.id, id: 'opaque-film', display_name: 'Film', row_estimate: null };
@@ -532,7 +532,7 @@ it('keeps search usable during DELETE and excludes unowned and late results from
   await user.type(search, '{Enter}');
   finishDelete();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Movies' })).toBeNull());
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   expect(store.graph.mapNodes((_, node) => nodeEntity(node))).toEqual([books.id]);
   await act(() => { finishSearch(); return lateSearch; });
@@ -567,7 +567,7 @@ it('refreshes ownership for a newly plotted table even when the last catalog rea
 
 it('removes the paged group of a removed connection by schema ownership, ignores its late page and keeps the other group', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const movies = { ...info, id: 'c2', name: 'Movies' };
   // Opaque IDs: Books owns an entity that only looks like it belongs to Movies (c2).
   const entities = [
@@ -600,7 +600,7 @@ it('removes the paged group of a removed connection by schema ownership, ignores
   await user.click(await screen.findByRole('button', { name: /Author row/ }));
   await user.click(screen.getByRole('button', { name: '← Results' }));
   await user.click(screen.getByRole('button', { name: /Film row/ }));
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   const explorer = explorers.at(-1)!;
   const authorId = store.graph.findNode((_, node) => nodeEntity(node) === author!.entity)!;
@@ -633,7 +633,7 @@ it('removes the paged group of a removed connection by schema ownership, ignores
 
 it('plots no relation rows of a connection unknown to the schema while DELETE is pending, and keeps known ones', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
-  const addRow = vi.spyOn(GraphStore.prototype, 'addRow');
+  const openHit = vi.spyOn(GraphStore.prototype, 'openHit');
   const movies = { ...info, id: 'c2', name: 'Movies' };
   // Cast is missing from the schema read before DELETE, so removal could not find its rows.
   const author = { connection_id: info.id, id: 'opaque-authors', display_name: 'Author', row_estimate: null };
@@ -673,7 +673,7 @@ it('plots no relation rows of a connection unknown to the schema while DELETE is
     await user.click(await screen.findByRole('button', { name: new RegExp(label) }));
     await user.click(screen.getByRole('button', { name: '← Results' }));
   }
-  const store: unknown = addRow.mock.contexts[0];
+  const store: unknown = openHit.mock.contexts[0];
   if (!(store instanceof GraphStore)) throw new Error('Expected a populated graph');
   const explorer = explorers.at(-1)!;
   const authorId = store.graph.findNode((_, node) => nodeEntity(node) === author.id)!;

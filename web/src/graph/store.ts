@@ -1,7 +1,7 @@
 import { Placement } from './placement.ts';
 import { MultiDirectedGraph } from 'graphology';
 import { strings } from '../i18n/strings';
-import type { Direction, NeighborGroup, Relation, RelationKind, RowKey, RowRef } from '../api';
+import type { Direction, NeighborGroup, Relation, RelationKind, RowKey, RowRef, SearchHit } from '../api';
 
 export interface Point { x: number; y: number }
 /** `retry` marks a load started from a failed one, so its retry control stays in place. */
@@ -35,14 +35,15 @@ export function nodeEntity(node: CanvasNode) { return node.kind === 'row' ? node
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
 /**
  * `keepCards` marks a camera move that a keyboard relation open started, which a press on the canvas ends; a fit it
- * marks zooms out no further than cards still show at least as chips, so a keyboard user keeps a target.
+ * marks zooms out no further than cards still show at least as chips, so a keyboard user keeps a target. `showCard`
+ * frames a search hit so its full card shows.
  */
-export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean }
+export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean; showCard?: boolean }
 type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
 const origin = { x: 0, y: 0 };
 const palette = ['#70abff', '#64d5b1', '#eca46d', '#cc91ee', '#e88da5', '#e4ca72'];
 
-function entityColor(entity: string) {
+export function entityColor(entity: string) {
   let hash = 0;
   for (const char of entity) hash = (Math.imul(31, hash) + char.charCodeAt(0)) >>> 0;
   return palette[hash % palette.length]!;
@@ -64,12 +65,19 @@ function canonicalKey(_field: string, value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
 }
 
+function keyedId(entity: string, key: object) { return JSON.stringify([entity, key], canonicalKey); }
+
 export class GraphStore {
   readonly graph = new MultiDirectedGraph<CanvasNode, RelationEdge>();
   selected: string | null = null;
+  /** Whether the selection asked to show its full card, kept for a canvas that mounts later. */
+  selectedAsCard = false;
   hovered: string | null = null;
+  /** Changes whenever a node is added or removed. */
+  version = 0;
   private anonymous = 0;
   private instances = 0;
+  private hits = new WeakMap<SearchHit, string>();
   private placement = new Placement();
   private listeners = new Set<(event: ViewEvent) => void>();
 
@@ -89,12 +97,13 @@ export class GraphStore {
   }
 
   private insert(row: RowRef, parent?: string) {
-    const id = row.key === null ? `anonymous:${++this.anonymous}` : JSON.stringify([row.entity, row.key], canonicalKey);
+    const id = row.key === null ? `anonymous:${++this.anonymous}` : keyedId(row.entity, row.key);
     if (this.graph.hasNode(id)) {
       this.graph.mergeNodeAttributes(id, { row, label: row.label });
       return id;
     }
     this.graph.addNode(id, { kind: 'row', row, label: row.label, color: entityColor(row.entity), instance: ++this.instances, ...this.place(id, parent) });
+    this.version++;
     return id;
   }
 
@@ -108,6 +117,25 @@ export class GraphStore {
     const id = this.insert(row, parent);
     this.select(id);
     return id;
+  }
+
+  /**
+   * Opens a search hit and selects its node. A keyless row has no identity beyond the hit object,
+   * so the same hit reselects its node while it is open, and every other hit adds a new node.
+   */
+  openHit(hit: SearchHit) {
+    const keyless = hit.row.key === null;
+    const id = (keyless ? this.hitNode(hit) : null) ?? this.insert(hit.row);
+    if (keyless) this.hits.set(hit, id);
+    this.select(id, { showCard: true });
+    return id;
+  }
+
+  /** The node currently showing a hit's row, if any. */
+  hitNode(hit: SearchHit): string | null {
+    const { entity, key } = hit.row;
+    const id = key === null ? this.hits.get(hit) : keyedId(entity, key);
+    return id !== undefined && this.graph.hasNode(id) ? id : null;
   }
 
   /** Opens rows of one relation as cards connected to `parent`, a keyed row or a group of that relation. */
@@ -134,6 +162,7 @@ export class GraphStore {
         kind: 'group', label: strings.canvas.groupLabel(group.total, group.entityLabel), color: entityColor(group.entity), instance: ++this.instances, ...this.place(id, parent),
         group: { done: false, ...group, opened: [], status: 'idle' },
       });
+      this.version++;
       this.connect(parent, id, group.relation, group.relationKind, group.direction);
       this.emit({ type: 'content' });
     }
@@ -152,6 +181,7 @@ export class GraphStore {
   select(id: string | null, options?: FocusOptions) {
     if (id !== null && !this.graph.hasNode(id)) return;
     this.selected = id;
+    this.selectedAsCard = id !== null && !!options?.showCard;
     this.emit({ type: 'selection' });
     if (id !== null) this.focus(id, options);
   }
@@ -175,6 +205,7 @@ export class GraphStore {
     if (!this.graph.hasNode(id)) return;
     const target = this.graph.getNodeAttribute(id, 'target');
     this.graph.dropNode(id);
+    this.version++;
     this.placement.release({ x: target.x / minimumSpacing, y: target.y / minimumSpacing });
     if (this.selected === id) this.select(null);
     if (this.hovered === id) this.hover(null);
@@ -183,6 +214,7 @@ export class GraphStore {
 
   clear() {
     this.graph.clear();
+    this.version++;
     this.placement = new Placement();
     this.hover(null);
     this.select(null);

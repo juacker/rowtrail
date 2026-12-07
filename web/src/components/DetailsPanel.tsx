@@ -1,54 +1,70 @@
+import { useLayoutEffect, useRef, type Ref } from 'react';
 import type { Selection } from '../graph/selection';
-import type { RowRef, SearchResponse } from '../api';
+import type { SearchHit, SearchResponse } from '../api';
+import type { GraphStore } from '../graph/store';
 import { strings } from '../i18n/strings';
 import { formatCell } from './format';
+import { SearchResults } from './SearchResults';
 
 interface Props {
   results: SearchResponse | null;
   selection: Selection | null;
   error: string | null;
+  store: GraphStore;
   entityNames: Map<string, string>;
+  entityConnections: Map<string, string>;
   relationNames: Map<string, string>;
-  onSelect: (row: RowRef) => void;
+  onOpen: (hit: SearchHit) => void;
   onBack: () => void;
 }
 
-export function DetailsPanel({ results, selection, error, entityNames, relationNames, onSelect, onBack }: Props) {
+type FocusTarget = { to: 'back' } | { to: 'hit'; index: number } | { to: 'results' };
+
+export function DetailsPanel({ results, selection, error, store, entityNames, entityConnections, relationNames, onOpen, onBack }: Props) {
   const s = strings.details;
+  const panel = useRef<HTMLElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const openedHit = useRef<{ results: SearchResponse; hit: SearchHit; index: number } | null>(null);
+  const pendingFocus = useRef<FocusTarget | null>(null);
+  // Opening a hit replaces the list with its details. Back returns to the hit that opened the selected
+  // row, or to the results heading when the row came from elsewhere.
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (target?.to === 'back' && selection) back.current?.focus();
+    else if (target?.to === 'hit' && !selection && results) panel.current?.querySelector<HTMLElement>(`[data-hit-index="${target.index}"]`)?.focus();
+    else if (target?.to === 'results' && !selection && results) panel.current?.querySelector<HTMLElement>('[data-testid="search-results"] h2')?.focus();
+    else return;
+    pendingFocus.current = null;
+  }, [selection, results]);
+  // A hit stays the origin only while its row stays selected; a later selection came from elsewhere.
+  useLayoutEffect(() => {
+    const opened = openedHit.current;
+    if (opened && store.hitNode(opened.hit) !== store.selected) openedHit.current = null;
+  }, [selection, store]);
   return (
-    <aside className="panel panel-right" aria-label={s.title} data-testid="details-panel">
+    <aside ref={panel} className="panel panel-right" aria-label={s.title} data-testid="details-panel">
       {error ? (
         <div className="banner banner-error" role="alert">
           {strings.errors.generic(error)}
         </div>
       ) : null}
       {selection ? (
-        <RowDetails selection={selection} entityNames={entityNames} relationNames={relationNames} onBack={results ? onBack : null} />
+        <RowDetails selection={selection} entityNames={entityNames} relationNames={relationNames} backRef={back}
+          onBack={results ? () => {
+            const opened = openedHit.current;
+            pendingFocus.current = opened?.results === results && store.hitNode(opened.hit) === store.selected
+              ? { to: 'hit', index: opened.index } : { to: 'results' };
+            onBack();
+          } : null} />
       ) : results ? (
-        <section data-testid="search-results">
-          <h2 className="panel-title">{s.results(results.hits.length, results.truncated)}</h2>
-          <p className="muted small">
-            {s.searchSummary(results.query_kind, results.searched, results.elapsed_ms)}
-          </p>
-          {results.errors.length > 0 ? (
-            <p className="flag flag-warn" title={results.errors.map((e) => `${e.entity}.${e.column}: ${e.message}`).join('\n')}>
-              {s.partialFailures(results.errors.length)}
-            </p>
-          ) : null}
-          {results.hits.length === 0 ? <p className="muted">{s.noResults}</p> : null}
-          <ul className="hit-list">
-            {results.hits.map((h, i) => (
-              <li key={`${h.entity}|${h.column}|${i}`}>
-                <button type="button" className="hit" onClick={() => onSelect(h.row)}>
-                  <span className="hit-label">{h.row.label}</span>
-                  <span className="muted small">
-                    {s.match(entityNames.get(h.entity) ?? h.entity, h.column)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+        <SearchResults results={results} store={store} entityNames={entityNames} entityConnections={entityConnections}
+          onOpen={(hit, index) => {
+            onOpen(hit);
+            // The app may refuse to open a hit, for example while a connection is being removed.
+            if (store.selected === null || store.hitNode(hit) !== store.selected) return;
+            openedHit.current = { results, hit, index };
+            pendingFocus.current = { to: 'back' };
+          }} />
       ) : (
         <>
           <h2 className="panel-title">{s.title}</h2>
@@ -63,11 +79,13 @@ function RowDetails({
   selection,
   entityNames,
   relationNames,
+  backRef,
   onBack,
 }: {
   selection: Selection;
   entityNames: Map<string, string>;
   relationNames: Map<string, string>;
+  backRef: Ref<HTMLButtonElement>;
   onBack: (() => void) | null;
 }) {
   const s = strings.details;
@@ -75,7 +93,7 @@ function RowDetails({
   return (
     <section data-testid="row-details">
       {onBack ? (
-        <button type="button" className="link" onClick={onBack}>
+        <button ref={backRef} type="button" className="link" onClick={onBack}>
           {s.back}
         </button>
       ) : null}
