@@ -3,7 +3,7 @@ use crate::query::sqlite_catalog::CatalogPage;
 use crate::query::{Direction, MAX_ROWS, Predicate, ReadQuery, Value};
 use crate::schema::{RawColumn, RawForeignKey, RawTable};
 use crate::source::{DatabaseErrorKind, Row, SourceError};
-use sqlx::{Connection, SqliteConnection};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteRow};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -30,10 +30,24 @@ fn skip_column_read(rootpage: i64, error: &SourceError) -> bool {
 
 struct Snapshot<'a> {
     conn: &'a mut SqliteConnection,
-    start: Instant,
+    deadline: Instant,
     timeout: Duration,
 }
 impl Snapshot<'_> {
+    async fn fetch_raw(&mut self, query: CheckedRead) -> Result<Vec<SqliteRow>, SourceError> {
+        let start = Instant::now();
+        let timeout = self
+            .timeout
+            .min(self.deadline.saturating_duration_since(start));
+        let result = tokio::time::timeout(timeout, query.fetch_raw(self.conn, start, timeout))
+            .await
+            .map_err(|_| SourceError::Timeout)?;
+        if start.elapsed() >= timeout {
+            return Err(SourceError::Timeout);
+        }
+        result
+    }
+
     async fn pages(
         &mut self,
         mut offset: u32,
@@ -41,11 +55,11 @@ impl Snapshot<'_> {
     ) -> Result<Vec<Row>, SourceError> {
         let mut all = Vec::new();
         loop {
-            let batch = page(offset)?
-                .fetch(self.conn, self.start, self.timeout)
-                .await?;
+            let batch = self.fetch_raw(page(offset)?).await?;
             let finished = batch.len() < MAX_ROWS as usize;
-            all.extend(batch);
+            for row in &batch {
+                all.push(super::decode(row)?);
+            }
             if finished {
                 return Ok(all);
             }
@@ -59,10 +73,20 @@ impl Snapshot<'_> {
     async fn read(&mut self) -> Result<Vec<RawTable>, SourceError> {
         let mut tables = Vec::new();
         // A fixed statement outside the generated-read guard, like the session's busy_timeout.
+        let start = Instant::now();
+        let timeout = self
+            .timeout
+            .min(self.deadline.saturating_duration_since(start));
         let encoding: String = sqlx::query_scalar("PRAGMA encoding")
             .fetch_one(&mut *self.conn)
             .await
-            .map_err(super::query_error)?;
+            .map_err(|err| {
+                if start.elapsed() >= timeout {
+                    SourceError::Timeout
+                } else {
+                    super::query_error(err)
+                }
+            })?;
         let utf16_text = encoding.starts_with("UTF-16");
         let entries = self
             .pages(0, |offset| {
@@ -110,8 +134,8 @@ impl Snapshot<'_> {
             if name.to_ascii_lowercase().starts_with("sqlite_") {
                 continue;
             }
-            let first_page = CheckedRead::catalog(CatalogPage::Columns, name, 0)?
-                .fetch_raw(self.conn, self.start, self.timeout)
+            let first_page = self
+                .fetch_raw(CheckedRead::catalog(CatalogPage::Columns, name, 0)?)
                 .await;
             let raw = match first_page {
                 Ok(rows) => rows,
@@ -348,20 +372,24 @@ fn resolve_foreign_keys(tables: &mut [RawTable]) {
 
 impl Session {
     /// Estimates use sqlite_stat1 entries for full-table indexes or tables. Without statistics
-    /// the estimate is unknown. All pages share a transaction and a single timeout budget.
+    /// the estimate is unknown. All pages share a transaction.
     pub(in crate::source) async fn introspect(&self) -> Result<Vec<RawTable>, SourceError> {
-        let start = Instant::now();
-        tokio::time::timeout(self.timeout, async {
-            let mut conn = self.acquire(start).await?;
+        let deadline = Instant::now() + self.schema_timeout;
+        tokio::time::timeout_at(deadline.into(), async {
+            let mut conn = self.pool.acquire().await.map_err(super::query_error)?;
+            super::set_busy_timeout(&mut conn, self.timeout.min(self.schema_timeout)).await?;
             let mut tx = conn.begin().await.map_err(super::query_error)?;
             let result = Snapshot {
                 conn: &mut tx,
-                start,
+                deadline,
                 timeout: self.timeout,
             }
             .read()
             .await?;
             tx.rollback().await.map_err(super::query_error)?;
+            if Instant::now() >= deadline {
+                return Err(SourceError::Timeout);
+            }
             Ok(result)
         })
         .await
@@ -372,6 +400,36 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn snapshot_interrupts_a_running_statement_and_releases_the_worker() {
+        let (_dir, path) = super::super::tests::slow_view_fixture().await;
+        let session = Session::open_pool(&path, Duration::from_millis(100), 1)
+            .await
+            .unwrap();
+        let mut conn = session.pool.acquire().await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        let mut snapshot = Snapshot {
+            conn: &mut tx,
+            deadline: Instant::now() + Duration::from_secs(5),
+            timeout: session.timeout,
+        };
+        let count = CheckedRead::rows(&ReadQuery::count("main", "slow")).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), snapshot.fetch_raw(count))
+            .await
+            .expect("running statement exceeded the watchdog");
+        assert!(matches!(result, Err(SourceError::Timeout)));
+        drop(tx);
+        drop(conn);
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
 
     #[test]
     fn first_column_read_skips_only_other_errors_on_virtual_tables() {

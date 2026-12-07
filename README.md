@@ -30,4 +30,4 @@ cargo test --workspace
 - [Contributing](CONTRIBUTING.md)
 
 ## License
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+Rowtrail is licensed under the [MIT License](LICENSE-MIT).

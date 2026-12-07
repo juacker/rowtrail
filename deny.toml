@@ -23,7 +23,7 @@ yanked = "deny"
 ignore = []
 
 [licenses]
-# Permissive licenses compatible with distributing Rowtrail as MIT OR Apache-2.0.
+# Permitted dependency licenses.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -41,7 +41,7 @@ unused-allowed-license = "allow"
 exceptions = []
 
 [licenses.private]
-# Our own crates are `publish = false` and dual-licensed in Cargo.toml.
+# Rowtrail workspace crates set `publish = false`.
 ignore = true
 
 [bans]
