@@ -136,16 +136,20 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   function keyboard() {
     return !pointer && (!renderer.getCamera().isAnimated() || active !== null);
   }
+  /** The zoom ratio a camera move of ours under way ends at, if one is. */
+  function destination() {
+    return active?.state.ratio ?? null;
+  }
   /**
-   * Scales the zoom ratio, and the target of a camera move of ours under way, while the keyboard has the camera;
-   * otherwise the camera stays where it is. Returns whether it zoomed.
+   * Scales the zoom ratio by `factor`, and the target of a camera move of ours under way by `ending`, while the keyboard
+   * has the camera; otherwise the camera stays where it is. Returns whether it zoomed.
    */
-  function rescale(factor: number) {
+  function rescale(factor: number, ending = factor) {
     const camera = renderer.getCamera();
     const running = active;
     if (!keyboard()) return false;
-    camera.setState({ ratio: camera.ratio * factor });
-    if (running) animate({ ...running.state, ratio: running.state.ratio * factor }, Math.max(1, running.until - Date.now()), running.keyboard);
+    if (factor !== 1) camera.setState({ ratio: camera.ratio * factor });
+    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard);
     return true;
   }
   if (store.selected) store.focus(store.selected);
@@ -184,5 +188,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, reveal, spacing, keyboard, rescale };
+  return { renderer, moving, dispose, probeOnly, reveal, spacing, keyboard, destination, rescale };
 }

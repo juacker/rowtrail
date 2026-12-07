@@ -52,8 +52,9 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     const focus = createFocusHandoff(store, layer, (live, done) => { stay(live, done); });
     handoff.current = focus;
     const camera = renderer.getCamera();
-    // The camera state the cards were last drawn for.
+    // The camera state the cards were last drawn for, and the on-screen grid spacing then.
     let drawn = camera.getState();
+    let drawnSpacing = 0;
     let last: Snapshot = { tier: 'dot', cards: [] };
     // The snapshot last sent to React, while it may not be in the DOM yet.
     let sent: Snapshot | null = null;
@@ -61,6 +62,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       drawn = camera.getState();
       const origin = renderer.graphToViewport({ x: 0, y: 0 });
       const spacing = renderer.graphToViewport({ x: minimumSpacing, y: 0 }).x - origin.x;
+      drawnSpacing = spacing;
       const tier = cardTier(spacing, last.tier);
       if (tier === 'dot' && last.tier === 'dot') return;
       const cards: Card[] = [];
@@ -183,14 +185,25 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     // phone, may clip the focused control, and once smaller may show the cards as chips or dots and remove that card
     // with focus: the camera zooms in only to keep the cards as they were and brings the focused control back into
     // view, unless pointer input, a press, wheel, drag or pinch on the canvas or a click or tap, came after the last
-    // keyboard action. The card of an action under way is brought into view by `stay`.
+    // keyboard action. A camera move of ours under way, such as a fit, still ends in the tier it was heading for. The
+    // card of an action under way is brought into view by `stay`.
     const keepTier = () => {
       const target = document.activeElement;
       if (last.tier === 'dot' || !(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;
-      const spacing = view.spacing(camera.getState());
+      const state = camera.getState();
+      const spacing = view.spacing(state);
       const entry = last.tier === 'card' ? cardSpacing : chipSpacing;
-      const keep = cardTier(spacing, last.tier) !== last.tier && spacing < entry;
-      if (!(keep ? view.rescale(spacing / entry) : view.keyboard())) return;
+      const now = cardTier(spacing, last.tier) !== last.tier && spacing < entry ? spacing / entry : 1;
+      let ending = now;
+      const destination = view.destination();
+      if (destination !== null && drawnSpacing > 0) {
+        // On-screen spacing shrinks in proportion as the ratio grows, so the last drawing gives the spacing the move
+        // was heading for before the resize.
+        const heading = drawnSpacing * drawn.ratio / destination;
+        const arriving = view.spacing({ ...state, ratio: destination * now });
+        if (arriving < heading && cardTier(arriving, last.tier) !== cardTier(heading, last.tier)) ending = now * arriving / heading;
+      }
+      if (!(now !== 1 || ending !== now ? view.rescale(now, ending) : view.keyboard())) return;
       if (!waiting(target)) schedule(focused(target));
     };
     let observed: Element | null = null;

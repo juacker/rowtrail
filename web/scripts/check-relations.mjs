@@ -943,6 +943,50 @@ async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, but
   }
 }
 
+// Enter on Addresses on Juan Pérez's card on a phone, then a smaller canvas while the fit is under way and showing
+// chips, once its zoom ratio passes `from`: the fit still ends in a tier that shows the cards, with focus on the opener
+// or Juan's title, in view and receiving the pointer. `branch` says how the resize meets the fit at that moment:
+// 'same', the cards would still show as chips at the new size; 'rescale', the camera zooms in at once to keep them.
+async function checkResizeDuringFit(page, url, { viewport, resized, from, branch }) {
+  const name = `${viewport.join('×')} → ${resized.join('×')} during the keyboard fit of Addresses, past ratio ${from}`;
+  await inOwnContext(page, viewport, false, async (tab) => {
+    const juan = await openJuan(tab, url);
+    await tabTo(tab, juan, 'Juan Pérez', /^Addresses/);
+    const camera = () => tab.evaluate(() => ({ ratio: globalThis.graphView.camera().ratio, animated: globalThis.graphView.camera().isAnimated(),
+      tier: globalThis.document.querySelector('.card-layer').dataset.tier }));
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    let at;
+    try {
+      await tab.keyboard.press('Enter');
+      at = await camera();
+      for (let i = 0; i < 200 && !(at.animated && at.ratio > from); i++) {
+        await tab.clock.runFor(16);
+        at = await camera();
+      }
+      assert.ok(at.animated && at.tier === 'chip', `${name}: the fit is not under way in chip tier: ${JSON.stringify(at)}`);
+      await tab.setViewportSize({ width: resized[0], height: resized[1] });
+      await tab.clock.runFor(16);
+      // The fit zooms out, so only the resize can lower the ratio.
+      const next = await camera();
+      assert.equal(next.ratio < at.ratio ? 'rescale' : 'same', branch, `${name}: ${JSON.stringify({ at, next })}`);
+      await tab.clock.runFor(3000);
+    } finally {
+      await tab.clock.resume();
+    }
+    await idle(tab);
+    const after = await tab.evaluate(() => {
+      const el = globalThis.document.activeElement;
+      return { card: el.closest('article')?.getAttribute('aria-label') ?? null, control: el.matches('.row-title') || /^Addresses/.test(el.textContent),
+        tier: globalThis.document.querySelector('.card-layer').dataset.tier, ratio: globalThis.graphView.camera().ratio };
+    });
+    console.log(`${name}: ${at.ratio.toFixed(3)} at the resize, ${branch}, settled at ${after.ratio.toFixed(3)} in ${after.tier} tier`);
+    assert.ok(after.card === 'Juan Pérez' && after.control && after.tier !== 'dot', `${name}: focus is not on the opener or Juan's title on a card: ${JSON.stringify(after)}`);
+    const view = await focusedInView(tab);
+    assert.deepEqual({ inside: view.inside, hit: view.hit }, { inside: true, hit: true }, `${name}: "${view.label}" is not in view`);
+  });
+}
+
 // A relation whose row is already plotted far away opens in place from the keyboard in a 320×320 canvas with reduced
 // motion: fitting both ends cannot keep the opener in view, so focus is on the opener or the source title in view.
 async function checkDistantInPlaceOpen(page, url) {
@@ -1405,6 +1449,8 @@ export async function checkRelations(page, url, shots) {
   // A smaller shrink keeps the tier but still clips the control.
   await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 850], control: /^Event log/, zoom: false });
   await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 850], control: /^Event log/, gesture: 'wheel' });
+  await checkResizeDuringFit(page, url, { viewport: [414, 896], resized: [414, 846], from: 0.4, branch: 'same' });
+  await checkResizeDuringFit(page, url, { viewport: [414, 896], resized: [896, 414], from: 0.52, branch: 'rescale' });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);
