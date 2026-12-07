@@ -47,7 +47,7 @@ function redactConnectionError(message: string, url: string): string {
     const decoded = redacted.replace(/(?:%[0-9a-f]{2})+/gi, decodeURIComponent);
     if (/\b[a-z][a-z0-9+.-]*:\/\//i.test(decoded)) return strings.connections.hiddenAddError;
     for (const password of passwords) if (decoded.includes(password)) return strings.connections.hiddenAddError;
-    return redacted.trim() === '•••' ? strings.connections.hiddenAddError : redacted;
+    return /[\p{L}\p{N}]/u.test(redacted) ? redacted : strings.connections.hiddenAddError;
   } catch {
     return strings.connections.hiddenAddError;
   }
@@ -72,6 +72,8 @@ function Explorer() {
   const [version, setVersion] = useState<string | null>(null);
   const [connections, setConnections] = useState<ConnectionInfo[]>([]);
   const [schema, setSchema] = useState<Schema>({ entities: [], relations: [] });
+  const owners = useRef(new Map<string, string>());
+  const deleting = useRef(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -83,6 +85,17 @@ function Explorer() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const updateSchema = useCallback((next: Schema) => {
+    const nextOwners = new Map(next.entities.map((entity) => [entity.id, entity.connection_id]));
+    // A table can disappear on re-introspection while its rows are still plotted.
+    graph.graph.forEachNode((_, { row }) => {
+      const owner = owners.current.get(row.entity);
+      if (owner !== undefined && !nextOwners.has(row.entity)) nextOwners.set(row.entity, owner);
+    });
+    owners.current = nextOwners;
+    setSchema(next);
+  }, [graph]);
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -93,7 +106,7 @@ function Explorer() {
         setApi(client);
         setVersion(health.version);
         setConnections(conns);
-        setSchema(sch);
+        updateSchema(sch);
         setLoad({ status: 'ready' });
       } catch (e) {
         if (!cancelled) setLoad({ status: 'error', message: errorMessage(e) });
@@ -103,14 +116,14 @@ function Explorer() {
       cancelled = true;
       activeSearch.current?.abort();
     };
-  }, []);
+  }, [updateSchema]);
 
   async function refreshCatalog() {
     if (!api) return;
     try {
       const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
       setConnections(conns);
-      setSchema(sch);
+      updateSchema(sch);
       setCatalogError(null);
     } catch (e) {
       setCatalogError(errorMessage(e));
@@ -149,17 +162,30 @@ function Explorer() {
     setSaving(true);
     setActionError(null);
     try {
+      const hasUnknownRows = () => graph.graph.someNode((_, { row }) => !owners.current.has(row.entity));
+      if (catalogError !== null || hasUnknownRows()) {
+        const fresh = await api.schema().catch((error: unknown) => {
+          if (hasUnknownRows()) throw error;
+          return null;
+        });
+        if (fresh) updateSchema(fresh);
+        if (hasUnknownRows()) throw new Error(strings.connections.unknownRowOwner);
+      }
+      deleting.current = true;
       await api.deleteConnection(id);
       setConnections((current) => current.filter((connection) => connection.id !== id));
-      for (const node of graph.graph.filterNodes((_, { row }) => row.entity.startsWith(`${id}:`))) graph.remove(node);
+      for (const node of graph.graph.filterNodes((_, { row }) => owners.current.get(row.entity) === id)) graph.remove(node);
       ++searchGeneration.current;
       activeSearch.current?.abort();
       setSearching(false);
       setResults(null);
+      setActionError((error) => error === strings.connections.waitForRemoval ? null : error);
+      deleting.current = false;
       await refreshCatalog();
     } catch (e) {
       setActionError(errorMessage(e));
     } finally {
+      deleting.current = false;
       setSaving(false);
     }
   }
@@ -234,7 +260,7 @@ function Explorer() {
         ) : null}
         {load.status === 'ready' && (editing || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
-            onSubmit={(body) => void addConnection(body)} onCancel={() => setEditing(false)} />
+            onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
         ) : <GraphCanvas store={graph} entities={schema.entities} />}
       </main>
       <DetailsPanel
@@ -243,7 +269,13 @@ function Explorer() {
         error={actionError}
         entityNames={entityNames}
         relationNames={relationNames}
-        onSelect={(row) => graph.addRow(row)}
+        onSelect={(row) => {
+          if (deleting.current && !owners.current.has(row.entity)) {
+            setActionError(strings.connections.waitForRemoval);
+            return;
+          }
+          graph.addRow(row);
+        }}
         onBack={() => graph.select(null)}
       />
     </div>

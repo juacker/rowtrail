@@ -12,7 +12,8 @@ cargo test --workspace --locked
 cargo deny --locked check   # dependency advisories and licenses (cargo-deny)
 ```
 
-The web app needs Node.js 22.12 or newer. From `web/`:
+CI uses the Node.js version in [`web/.nvmrc`](web/.nvmrc). From `web/`, `nvm install` selects the same version.
+Run the web checks from that directory:
 
 ```sh
 npm ci
@@ -55,9 +56,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:
 
 ## Licensing
 
-Rowtrail is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the
-[MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you submit is
-dual-licensed in the same way, without additional terms.
+By submitting a contribution to Rowtrail, you agree to license it under the [MIT License](LICENSE-MIT).
 
 New dependencies must use a license on the allow-list in `deny.toml`. Copyleft licenses (MPL, LGPL, GPL, AGPL…)
 need maintainer approval.
