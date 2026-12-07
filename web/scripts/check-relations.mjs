@@ -816,18 +816,19 @@ async function checkSelectSourceAfterOpen(page, url, { viewport, when, activatio
 }
 
 // With a control on Juan Pérez's card focused from the keyboard, Orders unless `control` says otherwise, a wheel zoom,
-// a pinch or a mouse drag over bare canvas, then a smaller window: the camera keeps where the pointer took it, through
-// the resize and, for a pinch or drag held through it, after release, though the cards may then show smaller. With no
-// `gesture`, the resize alone zooms in to keep the card tier and brings the focused control back into view. A `key` that is no keyboard action, Shift alone
+// a pinch, a mouse drag or a press of another mouse `button` over bare canvas, then a smaller window: the camera keeps
+// where the pointer took it, through the resize and, for a pinch or drag held through it, after release, though the
+// cards may then show smaller. With no `gesture`, the resize alone zooms in to keep the card tier, or with `zoom` false
+// leaves the zoom as the tier holds anyway, and brings the focused control back into view. A `key` that is no keyboard action, Shift alone
 // or `q`, changes nothing. Tab, or Enter on Juan's title, hands the camera back to the keyboard, and the smaller
 // canvas zooms in to keep the focused card's tier, which shows the resize would have changed the zoom; a held gesture
 // is released before the key. With
 // `then`, the newer input after the key: 'move' continues the held pinch or drag, which takes the camera back, and
 // 'hover' moves the mouse over the canvas with no button down, which does not. A press on the canvas takes focus out
-// of the cards, so a drag is checked only with a Tab that focuses a card control again.
-async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key, then, control = /^Orders/ }) {
+// of the cards, so a drag or press is checked only with a Tab that focuses a card control again.
+async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, button, key, then, control = /^Orders/, zoom = true }) {
   const held = (gesture === 'pinch' || gesture === 'drag') && (!key || then === 'move');
-  const what = { wheel: 'a settled wheel zoom', pinch: 'pinch', drag: 'mouse drag' }[gesture];
+  const what = { wheel: 'a settled wheel zoom', pinch: 'pinch', drag: 'mouse drag', press: `${button} press` }[gesture];
   const name = `${viewport.join('×')} → ${resized.join('×')}, ${!gesture ? `keyboard focus on ${control.source.slice(1)}` : gesture === 'wheel' ? what : `a ${held ? 'held ' : ''}${what}`}${key ? ` then ${key}` : ''}${then ? ` then ${then === 'move' ? 'more of it' : 'a hover'}` : ''}`;
   const keyboard = !gesture || ((key === 'Tab' || key === 'Enter') && then !== 'move');
   const context = await page.context().browser().newContext({ viewport: { width: viewport[0], height: viewport[1] }, hasTouch: gesture === 'pinch' });
@@ -872,6 +873,11 @@ async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key
     if (gesture === 'wheel') {
       await tab.mouse.move(a.x, a.y);
       await tab.mouse.wheel(0, 240);
+    } else if (gesture === 'press') {
+      // Sigma drags only with the primary button, so this press and release leaves the camera be.
+      await tab.mouse.move(a.x, a.y);
+      await tab.mouse.down({ button });
+      await tab.mouse.up({ button });
     } else if (gesture) {
       if (touch) await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a, b] });
       else {
@@ -882,11 +888,12 @@ async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key
     }
     await idle(tab);
     const moved = await state();
-    const changed = !gesture || (gesture === 'drag' ? moved.x !== start.x || moved.y !== start.y : moved.ratio > start.ratio);
-    // A press on the canvas takes focus out of the card; Tab brings it back to a card for the drag.
-    assert.ok(changed && moved.tier !== 'dot' && (moved.focus || gesture === 'drag'), `${name}: the ${gesture} did not move the camera with the control focused on a card: ${JSON.stringify({ start, moved })}`);
+    const pressed = gesture === 'drag' || gesture === 'press';
+    const changed = !gesture || gesture === 'press' || (gesture === 'drag' ? moved.x !== start.x || moved.y !== start.y : moved.ratio > start.ratio);
+    // A press on the canvas takes focus out of the card; Tab brings it back to a card.
+    assert.ok(changed && moved.tier !== 'dot' && (moved.focus || pressed), `${name}: the ${gesture} did not move the camera with the control focused on a card: ${JSON.stringify({ start, moved })}`);
     if (key) {
-      if (!held && gesture !== 'wheel') await release();
+      if (!held && gesture !== 'wheel' && gesture !== 'press') await release();
       // Enter activates Juan's title, focused without a key so that only the activation is a keyboard action.
       if (key === 'Enter') await juan.getByRole('button', { name: 'Juan Pérez', exact: true }).focus();
       await tab.keyboard.press(key);
@@ -923,8 +930,9 @@ async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key
       assert.deepEqual(camera(await state()), camera(after), `${name}: the camera moved on release`);
     }
     if (keyboard) {
-      assert.ok(gesture === 'drag' ? after.card : after.focus, `${name}: focus left ${gesture === 'drag' ? 'the cards' : "Juan's card"}`);
-      assert.ok(after.ratio < before.ratio && after.tier === before.tier, `${name}: the camera did not zoom in to keep the ${before.tier} tier: ${JSON.stringify({ before, after })}`);
+      assert.ok(pressed ? after.card : after.focus, `${name}: focus left ${pressed ? 'the cards' : "Juan's card"}`);
+      if (zoom) assert.ok(after.ratio < before.ratio && after.tier === before.tier, `${name}: the camera did not zoom in to keep the ${before.tier} tier: ${JSON.stringify({ before, after })}`);
+      else assert.ok(after.ratio === before.ratio && after.tier === before.tier, `${name}: the zoom or the tier changed: ${JSON.stringify({ before, after })}`);
       const view = await focusedInView(tab);
       assert.deepEqual({ inside: view.inside, hit: view.hit }, { inside: true, hit: true }, `${name}: "${view.label}" is not in view after the resize`);
     } else {
@@ -1390,9 +1398,13 @@ export async function checkRelations(page, url, shots) {
   // Mixed order: the newer of a key and pointer input owns the camera.
   for (const gesture of ['pinch', 'drag']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture, key: 'Tab', then: 'move' });
   for (const gesture of ['wheel', 'drag']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture, key: 'Tab', then: 'hover' });
+  for (const button of ['right', 'middle']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 500], gesture: 'press', button, key: 'Tab', then: 'hover' });
   await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture: 'drag' });
   // Keyboard focus only: the zoomed-in camera brings the focused control back into view.
   for (const control of [/^Addresses/, /^Event log/]) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 500], control });
+  // A smaller shrink keeps the tier but still clips the control.
+  await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 850], control: /^Event log/, zoom: false });
+  await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 850], control: /^Event log/, gesture: 'wheel' });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);

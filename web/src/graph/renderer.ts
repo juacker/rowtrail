@@ -60,18 +60,15 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   // key activating a control, hands the camera back; other keys leave it. A pinch or a settled wheel zoom leaves no
   // animation to tell by.
   let pointer = false;
-  let pressed = false;
   const point = () => { pointer = true; };
   const press = () => { pointer = true; hold(); };
-  const down = () => { pressed = true; press(); };
-  const up = () => { pressed = false; };
-  const drag = () => { if (pressed) pointer = true; };
   const key = (event: KeyboardEvent) => { if (event.key === 'Tab') pointer = false; };
   // A control activated from the keyboard is clicked with no pointer detail.
   const activate = (event: MouseEvent) => { pointer = event.detail > 0; };
   const mouse = renderer.getMouseCaptor(), touch = renderer.getTouchCaptor();
-  mouse.on('mousedown', down);
-  mouse.on('mouseup', up);
+  // Sigma drags only with the primary button, and tracks that drag itself.
+  const drag = () => { if (mouse.isMouseDown) pointer = true; };
+  mouse.on('mousedown', press);
   mouse.on('mousemovebody', drag);
   mouse.on('wheel', point);
   touch.on('touchdown', press);
@@ -135,14 +132,18 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.getCamera().animate(state, { duration: ms, easing: 'cubicOut' }, done);
     active = { state, until: Date.now() + ms, keyboard, done };
   }
+  /** Whether the keyboard has the camera: not after pointer input, nor during a camera move the app did not start. */
+  function keyboard() {
+    return !pointer && (!renderer.getCamera().isAnimated() || active !== null);
+  }
   /**
-   * Scales the zoom ratio, and the target of a camera move of ours under way, while the keyboard has the camera: after
-   * pointer input, or during a camera move the app did not start, the camera stays where it is. Returns whether it zoomed.
+   * Scales the zoom ratio, and the target of a camera move of ours under way, while the keyboard has the camera;
+   * otherwise the camera stays where it is. Returns whether it zoomed.
    */
   function rescale(factor: number) {
     const camera = renderer.getCamera();
     const running = active;
-    if (pointer || (camera.isAnimated() && !running)) return false;
+    if (!keyboard()) return false;
     camera.setState({ ratio: camera.ratio * factor });
     if (running) animate({ ...running.state, ratio: running.state.ratio * factor }, Math.max(1, running.until - Date.now()), running.keyboard);
     return true;
@@ -183,5 +184,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, reveal, spacing, rescale };
+  return { renderer, moving, dispose, probeOnly, reveal, spacing, keyboard, rescale };
 }

@@ -179,17 +179,18 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         return live() && target instanceof HTMLElement && waiting(target) ? target : null;
       }, done, true);
     };
-    // A canvas that shrinks while a card holds keyboard focus, as when a selection changes the details panel on a
-    // phone, would show the cards smaller, as chips or dots, and could remove that card with focus: the camera zooms
-    // in to keep the cards as they were and brings the focused control back into view, unless pointer input, a press,
-    // wheel, drag or pinch on the canvas or a click or tap, came after the last keyboard action. The card of an action
-    // under way is brought into view by `stay`.
+    // A canvas that resizes while a card holds keyboard focus, as when a selection changes the details panel on a
+    // phone, may clip the focused control, and once smaller may show the cards as chips or dots and remove that card
+    // with focus: the camera zooms in only to keep the cards as they were and brings the focused control back into
+    // view, unless pointer input, a press, wheel, drag or pinch on the canvas or a click or tap, came after the last
+    // keyboard action. The card of an action under way is brought into view by `stay`.
     const keepTier = () => {
       const target = document.activeElement;
       if (last.tier === 'dot' || !(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;
       const spacing = view.spacing(camera.getState());
       const entry = last.tier === 'card' ? cardSpacing : chipSpacing;
-      if (cardTier(spacing, last.tier) === last.tier || spacing >= entry || !view.rescale(spacing / entry)) return;
+      const keep = cardTier(spacing, last.tier) !== last.tier && spacing < entry;
+      if (!(keep ? view.rescale(spacing / entry) : view.keyboard())) return;
       if (!waiting(target)) schedule(focused(target));
     };
     let observed: Element | null = null;
