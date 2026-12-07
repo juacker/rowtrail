@@ -167,9 +167,9 @@ impl CheckedRead {
 
 type Statement = sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
 
-/// SQLite calls the progress handler every 1000 virtual-machine steps, including while
-/// preparing a statement that loads the schema, and the statement fails at the first call
-/// after the budget is spent. Work between calls runs on, so the worker can outlast the
+/// SQLite calls the progress handler roughly every 1,000 virtual-machine instructions, and can
+/// call it while preparing a statement that loads the schema. The statement fails at the first
+/// call after the budget is spent. Work between calls runs on, so the worker can outlast the
 /// budget; callers bound their own wait with a timer. A failure after the budget is a timeout.
 async fn fetch_interruptible(
     statement: Statement,
@@ -177,11 +177,18 @@ async fn fetch_interruptible(
     start: Instant,
     timeout: Duration,
 ) -> Result<Vec<SqliteRow>, SourceError> {
-    connection
-        .lock_handle()
-        .await
-        .map_err(query_error)?
-        .set_progress_handler(1000, move || start.elapsed() < timeout);
+    let mut handle = connection.lock_handle().await.map_err(query_error)?;
+    #[cfg(test)]
+    let trace = tests::Trace::of(&mut handle);
+    handle.set_progress_handler(1000, move || {
+        let proceed = start.elapsed() < timeout;
+        #[cfg(test)]
+        if !proceed && let Some(trace) = trace {
+            trace.record(tests::Trace::STOP_REQUESTED);
+        }
+        proceed
+    });
+    drop(handle);
     statement.fetch_all(connection).await.map_err(|err| {
         if start.elapsed() >= timeout {
             SourceError::Timeout
@@ -262,7 +269,7 @@ mod tests {
         source::DEFAULT_TIMEOUT,
     };
     use sqlx::{Connection, Executor, SqliteConnection};
-    use std::{fs, path::PathBuf};
+    use std::{ffi::CStr, fs, path::PathBuf};
     use tempfile::{TempDir, tempdir};
     async fn fixture() -> (TempDir, PathBuf, SqliteConnection) {
         let dir = tempdir().unwrap();
@@ -525,23 +532,60 @@ mod tests {
         );
     }
 
-    struct Trace {
+    /// Events on one connection: each statement that starts running, the authorization of
+    /// `PRAGMA encoding` during its preparation, and each stop the progress handler requests.
+    pub(super) struct Trace {
         encoding_delay: Duration,
-        statements: std::sync::Mutex<Vec<String>>,
+        events: std::sync::Mutex<Vec<String>>,
     }
     impl Trace {
+        const CLIENT_DATA: &CStr = c"rowtrail-test-trace";
+        const ENCODING_AUTHORIZED: &str = "<authorized PRAGMA encoding>";
+        pub(super) const STOP_REQUESTED: &str = "<progress handler requested stop>";
+
+        /// The trace registered on this connection, if any.
+        #[expect(unsafe_code)]
+        pub(super) fn of(
+            handle: &mut sqlx::sqlite::LockedSqliteHandle<'_>,
+        ) -> Option<&'static Self> {
+            // SAFETY: the guard holds the connection exclusively. Only `trace_statements` sets
+            // this name, to a leaked Trace.
+            let data = unsafe {
+                libsqlite3_sys::sqlite3_get_clientdata(
+                    handle.as_raw_handle().as_ptr(),
+                    Self::CLIENT_DATA.as_ptr(),
+                )
+            };
+            // SAFETY: as above, a non-null pointer is a leaked, never freed Trace.
+            unsafe { data.cast::<Self>().as_ref() }
+        }
+
+        pub(super) fn record(&self, event: &str) {
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event.into());
+        }
+
         fn started(&self, sql: &str) -> bool {
-            self.statements.lock().unwrap().iter().any(|s| s == sql)
+            self.events.lock().unwrap().iter().any(|s| s == sql)
+        }
+
+        fn events_since(&self, event: &str) -> Vec<String> {
+            let events = self.events.lock().unwrap();
+            let at = events.iter().position(|e| e == event).expect(event);
+            events[at + 1..].to_vec()
         }
     }
 
-    /// Records each statement that starts running on the connection and delays `PRAGMA encoding`.
+    /// Registers a Trace on the connection, which also delays `PRAGMA encoding` when it starts.
     #[expect(unsafe_code)]
     async fn trace_statements(
         conn: &mut SqliteConnection,
         encoding_delay: Duration,
     ) -> &'static Trace {
-        use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+        use libsqlite3_sys::{SQLITE_OK, SQLITE_PRAGMA};
+        use std::ffi::{c_char, c_int, c_uint, c_void};
 
         extern "C" fn record(
             _: c_uint,
@@ -557,33 +601,60 @@ mod tests {
                     &*(context as *const Trace),
                 )
             };
-            trace
-                .statements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(sql.to_string_lossy().into_owned());
+            trace.record(&sql.to_string_lossy());
             if sql.to_bytes() == b"PRAGMA encoding" {
                 std::thread::sleep(trace.encoding_delay);
             }
             0
         }
 
+        extern "C" fn authorize(
+            context: *mut c_void,
+            action: c_int,
+            name: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+        ) -> c_int {
+            if action != SQLITE_PRAGMA {
+                return SQLITE_OK;
+            }
+            // SAFETY: the context is the leaked Trace below. For SQLITE_PRAGMA the first argument
+            // is the pragma's NUL-terminated name.
+            let (trace, name) = unsafe { (&*(context as *const Trace), CStr::from_ptr(name)) };
+            if name.to_bytes() == b"encoding" {
+                trace.record(Trace::ENCODING_AUTHORIZED);
+            }
+            SQLITE_OK
+        }
+
         let trace: &'static Trace = Box::leak(Box::new(Trace {
             encoding_delay,
-            statements: Default::default(),
+            events: Default::default(),
         }));
+        let context = std::ptr::from_ref(trace).cast_mut().cast();
         let mut handle = conn.lock_handle().await.unwrap();
+        let db = handle.as_raw_handle().as_ptr();
         // SAFETY: the guard holds the connection exclusively. The context is leaked, so it outlives
-        // the connection.
-        let rc = unsafe {
-            libsqlite3_sys::sqlite3_trace_v2(
-                handle.as_raw_handle().as_ptr(),
-                libsqlite3_sys::SQLITE_TRACE_STMT,
-                Some(record),
-                std::ptr::from_ref(trace).cast_mut().cast(),
-            )
+        // the connection, and no destructor is registered for it.
+        let rcs = unsafe {
+            [
+                libsqlite3_sys::sqlite3_trace_v2(
+                    db,
+                    libsqlite3_sys::SQLITE_TRACE_STMT,
+                    Some(record),
+                    context,
+                ),
+                libsqlite3_sys::sqlite3_set_authorizer(db, Some(authorize), context),
+                libsqlite3_sys::sqlite3_set_clientdata(
+                    db,
+                    Trace::CLIENT_DATA.as_ptr(),
+                    context,
+                    None,
+                ),
+            ]
         };
-        assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+        assert_eq!(rcs, [SQLITE_OK; 3]);
         trace
     }
 
@@ -672,8 +743,16 @@ mod tests {
         // the caller's timers did.
         let mut conn = session.pool.acquire().await.unwrap();
         assert_eq!(schema_memory(&mut conn).await, (worker, unloaded));
-        assert!(trace.started("BEGIN"));
-        assert!(!trace.started("PRAGMA encoding"));
+        // Between BEGIN and the rollback the worker only prepared the encoding read, and its
+        // progress handler, not a caller timer or another error, stopped that preparation.
+        assert_eq!(
+            trace.events_since("BEGIN"),
+            [
+                Trace::ENCODING_AUTHORIZED,
+                Trace::STOP_REQUESTED,
+                "ROLLBACK"
+            ]
+        );
         drop(conn);
         session.timeout = Duration::from_secs(5);
         assert_eq!(
@@ -685,7 +764,9 @@ mod tests {
             Value::Integer(3)
         );
         let mut conn = session.pool.acquire().await.unwrap();
-        let (_, loaded) = schema_memory(&mut conn).await;
+        let (recovered, loaded) = schema_memory(&mut conn).await;
+        assert_eq!(recovered, worker);
+        assert!(trace.started("SELECT COUNT(*) FROM `main`.`t` LIMIT ?"));
         assert!(loaded > unloaded, "{loaded} <= {unloaded}");
     }
     #[tokio::test]
