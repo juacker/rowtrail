@@ -1,21 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, createApi, MOCK_MODE, type AddConnectionRequest, type ApiClient, type ConnectionInfo, type NeighborGroup, type RowRef, type Schema, type SearchResponse } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ApiError, createApi, MOCK_MODE, type AddConnectionRequest, type ApiClient, type ConnectionInfo, type Schema, type SearchResponse } from './api';
 import { consumeTokenFragment } from './api/token';
 import { ConnectionForm } from './components/ConnectionForm';
 import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
 import { TopBar } from './components/TopBar';
-import { GraphStore } from './graph/store';
+import { createExplorer, type Explorer as RowExplorer } from './graph/explore';
+import { selectionReader } from './graph/selection';
+import { GraphStore, nodeEntity } from './graph/store';
 import { strings } from './i18n/strings';
 
 type LoadState = { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
 
-export type Selection = { row: RowRef } & (
-  | { status: 'loading' }
-  | { status: 'ready'; groups: NeighborGroup[] }
-  | { status: 'error'; message: string }
-);
 
 function errorMessage(e: unknown): string {
   if (e instanceof ApiError) {
@@ -82,19 +79,27 @@ function Explorer() {
   const searchGeneration = useRef(0);
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResponse | null>(null);
-  const [selection, setSelection] = useState<Selection | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [explorer, setExplorer] = useState<RowExplorer | null>(null);
 
   const updateSchema = useCallback((next: Schema) => {
     const nextOwners = new Map(next.entities.map((entity) => [entity.id, entity.connection_id]));
     // A table can disappear on re-introspection while its rows are still plotted.
-    graph.graph.forEachNode((_, { row }) => {
-      const owner = owners.current.get(row.entity);
-      if (owner !== undefined && !nextOwners.has(row.entity)) nextOwners.set(row.entity, owner);
+    graph.graph.forEachNode((_, node) => {
+      const entity = nodeEntity(node);
+      const owner = owners.current.get(entity);
+      if (owner !== undefined && !nextOwners.has(entity)) nextOwners.set(entity, owner);
     });
     owners.current = nextOwners;
     setSchema(next);
   }, [graph]);
+
+  // While a connection is being removed, only rows of a known connection may be plotted, so removal can find its own.
+  const admit = useCallback((entity: string, refusal: string) => {
+    if (!deleting.current || owners.current.has(entity)) return true;
+    setActionError(refusal);
+    return false;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,6 +109,7 @@ function Explorer() {
         const [health, conns, sch] = await Promise.all([client.health(), client.listConnections(), client.schema()]);
         if (cancelled) return;
         setApi(client);
+        setExplorer(createExplorer(client, graph, errorMessage, (entity) => admit(entity, strings.connections.waitToOpenRelation)));
         setVersion(health.version);
         setConnections(conns);
         updateSchema(sch);
@@ -116,7 +122,7 @@ function Explorer() {
       cancelled = true;
       activeSearch.current?.abort();
     };
-  }, [updateSchema]);
+  }, [updateSchema, graph, admit]);
 
   async function refreshCatalog() {
     if (!api) return;
@@ -162,7 +168,7 @@ function Explorer() {
     setSaving(true);
     setActionError(null);
     try {
-      const hasUnknownRows = () => graph.graph.someNode((_, { row }) => !owners.current.has(row.entity));
+      const hasUnknownRows = () => graph.graph.someNode((_, node) => !owners.current.has(nodeEntity(node)));
       if (catalogError !== null || hasUnknownRows()) {
         const fresh = await api.schema().catch((error: unknown) => {
           if (hasUnknownRows()) throw error;
@@ -174,12 +180,12 @@ function Explorer() {
       deleting.current = true;
       await api.deleteConnection(id);
       setConnections((current) => current.filter((connection) => connection.id !== id));
-      for (const node of graph.graph.filterNodes((_, { row }) => owners.current.get(row.entity) === id)) graph.remove(node);
+      for (const node of graph.graph.filterNodes((_, node) => owners.current.get(nodeEntity(node)) === id)) graph.remove(node);
       ++searchGeneration.current;
       activeSearch.current?.abort();
       setSearching(false);
       setResults(null);
-      setActionError((error) => error === strings.connections.waitForRemoval ? null : error);
+      setActionError((error) => error === strings.connections.waitForRemoval || error === strings.connections.waitToOpenRelation ? null : error);
       deleting.current = false;
       await refreshCatalog();
     } catch (e) {
@@ -192,6 +198,15 @@ function Explorer() {
 
   const entityNames = useMemo(() => new Map(schema.entities.map((e) => [e.id, e.display_name])), [schema]);
   const relationNames = useMemo(() => new Map(schema.relations.map((r) => [r.id, r.name])), [schema]);
+  const entityConnections = useMemo(() => {
+    const names = new Map(connections.map((c) => [c.id, c.name]));
+    const result = new Map<string, string>();
+    for (const e of schema.entities) {
+      const name = names.get(e.connection_id);
+      if (name !== undefined) result.set(e.id, name);
+    }
+    return result;
+  }, [connections, schema]);
 
   const runSearch = useCallback(
     async (q: string) => {
@@ -219,30 +234,15 @@ function Explorer() {
     [api, graph],
   );
 
-  const select = useCallback(
-    async (row: RowRef) => {
-      const pending: Selection = { row, status: 'loading' };
-      setSelection(pending);
-      setActionError(null);
-      if (!api || !row.key) {
-        setSelection({ row, status: 'ready', groups: [] });
-        return;
-      }
-      try {
-        const { groups } = await api.neighbors({ entity: row.entity, key: row.key });
-        setSelection((current) => current === pending ? { row, status: 'ready', groups } : current);
-      } catch (e) {
-        setSelection((current) => current === pending ? { row, status: 'error', message: errorMessage(e) } : current);
-      }
-    },
-    [api],
-  );
+  // The panel shows the selected card's relations as the canvas loaded them, so a retry on the card also updates it.
+  const readSelection = useMemo(() => selectionReader(graph, explorer !== null), [graph, explorer]);
+  const selection = useSyncExternalStore(graph.subscribe, readSelection);
 
   useEffect(() => graph.subscribe((event) => {
     if (event.type !== 'selection') return;
-    if (graph.selected === null) setSelection(null);
-    else void select(graph.graph.getNodeAttribute(graph.selected, 'row'));
-  }), [graph, select]);
+    setActionError(null);
+    if (graph.selected !== null) explorer?.relations(graph.selected).catch(() => undefined);
+  }), [graph, explorer]);
 
   return (
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
@@ -261,21 +261,17 @@ function Explorer() {
         {load.status === 'ready' && (editing || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
             onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
-        ) : <GraphCanvas store={graph} entities={schema.entities} />}
+        ) : <GraphCanvas store={graph} schema={schema} explorer={explorer} />}
       </main>
       <DetailsPanel
         results={results}
         selection={selection}
         error={actionError}
+        store={graph}
         entityNames={entityNames}
+        entityConnections={entityConnections}
         relationNames={relationNames}
-        onSelect={(row) => {
-          if (deleting.current && !owners.current.has(row.entity)) {
-            setActionError(strings.connections.waitForRemoval);
-            return;
-          }
-          graph.addRow(row);
-        }}
+        onOpen={(hit) => { if (admit(hit.row.entity, strings.connections.waitForRemoval)) graph.openHit(hit); }}
         onBack={() => graph.select(null)}
       />
     </div>
