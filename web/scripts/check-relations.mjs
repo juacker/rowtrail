@@ -751,10 +751,13 @@ async function checkGrownResponse(page, url, { viewport, tab: tabbed }) {
 
 // Enter on Juan Pérez's title after Addresses opened in place from the keyboard, once it settled ('settled') or while
 // its rows were loading ('request'): selecting Juan changes the details panel, which on a phone shrinks the canvas, and
-// focus stays on his title, on a card, in view and receiving the pointer.
-async function checkSelectSourceAfterOpen(page, url, { viewport, when }) {
-  const name = `${viewport.join('×')}, Enter on Juan Pérez's title ${when === 'settled' ? 'after' : 'while loading'} Addresses`;
-  await inOwnContext(page, viewport, false, async (tab) => {
+// focus stays on his title, on a card, in view and receiving the pointer. A mouse click or a tap on the title instead,
+// once Addresses settled, with the title focused from the keyboard or with nothing focused, leaves the zoom as it is.
+async function checkSelectSourceAfterOpen(page, url, { viewport, when, activation = 'Enter', focused = true }) {
+  const how = activation === 'Enter' ? 'Enter on' : `a ${activation} on`;
+  const title = activation === 'Enter' ? 'title' : focused ? 'keyboard-focused title' : 'unfocused title';
+  const name = `${viewport.join('×')}, ${how} Juan Pérez's ${title} ${when === 'settled' ? 'after' : 'while loading'} Addresses`;
+  await inOwnContext(page, viewport, activation === 'tap', async (tab) => {
     const juan = await openJuan(tab, url);
     if (!await juan.and(tab.locator('.row-card')).count()) await zoomTo(tab, juan, 'Juan Pérez');
     await tabTo(tab, juan, 'Juan Pérez', /^Addresses/);
@@ -773,6 +776,17 @@ async function checkSelectSourceAfterOpen(page, url, { viewport, when }) {
       await idle(tab);
       await toTitle();
       before = await height();
+      if (activation !== 'Enter') {
+        if (!focused) await tab.evaluate(() => globalThis.document.activeElement.blur());
+        const ratio = await tab.evaluate(() => globalThis.graphView.camera().ratio);
+        const title = juan.getByRole('button', { name: 'Juan Pérez', exact: true });
+        await (activation === 'tap' ? title.tap() : title.click());
+        await idle(tab);
+        console.log(`${name}: canvas ${Math.round(before)} → ${Math.round(await height())} px high`);
+        assert.equal(await tab.evaluate(() => globalThis.graphView.selected()), 'Juan Pérez', `${name}: Juan is not selected`);
+        assert.equal(await tab.evaluate(() => globalThis.graphView.camera().ratio), ratio, `${name}: the zoom changed`);
+        return;
+      }
       await tab.keyboard.press('Enter');
     } else {
       await tab.clock.install();
@@ -801,81 +815,120 @@ async function checkSelectSourceAfterOpen(page, url, { viewport, when }) {
   });
 }
 
-// With Orders on Juan Pérez's card focused from the keyboard, a wheel zoom or a pinch over bare canvas, then a smaller
-// window: the camera keeps the zoom the pointer gave it, through the resize and, for a pinch held through it, after
-// release, though the cards may then show smaller. Shift alone after the zoom changes nothing; Tab hands the camera
-// back to the keyboard, and the smaller canvas zooms in to keep the focused card's tier, which shows the resize would
-// have changed the zoom.
-async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key }) {
-  const name = `${viewport.join('×')} → ${resized.join('×')}, ${gesture === 'pinch' ? 'a held pinch' : 'a settled wheel zoom'}${key ? ` then ${key}` : ''}`;
+// With a control on Juan Pérez's card focused from the keyboard, Orders unless `control` says otherwise, a wheel zoom,
+// a pinch or a mouse drag over bare canvas, then a smaller window: the camera keeps where the pointer took it, through
+// the resize and, for a pinch or drag held through it, after release, though the cards may then show smaller. With no
+// `gesture`, the resize alone zooms in to keep the card tier and brings the focused control back into view. A `key` that is no keyboard action, Shift alone
+// or `q`, changes nothing. Tab, or Enter on Juan's title, hands the camera back to the keyboard, and the smaller
+// canvas zooms in to keep the focused card's tier, which shows the resize would have changed the zoom; a held gesture
+// is released before the key. With
+// `then`, the newer input after the key: 'move' continues the held pinch or drag, which takes the camera back, and
+// 'hover' moves the mouse over the canvas with no button down, which does not. A press on the canvas takes focus out
+// of the cards, so a drag is checked only with a Tab that focuses a card control again.
+async function checkResizeAfterZoom(page, url, { viewport, resized, gesture, key, then, control = /^Orders/ }) {
+  const held = (gesture === 'pinch' || gesture === 'drag') && (!key || then === 'move');
+  const what = { wheel: 'a settled wheel zoom', pinch: 'pinch', drag: 'mouse drag' }[gesture];
+  const name = `${viewport.join('×')} → ${resized.join('×')}, ${!gesture ? `keyboard focus on ${control.source.slice(1)}` : gesture === 'wheel' ? what : `a ${held ? 'held ' : ''}${what}`}${key ? ` then ${key}` : ''}${then ? ` then ${then === 'move' ? 'more of it' : 'a hover'}` : ''}`;
+  const keyboard = !gesture || ((key === 'Tab' || key === 'Enter') && then !== 'move');
   const context = await page.context().browser().newContext({ viewport: { width: viewport[0], height: viewport[1] }, hasTouch: gesture === 'pinch' });
   try {
     const tab = await context.newPage();
     tab.setDefaultTimeout(15000);
     const juan = await openJuan(tab, url);
-    await tabTo(tab, juan, 'Juan Pérez', /^Orders/);
+    await tabTo(tab, juan, 'Juan Pérez', control);
     const state = () => tab.evaluate(() => {
       const { x, y, ratio } = globalThis.graphView.camera().getState();
       const el = globalThis.document.activeElement;
-      return { x, y, ratio, tier: globalThis.document.querySelector('.card-layer').dataset.tier,
+      return { x, y, ratio, tier: globalThis.document.querySelector('.card-layer').dataset.tier, card: el.closest('.card-layer') !== null && el.matches(':focus-visible'),
         focus: el.closest('article')?.getAttribute('aria-label') === 'Juan Pérez' && el.matches(':focus-visible') };
     });
+    const camera = ({ x, y, ratio }) => ({ x, y, ratio });
     const start = await state();
-    let touch = null;
-    if (gesture === 'wheel') {
-      const point = await emptyPoint(tab);
-      assert.ok(point, `${name}: no bare canvas to zoom over`);
-      await tab.mouse.move(point.x, point.y);
-      await tab.mouse.wheel(0, 240);
-    } else {
-      // Two fingers on bare canvas on one line, brought together.
-      const [a, b] = await tab.evaluate(() => {
-        const doc = globalThis.document;
-        const canvas = doc.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
-        const bare = (x, y) => doc.elementFromPoint(x, y)?.tagName === 'CANVAS';
-        for (let y = canvas.bottom - 12; y > canvas.top + 12; y -= 12) {
-          for (let x = canvas.left + 12; x < canvas.right - 172; x += 12) {
-            if ([0, 40, 80, 120, 160].every(dx => bare(x + dx, y))) return [{ x, y }, { x: x + 160, y }];
-          }
+    // Two points on bare canvas on one line, 160 px apart.
+    const [a, b] = await tab.evaluate(() => {
+      const doc = globalThis.document;
+      const canvas = doc.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+      const bare = (x, y) => doc.elementFromPoint(x, y)?.tagName === 'CANVAS';
+      for (let y = canvas.bottom - 12; y > canvas.top + 12; y -= 12) {
+        for (let x = canvas.left + 12; x < canvas.right - 172; x += 12) {
+          if ([0, 40, 80, 120, 160].every(dx => bare(x + dx, y))) return [{ x, y }, { x: x + 160, y }];
         }
-        return [];
-      });
-      assert.ok(a && b, `${name}: no bare canvas to pinch on`);
-      touch = await tab.context().newCDPSession(tab);
-      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a, b] });
-      for (let i = 1; i <= 4; i++) {
-        await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a.x + 5 * i, y: a.y }, { x: b.x - 5 * i, y: b.y }] });
       }
-      if (key) {
-        await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-        touch = null;
+      return [];
+    });
+    assert.ok(a && b, `${name}: no bare canvas for the gesture`);
+    const touch = gesture === 'pinch' ? await tab.context().newCDPSession(tab) : null;
+    // Steps `from` to `to` of the gesture: fingers 5 px closer each, or the mouse 10 px further right.
+    const steps = async (from, to) => {
+      for (let i = from; i <= to; i++) {
+        if (touch) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: a.x + 5 * i, y: a.y }, { x: b.x - 5 * i, y: b.y }] });
+        else await tab.mouse.move(a.x + 10 * i, a.y);
       }
+    };
+    const release = async () => {
+      if (touch) await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      else await tab.mouse.up();
+    };
+    if (gesture === 'wheel') {
+      await tab.mouse.move(a.x, a.y);
+      await tab.mouse.wheel(0, 240);
+    } else if (gesture) {
+      if (touch) await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a, b] });
+      else {
+        await tab.mouse.move(a.x, a.y);
+        await tab.mouse.down();
+      }
+      await steps(1, 4);
     }
     await idle(tab);
-    const zoomed = await state();
-    assert.ok(zoomed.ratio > start.ratio && zoomed.tier !== 'dot' && zoomed.focus, `${name}: the zoom did not leave Orders focused on a smaller card: ${JSON.stringify({ start, zoomed })}`);
+    const moved = await state();
+    const changed = !gesture || (gesture === 'drag' ? moved.x !== start.x || moved.y !== start.y : moved.ratio > start.ratio);
+    // A press on the canvas takes focus out of the card; Tab brings it back to a card for the drag.
+    assert.ok(changed && moved.tier !== 'dot' && (moved.focus || gesture === 'drag'), `${name}: the ${gesture} did not move the camera with the control focused on a card: ${JSON.stringify({ start, moved })}`);
     if (key) {
+      if (!held && gesture !== 'wheel') await release();
+      // Enter activates Juan's title, focused without a key so that only the activation is a keyboard action.
+      if (key === 'Enter') await juan.getByRole('button', { name: 'Juan Pérez', exact: true }).focus();
       await tab.keyboard.press(key);
       await idle(tab);
+      if (then === 'move') {
+        const keyed = await state();
+        assert.ok(keyed.card, `${name}: ${key} did not focus a card control`);
+        // A pinch goes on only as far as still shows cards, where a resize would change the zoom.
+        await steps(5, touch ? 6 : 8);
+        await idle(tab);
+        assert.notDeepEqual(camera(await state()), camera(keyed), `${name}: the ${gesture} did not move the camera after ${key}`);
+      } else if (then === 'hover') {
+        await tab.mouse.move(b.x, b.y, { steps: 4 });
+        await idle(tab);
+      }
     }
     const before = await state();
-    const width = () => tab.getByTestId('graph-canvas').evaluate(el => Math.round(el.getBoundingClientRect().width));
-    const from = await width();
+    const size = () => tab.evaluate(() => {
+      const { width, height } = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+      return `${Math.round(width)}×${Math.round(height)}`;
+    });
+    const from = await size();
     await tab.setViewportSize({ width: resized[0], height: resized[1] });
-    await tab.waitForFunction(from => Math.round(globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect().width) !== from, from);
+    await tab.waitForFunction(from => {
+      const { width, height } = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+      return `${Math.round(width)}×${Math.round(height)}` !== from;
+    }, from);
     await idle(tab);
     const after = await state();
-    console.log(`${name}: canvas ${from} → ${await width()} px wide, zoom ratio ${before.ratio.toFixed(3)} → ${after.ratio.toFixed(3)}, ${before.tier} → ${after.tier}`);
-    if (touch) {
-      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    console.log(`${name}: canvas ${from} → ${await size()} px, zoom ratio ${before.ratio.toFixed(3)} → ${after.ratio.toFixed(3)}, ${before.tier} → ${after.tier}`);
+    if (held) {
+      await release();
       await idle(tab);
-      assert.deepEqual((({ x, y, ratio }) => ({ x, y, ratio }))(await state()), { x: after.x, y: after.y, ratio: after.ratio }, `${name}: the camera moved on release`);
+      assert.deepEqual(camera(await state()), camera(after), `${name}: the camera moved on release`);
     }
-    if (key === 'Tab') {
-      assert.ok(after.focus, `${name}: focus left Juan's card`);
+    if (keyboard) {
+      assert.ok(gesture === 'drag' ? after.card : after.focus, `${name}: focus left ${gesture === 'drag' ? 'the cards' : "Juan's card"}`);
       assert.ok(after.ratio < before.ratio && after.tier === before.tier, `${name}: the camera did not zoom in to keep the ${before.tier} tier: ${JSON.stringify({ before, after })}`);
+      const view = await focusedInView(tab);
+      assert.deepEqual({ inside: view.inside, hit: view.hit }, { inside: true, hit: true }, `${name}: "${view.label}" is not in view after the resize`);
     } else {
-      assert.ok(Math.abs(after.ratio - before.ratio) < 1e-9, `${name}: the resize changed the zoom: ${JSON.stringify({ before, after })}`);
+      assert.deepEqual(camera(after), camera(before), `${name}: the resize moved the camera`);
     }
   } finally {
     await context.close();
@@ -1315,6 +1368,9 @@ export async function checkRelations(page, url, shots) {
   for (const viewport of [[390, 844], [414, 896]]) await checkKeysDuringOpen(page, url, { viewport, relation: 'Addresses', keys: ['Enter'], when: 'title' });
   await checkKeysDuringOpen(page, url, { viewport: [414, 896], relation: 'Addresses', keys: ['Enter'], when: 'mid' });
   for (const when of ['settled', 'request']) await checkSelectSourceAfterOpen(page, url, { viewport: [414, 896], when });
+  for (const activation of ['click', 'tap']) {
+    for (const focused of [true, false]) await checkSelectSourceAfterOpen(page, url, { viewport: [414, 896], when: 'settled', activation, focused });
+  }
   for (const target of ['group', 'row']) {
     for (const start of ['keyboard', 'pointer']) await checkDragDuringHandoff(page, url, { viewport: [1440, 900], target, gesture: 'mouse', start });
   }
@@ -1330,12 +1386,18 @@ export async function checkRelations(page, url, shots) {
     for (const gesture of ['wheel', 'pinch']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture, key });
     await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [390, 600], gesture: 'wheel', key });
   }
-  await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture: 'wheel', key: 'Shift' });
+  for (const key of ['Shift', 'q', 'Enter']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture: 'wheel', key });
+  // Mixed order: the newer of a key and pointer input owns the camera.
+  for (const gesture of ['pinch', 'drag']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture, key: 'Tab', then: 'move' });
+  for (const gesture of ['wheel', 'drag']) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture, key: 'Tab', then: 'hover' });
+  await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1050, 900], gesture: 'drag' });
+  // Keyboard focus only: the zoomed-in camera brings the focused control back into view.
+  for (const control of [/^Addresses/, /^Event log/]) await checkResizeAfterZoom(page, url, { viewport: [1440, 900], resized: [1440, 500], control });
   await checkDistantInPlaceOpen(page, url);
   await checkPointerOpenFit(page, url);
   await checkRevealYieldsToCamera(page, url);
   await checkRevealFollowsResize(page, url);
   await checkLongRelationList(page, url);
   await checkTallCardByPointer(page, url);
-  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom and a mouse or touch drag during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, a wheel or pinch zoom kept through a window resize unless a key followed it, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
+  console.log('Relations: related cards, 300-row group paged to 50 with a row opened, unknown-count group, NULL copy, in-place keyboard activation, a keyboard target kept after opening a relation in place on phone-sized layouts, focus on the opener or the source title in view once rows opened in place settle (expanded card on phones, several relations on desktop, a distant row under reduced motion), a wheel zoom and a mouse or touch drag during the fit left alone, the mouse and touch fit unchanged, focus following a group and a group row opened from the keyboard but not a pointer click, a wheel, pinch or drag kept through a window resize unless a newer Tab or keyboard activation followed it, reveal on card resize, a 60-relation card, tall cards panned by pointer, mouse then keyboard activation and reveal yielding to camera moves passed');
 }
