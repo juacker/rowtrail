@@ -100,16 +100,53 @@ async fn latin1_default_preserves_ordinary_table_metadata() {
 }
 
 #[tokio::test]
-async fn virtual_column_conversion_error_fails_introspection() {
+async fn virtual_table_with_invalid_column_name_is_omitted() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("virtual-column.db");
     fixture(&path, "CREATE VIRTUAL TABLE boxes USING rtree(id, low, high);
         PRAGMA writable_schema = ON;
         UPDATE sqlite_schema SET sql = replace(sql, 'low', CAST(x'ff' AS TEXT)) WHERE name = 'boxes';").await;
+    let tables = read(&path).await;
+    assert!(tables.iter().all(|table| table.name != "boxes"));
+    find(&tables, "boxes_node");
+}
+
+#[tokio::test]
+async fn latin1_identifiers_and_declared_types_preserve_the_readable_schema() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    fixture(
+        &path,
+        "CREATE TABLE cafX (id INTEGER PRIMARY KEY);
+        CREATE TABLE parent (id INTEGER, colX INT, PRIMARY KEY (id, colX));
+        CREATE TABLE typed (id INTEGER PRIMARY KEY, label typX);
+        CREATE TABLE stX (id INTEGER PRIMARY KEY, v ANY) STRICT;
+        CREATE TABLE child (a INT REFERENCES cafX, b INT REFERENCES typed, c INT REFERENCES parent,
+            FOREIGN KEY (a, b) REFERENCES parent(id, colX));
+        INSERT INTO parent VALUES (1, 2);
+        INSERT INTO cafX VALUES (1);
+        ANALYZE;
+        PRAGMA writable_schema = ON;
+        UPDATE sqlite_schema SET name = replace(name, 'X', CAST(x'e9' AS TEXT)),
+            tbl_name = replace(tbl_name, 'X', CAST(x'e9' AS TEXT)),
+            sql = replace(sql, 'X', CAST(x'e9' AS TEXT));
+        UPDATE sqlite_stat1 SET tbl = replace(tbl, 'X', CAST(x'e9' AS TEXT));",
+    )
+    .await;
+    let tables = read(&path).await;
     assert_eq!(
-        try_read(&path).await.unwrap_err(),
-        SourceError::Query(DatabaseErrorKind::Other)
+        tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["child", "typed"]
     );
+    let typed = find(&tables, "typed");
+    assert_eq!(typed.columns[1].name, "label");
+    assert_eq!(typed.columns[1].sql_type, "typ\u{fffd}");
+    assert!(!typed.columns[1].mixed_integer_text_storage);
+    let keys = &find(&tables, "child").foreign_keys;
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].columns, ["b"]);
+    assert_eq!(keys[0].target_table, "typed");
+    assert_eq!(keys[0].target_columns, ["id"]);
 }
 
 #[tokio::test]

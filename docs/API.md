@@ -94,6 +94,9 @@ Body `{ "name"?: string, "url": string }`. Supported URLs:
 
 ### `GET /api/schema` → `Schema` (all connections combined)
 
+For SQLite, the schema omits tables with invalid UTF-8 table or column names and foreign keys
+that reference those tables. Invalid UTF-8 in a declared column type appears as `�` (U+FFFD).
+
 ### `POST /api/search`
 Body `{ "q": string, "limit"?: number (minimum 1, default 50, values above 500 clamp to 500, 0 is invalid), "connections"?: string[] }`
 →
