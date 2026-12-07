@@ -61,7 +61,8 @@ rowtrail/
 ## Intelligence (MVP)
 - **Entities:** tables only; views are not included in the MVP. Virtual tables that Rowtrail's SQLite build cannot open
   (for example, because their module or tokenizer is unavailable) are omitted, along with foreign keys
-  that reference them.
+  that reference them. SQLite tables with invalid UTF-8 in a table or column name are omitted
+  with their incoming foreign keys. Invalid UTF-8 in a declared column type is displayed as `U+FFFD`.
 - **Relations:** real foreign keys (`kind: "fk"`), plus relations inferred from naming conventions
   (`user_id` / `userId` / `UserID` → `users.id`, singular/plural) with compatible types (`kind: "inferred"`, `confidence`).
 - **Semantic column types:** by name + SQL type: `email`, `url`, `uuid`, `datetime`, `money`,
