@@ -1,9 +1,9 @@
-use super::{CheckedRead, Session};
+use super::{CheckedRead, Session, Statement};
 use crate::query::sqlite_catalog::CatalogPage;
 use crate::query::{Direction, MAX_ROWS, Predicate, ReadQuery, Value};
 use crate::schema::{RawColumn, RawForeignKey, RawTable};
 use crate::source::{DatabaseErrorKind, Row, SourceError};
-use sqlx::{Connection, SqliteConnection, sqlite::SqliteRow};
+use sqlx::{Connection, Row as _, SqliteConnection, sqlite::SqliteRow};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -35,11 +35,19 @@ struct Snapshot<'a> {
 }
 impl Snapshot<'_> {
     async fn fetch_raw(&mut self, query: CheckedRead) -> Result<Vec<SqliteRow>, SourceError> {
+        self.fetch_statement(query.statement()).await
+    }
+
+    async fn fetch_statement(
+        &mut self,
+        statement: Statement,
+    ) -> Result<Vec<SqliteRow>, SourceError> {
         let start = Instant::now();
         let timeout = self
             .timeout
             .min(self.deadline.saturating_duration_since(start));
-        let result = tokio::time::timeout(timeout, query.fetch_raw(self.conn, start, timeout))
+        let fetch = super::fetch_interruptible(statement, self.conn, start, timeout);
+        let result = tokio::time::timeout(timeout, fetch)
             .await
             .map_err(|_| SourceError::Timeout)?;
         if start.elapsed() >= timeout {
@@ -73,20 +81,13 @@ impl Snapshot<'_> {
     async fn read(&mut self) -> Result<Vec<RawTable>, SourceError> {
         let mut tables = Vec::new();
         // A fixed statement outside the generated-read guard, like the session's busy_timeout.
-        let start = Instant::now();
-        let timeout = self
-            .timeout
-            .min(self.deadline.saturating_duration_since(start));
-        let encoding: String = sqlx::query_scalar("PRAGMA encoding")
-            .fetch_one(&mut *self.conn)
-            .await
-            .map_err(|err| {
-                if start.elapsed() >= timeout {
-                    SourceError::Timeout
-                } else {
-                    super::query_error(err)
-                }
-            })?;
+        let encoding: String = self
+            .fetch_statement(sqlx::query("PRAGMA encoding"))
+            .await?
+            .first()
+            .ok_or_else(invalid_catalog)?
+            .try_get(0)
+            .map_err(super::query_error)?;
         let utf16_text = encoding.starts_with("UTF-16");
         let entries = self
             .pages(0, |offset| {

@@ -146,11 +146,10 @@ impl CheckedRead {
         start: Instant,
         timeout: Duration,
     ) -> Result<Vec<SqliteRow>, SourceError> {
-        connection
-            .lock_handle()
-            .await
-            .map_err(query_error)?
-            .set_progress_handler(1000, move || start.elapsed() < timeout);
+        fetch_interruptible(self.statement(), connection, start, timeout).await
+    }
+
+    fn statement(self) -> Statement {
         let mut statement = sqlx::query(AssertSqlSafe(self.sql));
         for v in self.values {
             statement = match v {
@@ -162,14 +161,32 @@ impl CheckedRead {
                 Value::Bytes(b) | Value::NonUtf8Text(b) => statement.bind(b),
             };
         }
-        statement.fetch_all(connection).await.map_err(|err| {
-            if start.elapsed() >= timeout {
-                SourceError::Timeout
-            } else {
-                query_error(err)
-            }
-        })
+        statement
     }
+}
+
+type Statement = sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
+
+/// The progress handler interrupts the statement, including a schema load during its
+/// preparation, once the budget is spent. A failure after that point is a timeout.
+async fn fetch_interruptible(
+    statement: Statement,
+    connection: &mut SqliteConnection,
+    start: Instant,
+    timeout: Duration,
+) -> Result<Vec<SqliteRow>, SourceError> {
+    connection
+        .lock_handle()
+        .await
+        .map_err(query_error)?
+        .set_progress_handler(1000, move || start.elapsed() < timeout);
+    statement.fetch_all(connection).await.map_err(|err| {
+        if start.elapsed() >= timeout {
+            SourceError::Timeout
+        } else {
+            query_error(err)
+        }
+    })
 }
 
 #[expect(unsafe_code)]
@@ -506,6 +523,129 @@ mod tests {
         );
     }
 
+    #[expect(unsafe_code)]
+    async fn delay_encoding_read(conn: &mut SqliteConnection, delay: Duration) {
+        use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+
+        extern "C" fn trace(
+            _: c_uint,
+            context: *mut c_void,
+            _: *mut c_void,
+            sql: *mut c_void,
+        ) -> c_int {
+            // SAFETY: SQLITE_TRACE_STMT passes the statement's NUL-terminated SQL text, and the
+            // context is the leaked Duration below.
+            let (sql, delay) = unsafe {
+                (
+                    CStr::from_ptr(sql as *const c_char),
+                    *(context as *const Duration),
+                )
+            };
+            if sql.to_bytes() == b"PRAGMA encoding" {
+                std::thread::sleep(delay);
+            }
+            0
+        }
+
+        let context = Box::into_raw(Box::new(delay)).cast::<c_void>();
+        let mut handle = conn.lock_handle().await.unwrap();
+        // SAFETY: the guard holds the connection exclusively. The context is leaked, so it outlives
+        // the connection.
+        let rc = unsafe {
+            libsqlite3_sys::sqlite3_trace_v2(
+                handle.as_raw_handle().as_ptr(),
+                libsqlite3_sys::SQLITE_TRACE_STMT,
+                Some(trace),
+                context,
+            )
+        };
+        assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+    }
+
+    #[tokio::test]
+    async fn slow_encoding_read_times_out_at_the_statement_budget() {
+        let (_dir, path, _writer) = fixture().await;
+        let delay = Duration::from_millis(400);
+        let mut session = Session::open_pool(&path, Duration::from_millis(100), 1)
+            .await
+            .unwrap();
+        session.schema_timeout = Duration::from_secs(3);
+        let mut conn = session.pool.acquire().await.unwrap();
+        delay_encoding_read(&mut conn, delay).await;
+        drop(conn);
+        let start = Instant::now();
+        let result = session.introspect().await;
+        let elapsed = start.elapsed();
+        session.timeout = Duration::from_secs(2);
+        assert!(matches!(result, Err(SourceError::Timeout)), "{result:?}");
+        assert!(elapsed < delay, "{elapsed:?}");
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_schema_load_is_interrupted_at_the_statement_budget() {
+        // SQLite parses the schema while preparing a connection's first statement that needs it.
+        const TABLES: usize = 400;
+        const COLUMNS: usize = 100;
+        let (_dir, path, mut writer) = fixture().await;
+        let columns: Vec<_> = (0..COLUMNS)
+            .map(|c| format!("c{c} INTEGER CHECK (c{c} BETWEEN {c} AND {c} + 100)"))
+            .collect();
+        let columns = columns.join(", ");
+        let ddl: String = (0..TABLES)
+            .map(|n| format!("CREATE TABLE w{n} ({columns});"))
+            .collect();
+        writer
+            .execute(AssertSqlSafe(format!("BEGIN; {ddl} COMMIT;")))
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        let mut cold = SqliteConnectOptions::new()
+            .filename(&path)
+            .read_only(true)
+            .connect()
+            .await
+            .unwrap();
+        let start = Instant::now();
+        sqlx::query("SELECT count(*) FROM sqlite_schema")
+            .fetch_one(&mut cold)
+            .await
+            .unwrap();
+        let load = start.elapsed();
+        cold.close().await.unwrap();
+        let budget = Duration::from_millis(10);
+        assert!(
+            load > budget * 10,
+            "the fixture loads too fast to tell: {load:?}"
+        );
+        let mut session = Session::open_pool(&path, budget, 1).await.unwrap();
+        session.schema_timeout = Duration::from_secs(10);
+        let start = Instant::now();
+        let result = session.introspect().await;
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(result, Err(SourceError::Timeout)),
+            "{:?}",
+            result.map(|t| t.len())
+        );
+        assert!(elapsed < load / 2, "{elapsed:?}");
+        session.timeout = Duration::from_secs(5);
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
     #[tokio::test]
     async fn blocked_catalog_statement_times_out_before_schema_deadline() {
         let (_dir, path, mut writer) = fixture().await;
