@@ -150,7 +150,7 @@ function Explorer() {
       await refreshCatalog();
       setEditing(false);
     } catch (e) {
-      const message = e instanceof ApiError && (e.code === 'unsupported_url' || e.code === 'connect_failed') ? e.message : errorMessage(e);
+      const message = e instanceof ApiError && (['unsupported_url', 'connect_failed', 'cannot_open_readonly'].includes(e.code)) ? e.message : errorMessage(e);
       setConnectionError(redactConnectionError(message, body.url));
     } finally {
       setSaving(false);

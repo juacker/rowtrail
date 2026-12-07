@@ -173,6 +173,16 @@ it.each([
   expect(document.body.innerHTML).not.toMatch(/db\.invalid|p(?:@|%40)ss(?:\/|%2f)word/i);
 });
 
+it('shows why a SQLite file could not be opened read-only', async () => {
+  const message = 'Rowtrail could not open the database file read-only. Check that the file and its folder are readable.';
+  const { user } = open((path, init) => init.method === 'POST'
+    ? Response.json({ error: { code: 'cannot_open_readonly', message } }, { status: 502 })
+    : Response.json(path === '/api/schema' ? schema : []));
+  await user.type(await screen.findByLabelText('Connection URL'), 'sqlite:///data/books.db');
+  await user.click(screen.getByRole('button', { name: 'Add connection' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(message);
+});
+
 it('focuses the URL field and shows a safe error when URL.canParse is unavailable', async () => {
   const { user } = open((path, init) => init.method === 'POST'
     ? Response.json({ error: { code: 'connect_failed', message: 'Connection refused' } }, { status: 502 })
