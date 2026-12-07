@@ -20,6 +20,7 @@ const MAX_BUSY_WAIT: Duration = Duration::from_millis(250);
 pub(super) struct Session {
     pool: SqlitePool,
     timeout: Duration,
+    schema_timeout: Duration,
 }
 impl Session {
     pub(super) async fn open(path: &Path, timeout: Duration) -> Result<Self, SourceError> {
@@ -59,39 +60,43 @@ impl Session {
             .connect_with(options)
             .await
             .map_err(|err| SourceError::Connect(database_error_kind(&err)))?;
-        Ok(Self { pool, timeout })
+        Ok(Self {
+            pool,
+            timeout,
+            schema_timeout: Duration::from_secs(30),
+        })
     }
     pub(super) async fn execute(&self, query: &ReadQuery) -> Result<Vec<Row>, SourceError> {
         let query = CheckedRead::rows(query)?;
         let start = Instant::now();
         tokio::time::timeout(self.timeout, async {
-            let mut connection = self.acquire(start).await?;
+            let mut connection = self.pool.acquire().await.map_err(query_error)?;
+            set_busy_timeout(
+                &mut connection,
+                self.timeout.saturating_sub(start.elapsed()),
+            )
+            .await?;
             query.fetch(&mut connection, start, self.timeout).await
         })
         .await
         .map_err(|_| SourceError::Timeout)?
     }
+}
 
-    async fn acquire(
-        &self,
-        start: Instant,
-    ) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, SourceError> {
-        let mut connection = self.pool.acquire().await.map_err(query_error)?;
-        let timeout = self.timeout;
-        let remaining = timeout.saturating_sub(start.elapsed()).min(MAX_BUSY_WAIT);
-        let pragma = format!("PRAGMA busy_timeout = {}", remaining.as_millis());
-        sqlx::query(AssertSqlSafe(pragma))
-            .persistent(false)
-            .execute(&mut *connection)
-            .await
-            .map_err(query_error)?;
-        connection
-            .lock_handle()
-            .await
-            .map_err(query_error)?
-            .set_progress_handler(1000, move || start.elapsed() < timeout);
-        Ok(connection)
-    }
+async fn set_busy_timeout(
+    connection: &mut SqliteConnection,
+    wait: Duration,
+) -> Result<(), SourceError> {
+    let pragma = format!(
+        "PRAGMA busy_timeout = {}",
+        wait.min(MAX_BUSY_WAIT).as_millis()
+    );
+    sqlx::query(AssertSqlSafe(pragma))
+        .persistent(false)
+        .execute(connection)
+        .await
+        .map_err(query_error)?;
+    Ok(())
 }
 
 struct CheckedRead {
@@ -138,6 +143,11 @@ impl CheckedRead {
         start: Instant,
         timeout: Duration,
     ) -> Result<Vec<SqliteRow>, SourceError> {
+        connection
+            .lock_handle()
+            .await
+            .map_err(query_error)?
+            .set_progress_handler(1000, move || start.elapsed() < timeout);
         let mut statement = sqlx::query(AssertSqlSafe(self.sql));
         for v in self.values {
             statement = match v {
@@ -382,11 +392,16 @@ mod tests {
             Err(SourceError::Guard(_))
         ));
     }
-    #[tokio::test]
-    async fn deadline_releases_the_same_sqlite_worker() {
-        let (_dir, path, mut writer) = fixture().await;
+    pub(super) async fn slow_view_fixture() -> (TempDir, PathBuf) {
+        let (dir, path, mut writer) = fixture().await;
         writer.execute("CREATE VIEW slow AS WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<1000000000) SELECT x FROM seq").await.unwrap();
         writer.close().await.unwrap();
+        (dir, path)
+    }
+
+    #[tokio::test]
+    async fn deadline_releases_the_same_sqlite_worker() {
+        let (_dir, path) = slow_view_fixture().await;
         let s = Session::open(&path, Duration::from_millis(100))
             .await
             .unwrap();
@@ -403,6 +418,110 @@ mod tests {
             Value::Integer(3)
         );
     }
+    #[expect(unsafe_code)]
+    async fn delay_each_statement(conn: &mut SqliteConnection) {
+        use std::ffi::{c_int, c_uint, c_void};
+
+        extern "C" fn delay(_: c_uint, _: *mut c_void, _: *mut c_void, _: *mut c_void) -> c_int {
+            std::thread::sleep(Duration::from_millis(10));
+            0
+        }
+
+        let mut handle = conn.lock_handle().await.unwrap();
+        // SAFETY: the guard holds the connection exclusively. The callback has no borrowed state.
+        let rc = unsafe {
+            libsqlite3_sys::sqlite3_trace_v2(
+                handle.as_raw_handle().as_ptr(),
+                libsqlite3_sys::SQLITE_TRACE_STMT,
+                Some(delay),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+    }
+
+    #[tokio::test]
+    async fn schema_read_can_span_multiple_statement_budgets() {
+        let (_dir, path, mut writer) = fixture().await;
+        let mut tx = writer.begin().await.unwrap();
+        // Each table needs column, index and foreign-key reads, each delayed by 10 ms.
+        for n in 0..12 {
+            sqlx::query(AssertSqlSafe(format!("CREATE TABLE t{n} (id INTEGER)")))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        let statement = Duration::from_millis(250);
+        let mut session = Session::open_pool(&path, statement, 1).await.unwrap();
+        let mut conn = session.pool.acquire().await.unwrap();
+        delay_each_statement(&mut conn).await;
+        drop(conn);
+        session.schema_timeout = Duration::from_secs(8);
+        let start = Instant::now();
+        let schema = session.introspect().await.unwrap();
+        assert_eq!(schema.len(), 13);
+        assert!(start.elapsed() > statement);
+
+        session.schema_timeout = Duration::from_millis(50);
+        assert!(matches!(
+            session.introspect().await,
+            Err(SourceError::Timeout)
+        ));
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_deadline_includes_pool_acquisition() {
+        let (_dir, path, _writer) = fixture().await;
+        let mut session = Session::open_pool(&path, DEFAULT_TIMEOUT, 1).await.unwrap();
+        session.schema_timeout = Duration::from_millis(50);
+        let held = session.pool.acquire().await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), session.introspect())
+            .await
+            .expect("pool acquisition exceeded the watchdog");
+        assert!(matches!(result, Err(SourceError::Timeout)), "{result:?}");
+        drop(held);
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_catalog_statement_times_out_before_schema_deadline() {
+        let (_dir, path, mut writer) = fixture().await;
+        let mut session = Session::open_pool(&path, Duration::from_millis(100), 1)
+            .await
+            .unwrap();
+        session.schema_timeout = Duration::from_secs(3);
+        writer.execute("BEGIN EXCLUSIVE").await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), session.introspect())
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(SourceError::Timeout)), "{result:?}");
+        writer.execute("ROLLBACK").await.unwrap();
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
+
     #[tokio::test]
     async fn busy_reads_wait_for_short_writes_and_classify_long_ones() {
         let (_dir, path, mut writer) = fixture().await;

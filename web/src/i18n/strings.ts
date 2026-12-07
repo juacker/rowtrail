@@ -19,6 +19,8 @@ const en = {
     refreshFailed: 'Could not refresh the connections panel.',
     retry: 'Retry refresh',
     hiddenAddError: 'Could not add the connection. Details were hidden because they may include the URL.',
+    waitForRemoval: 'Wait for connection removal to finish, then search again to open this row.',
+    unknownRowOwner: 'Could not identify the connection for every graph row. Try removing the connection again after refreshing the schema.',
     unknownRows: 'Row count unknown',
     first: 'Connect your first database',
     intro: 'Open a SQLite database to explore its tables and rows.',

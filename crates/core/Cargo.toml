@@ -11,10 +11,12 @@ publish = false
 [dependencies]
 base64 = "=0.22.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
+# SQLx exposes a semver-exempt raw SQLite connection handle that we pass to
+# libsqlite3-sys. Pin both crates to exact versions and upgrade them together.
 libsqlite3-sys = { version = "=0.40.0", default-features = false }
-serde = { version = "1", features = ["derive"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["sqlite-bundled", "runtime-tokio"] }
+serde = { version = "1", features = ["derive"] }
 sqlparser = { version = "0.64", features = ["visitor"] }
 tokio = { version = "1", features = ["time"] }
 thiserror = "2"
@@ -25,9 +27,12 @@ percent-encoding = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
+# Core cannot inherit [workspace.lints] and override unsafe_code for scoped
+# SQLite FFI calls on a locked connection handle. Each unsafe block requires a
+# safety comment. Keep all other lint settings in sync with [workspace.lints].
 [lints.rust]
-# The locked SQLite handle requires one scoped FFI call.
 unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
