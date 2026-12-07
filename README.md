@@ -24,6 +24,15 @@ cargo build            # builds the `rowtrail` binary (crates/server) and rowtra
 cargo test --workspace
 ```
 
+To run it with the web UI, build the UI first; the server embeds `web/dist` when it is compiled and
+serves a placeholder page without it:
+```sh
+(cd web && npm ci && npm run build)
+cargo run -p rowtrail-server -- --connect sqlite:///absolute/path/to/file.db
+```
+Rowtrail prints a `http://127.0.0.1:PORT/#token=…` link and opens it in the browser (`--no-open` skips
+that). `rowtrail --help` lists the options. Only SQLite connections work in this version.
+
 ## Documentation
 - [Architecture](docs/ARCHITECTURE.md)
 - [API contract](docs/API.md)
