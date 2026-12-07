@@ -1,12 +1,44 @@
 import { Placement } from './placement.ts';
 import { MultiDirectedGraph } from 'graphology';
-import type { Direction, Relation, RelationKind, RowRef } from '../api';
+import { strings } from '../i18n/strings';
+import type { Direction, NeighborGroup, Relation, RelationKind, RowKey, RowRef } from '../api';
 
 export interface Point { x: number; y: number }
-export interface RowNode extends Point { row: RowRef; label: string; target: Point; color: string; size: number; collapsed?: boolean }
+/** `retry` marks a load started from a failed one, so its retry control stays in place. */
+export type RelationsState = { status: 'loading'; retry?: boolean } | { status: 'ready'; groups: NeighborGroup[] } | { status: 'error'; message: string };
+interface NodeBase extends Point {
+  label: string; target: Point; color: string; size: number; collapsed?: boolean;
+  /** Distinguishes a card from an earlier card with the same ID that was closed. */
+  instance: number;
+}
+export interface RowNode extends NodeBase {
+  kind: 'row'; row: RowRef; details?: boolean; relations?: RelationsState;
+  /** `relationKey` of the relation being opened, and the last failure to open one. */
+  opening?: string; openError?: string;
+}
+/** The rows of one relation from one row, paged into a single card. */
+export interface Group {
+  source: { entity: string; key: RowKey; label: string };
+  relation: string; relationKind: RelationKind; direction: Direction; entity: string;
+  /** Display name of `entity`. */
+  entityLabel: string;
+  /** -1 while the count is unknown. */
+  total: number; rows: RowRef[];
+  /** Node ID of each row opened as its own card, by index in `rows`. */
+  opened: (string | undefined)[];
+  status: 'idle' | 'loading' | 'error'; error?: string; done: boolean;
+}
+export interface GroupNode extends NodeBase { kind: 'group'; group: Group }
+export type CanvasNode = RowNode | GroupNode;
+/** The entity a node's rows belong to: its own row's, or a group's related rows'. */
+export function nodeEntity(node: CanvasNode) { return node.kind === 'row' ? node.row.entity : node.group.entity; }
 export interface RelationEdge { relation: string; kind: RelationKind; color: string; size: number }
-interface FocusOptions { preserveZoom?: boolean }
-type ViewEvent = { type: 'selection' | 'hover' | 'content' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
+/**
+ * `keepCards` marks a camera move that a keyboard relation open started, which a press on the canvas ends; a fit it
+ * marks zooms out no further than cards still show at least as chips, so a keyboard user keeps a target.
+ */
+export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean }
+type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
 const origin = { x: 0, y: 0 };
 const palette = ['#70abff', '#64d5b1', '#eca46d', '#cc91ee', '#e88da5', '#e4ca72'];
 
@@ -21,16 +53,23 @@ const nodeSize = 8;
 // 1–3). Fit can zoom farther out, so screen-space separation then decreases.
 export const minimumSpacing = nodeSize / 2;
 
+export function relationKey(relation: string, direction: Direction) { return JSON.stringify([relation, direction]); }
+
+function edgeStyle(kind: RelationKind) {
+  return { kind, color: kind === 'fk' ? '#88a9cf' : '#c89762', size: kind === 'fk' ? 2 : 1 };
+}
+
 function canonicalKey(_field: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
 }
 
 export class GraphStore {
-  readonly graph = new MultiDirectedGraph<RowNode, RelationEdge>();
+  readonly graph = new MultiDirectedGraph<CanvasNode, RelationEdge>();
   selected: string | null = null;
   hovered: string | null = null;
   private anonymous = 0;
+  private instances = 0;
   private placement = new Placement();
   private listeners = new Set<(event: ViewEvent) => void>();
 
@@ -41,18 +80,28 @@ export class GraphStore {
 
   private emit(event: ViewEvent) { this.listeners.forEach((listen) => listen(event)); }
 
+  private place(id: string, parent?: string) {
+    const anchor = parent === undefined ? undefined : this.graph.getNodeAttributes(parent);
+    const center = anchor?.target ?? origin;
+    const cell = this.placement.take({ x: center.x / minimumSpacing, y: center.y / minimumSpacing }, id);
+    const target = { x: cell.x * minimumSpacing, y: cell.y * minimumSpacing };
+    return { x: anchor?.x ?? target.x, y: anchor?.y ?? target.y, target, size: nodeSize };
+  }
+
   private insert(row: RowRef, parent?: string) {
     const id = row.key === null ? `anonymous:${++this.anonymous}` : JSON.stringify([row.entity, row.key], canonicalKey);
     if (this.graph.hasNode(id)) {
       this.graph.mergeNodeAttributes(id, { row, label: row.label });
       return id;
     }
-    const anchor = parent === undefined ? undefined : this.graph.getNodeAttributes(parent);
-    const center = anchor?.target ?? origin;
-    const cell = this.placement.take({ x: center.x / minimumSpacing, y: center.y / minimumSpacing }, id);
-    const target = { x: cell.x * minimumSpacing, y: cell.y * minimumSpacing };
-    this.graph.addNode(id, { x: anchor?.x ?? target.x, y: anchor?.y ?? target.y, target, row, label: row.label, color: entityColor(row.entity), size: nodeSize });
+    this.graph.addNode(id, { kind: 'row', row, label: row.label, color: entityColor(row.entity), instance: ++this.instances, ...this.place(id, parent) });
     return id;
+  }
+
+  private connect(parent: string, child: string, relation: string, kind: RelationKind, direction: Direction) {
+    const [from, to] = direction === 'outgoing' ? [parent, child] : [child, parent];
+    const edge = JSON.stringify([relation, from, to]);
+    if (!this.graph.hasEdge(edge)) this.graph.addEdgeWithKey(edge, from, to, { relation, ...edgeStyle(kind) });
   }
 
   addRow(row: RowRef, parent?: string) {
@@ -61,20 +110,43 @@ export class GraphStore {
     return id;
   }
 
-  addRelated(parent: string, relation: Pick<Relation, 'id' | 'kind'>, direction: Direction, rows: RowRef[]) {
-    if (!this.graph.hasNode(parent) || this.graph.getNodeAttribute(parent, 'row').key === null) return [];
+  /** Opens rows of one relation as cards connected to `parent`, a keyed row or a group of that relation. */
+  addRelated(parent: string, relation: Pick<Relation, 'id' | 'kind'>, direction: Direction, rows: RowRef[], focus: FocusOptions | false = {}) {
+    if (!this.graph.hasNode(parent)) return [];
+    const node = this.graph.getNodeAttributes(parent);
+    if (node.kind === 'row' && node.row.key === null) return [];
     const nodes = rows.map((row) => {
       const id = this.insert(row, parent);
-      const [from, to] = direction === 'outgoing' ? [parent, id] : [id, parent];
-      const edge = JSON.stringify([relation.id, from, to]);
-      if (!this.graph.hasEdge(edge)) this.graph.addEdgeWithKey(edge, from, to, {
-        relation: relation.id, kind: relation.kind, color: relation.kind === 'fk' ? '#88a9cf' : '#c89762', size: relation.kind === 'fk' ? 2 : 1,
-      });
+      this.connect(parent, id, relation.id, relation.kind, direction);
       return id;
     });
     this.emit({ type: 'content' });
-    this.emit({ type: 'focus', nodes: [parent, ...nodes] });
+    if (focus) this.emit({ type: 'focus', nodes: [parent, ...nodes], ...focus });
     return nodes;
+  }
+
+  /** Opens the group card for one relation of a keyed row and, unless `focus` is false, selects it with those options. */
+  openGroup(parent: string, group: Omit<Group, 'opened' | 'status' | 'done'> & Partial<Pick<Group, 'done'>>, focus: FocusOptions | false = {}) {
+    if (!this.graph.hasNode(parent)) return null;
+    const id = JSON.stringify(['group', parent, group.relation, group.direction]);
+    if (!this.graph.hasNode(id)) {
+      this.graph.addNode(id, {
+        kind: 'group', label: strings.canvas.groupLabel(group.total, group.entityLabel), color: entityColor(group.entity), instance: ++this.instances, ...this.place(id, parent),
+        group: { done: false, ...group, opened: [], status: 'idle' },
+      });
+      this.connect(parent, id, group.relation, group.relationKind, group.direction);
+      this.emit({ type: 'content' });
+    }
+    if (focus) this.select(id, { ...focus, preserveZoom: true });
+    return id;
+  }
+
+  /** Replaces part of a node's state. Nested values are replaced, never mutated, so views can compare them by identity. */
+  update<T extends CanvasNode>(id: string, kind: T['kind'], patch: Partial<Omit<T, 'kind'>>) {
+    if (!this.graph.hasNode(id) || this.graph.getNodeAttribute(id, 'kind') !== kind) return false;
+    this.graph.mergeNodeAttributes(id, patch);
+    this.emit({ type: 'data' });
+    return true;
   }
 
   select(id: string | null, options?: FocusOptions) {

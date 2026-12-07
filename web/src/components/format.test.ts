@@ -1,0 +1,52 @@
+import { expect, it } from 'vitest';
+import type { Semantic } from '../api';
+import { formatValue } from './format';
+
+it.each<[unknown, Semantic | undefined, string, string]>([
+  [null, 'email', 'NULL', 'NULL'],
+  ['ana@example.test', 'email', 'ana@example.test', 'ana@example.test'],
+  ['1234567.5', 'money', '1,234,567.5', '1234567.5'],
+  ['-98765432109876543210.0100', 'money', '-98,765,432,109,876,543,210.0100', '-98765432109876543210.0100'],
+  [1999.9, 'money', '1,999.9', '1999.9'],
+  ['Infinity', 'money', 'Infinity', 'Infinity'],
+  ['2025-06-14T09:05:03', 'datetime', '14 Jun 2025, 09:05:03', '2025-06-14T09:05:03'],
+  ['2025-06-14T23:05:03Z', 'datetime', '14 Jun 2025, 23:05:03 UTC', '2025-06-14T23:05:03Z'],
+  ['2025-06-14 23:05:03.25+02:00', 'datetime', '14 Jun 2025, 23:05:03.25 +02:00', '2025-06-14 23:05:03.25+02:00'],
+  ['2025-02-30T10:00:00', 'datetime', '2025-02-30T10:00:00', '2025-02-30T10:00:00'],
+  [1718355903, 'datetime', '1718355903', '1718355903'],
+  ['2025-06-14', 'date', '14 Jun 2025', '2025-06-14'],
+  ['0042-01-02', 'date', '2 Jan 42', '0042-01-02'],
+  [1, 'boolean', 'True', '1'],
+  [false, 'boolean', 'False', 'false'],
+  [2, 'boolean', '2', '2'],
+  [40.4168, 'latitude', '40.4168° N', '40.4168'],
+  [-3.7038, 'longitude', '3.7038° W', '-3.7038'],
+  ['-33.86', 'latitude', '33.86° S', '-33.86'],
+  [{ a: [1, '9007199254740993'] }, 'json', '{\n  "a": [\n    1,\n    "9007199254740993"\n  ]\n}', '{"a":[1,"9007199254740993"]}'],
+  ['{not json', 'json', '{not json', '{not json'],
+  [1042, 'id', '1042', '1042'],
+])('formats %j as %s', (value, semantic, text, copy) => {
+  const formatted = formatValue(value, semantic);
+  expect(formatted.text).toBe(text);
+  expect(formatted.copy).toBe(copy);
+});
+
+it('links only http and https URLs and plain email addresses', () => {
+  expect(formatValue('https://shop.example/a?b=1', 'url').href).toBe('https://shop.example/a?b=1');
+  expect(formatValue('javascript:alert(1)', 'url').href).toBeUndefined();
+  expect(formatValue('ftp://files.example/x', 'url').href).toBeUndefined();
+  expect(formatValue('a@b.test?cc=x@y.test', 'email').href).toBeUndefined();
+  expect(formatValue('a@b.test', 'email').href).toBe('mailto:a@b.test');
+});
+
+it('shows binary size and preview, labels a truncated preview and copies the returned preview', () => {
+  const short = formatValue({ $bytes: 'AAEC', len: 3 }, 'binary');
+  expect([short.text, short.note, short.copy, short.preview]).toEqual(['3 bytes', 'AAEC', 'AAEC', undefined]);
+  const long = formatValue({ $bytes: 'QUJD', len: 4096 }, 'binary');
+  expect([long.text, long.note, long.copy, long.preview]).toEqual(['4,096 bytes', 'QUJD (first 64 bytes)', 'QUJD', true]);
+});
+
+it('keeps the raw value for display when formatting changes it', () => {
+  expect(formatValue('2025-06-14', 'date').raw).toBe('2025-06-14');
+  expect(formatValue('text', 'name').raw).toBeUndefined();
+});

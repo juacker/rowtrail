@@ -127,17 +127,44 @@ it.each([200, 500])('keeps Beta selected after a late Alpha neighbors response (
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
-it.each([200, 500])('keeps the latest relations when the same row is reselected (%i)', async (status) => {
+it('shares one relations request when a loading row is reselected', async () => {
   const first = pendingResponse();
-  const neighbors = vi.fn<() => Promise<Response>>().mockReturnValueOnce(first.promise).mockResolvedValueOnce(neighbor('Current target'));
+  const neighbors = vi.fn<() => Promise<Response>>().mockReturnValueOnce(first.promise);
   const user = await openApp((path) => path === '/api/search' ? Promise.resolve(Response.json(results('Alpha'))) : neighbors());
   await user.type(screen.getByRole('searchbox'), 'people{Enter}');
   await user.click(await screen.findByRole('button', { name: /Alpha/ }));
   await user.click(screen.getByRole('button', { name: '← Results' }));
   await user.click(screen.getByRole('button', { name: /Alpha/ }));
-  await screen.findByText('Current target');
-  await act(() => first.finish(status === 200 ? neighbor('Old target') : new Response(null, { status })));
-  expect(screen.getByText('Current target')).toBeDefined();
+  await act(() => first.finish(neighbor('Only target')));
+  expect(await screen.findByText('Only target')).toBeDefined();
+  expect(neighbors).toHaveBeenCalledOnce();
+});
+
+it('keeps the relations of the selected row when an earlier row answers last', async () => {
+  const first = pendingResponse();
+  const neighbors = vi.fn<() => Promise<Response>>().mockReturnValueOnce(first.promise).mockResolvedValueOnce(neighbor('Beta target'));
+  const user = await openApp((path) => path === '/api/search' ? Promise.resolve(Response.json(results('Alpha', 'Beta'))) : neighbors());
+  await user.type(screen.getByRole('searchbox'), 'people{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Alpha/ }));
+  await user.click(screen.getByRole('button', { name: '← Results' }));
+  await user.click(screen.getByRole('button', { name: /Beta/ }));
+  await screen.findByText('Beta target');
+  await act(() => first.finish(neighbor('Alpha target')));
+  expect(screen.getByText('Beta target')).toBeDefined();
+  expect(screen.queryByText('Alpha target')).toBeNull();
+});
+
+it('retries a failed relations request when the row is selected again', async () => {
+  const neighbors = vi.fn<() => Promise<Response>>()
+    .mockResolvedValueOnce(Response.json({ error: { code: 'internal', message: 'Unavailable' } }, { status: 500 }))
+    .mockResolvedValueOnce(neighbor('Current target'));
+  const user = await openApp((path) => path === '/api/search' ? Promise.resolve(Response.json(results('Alpha'))) : neighbors());
+  await user.type(screen.getByRole('searchbox'), 'people{Enter}');
+  await user.click(await screen.findByRole('button', { name: /Alpha/ }));
+  await screen.findByRole('alert');
+  await user.click(screen.getByRole('button', { name: '← Results' }));
+  await user.click(screen.getByRole('button', { name: /Alpha/ }));
+  expect(await screen.findByText('Current target')).toBeDefined();
 });
 
 it('replaces the relations loading state with the request error', async () => {
