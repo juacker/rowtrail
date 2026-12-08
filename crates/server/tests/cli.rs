@@ -351,7 +351,9 @@ mod launch {
 
     #[test]
     fn opens_the_http_handler_and_keeps_it_running_after_ctrl_c() {
-        let browser = format!("{RECORD}\necho $$ > \"$OUT/pid\"\nexec sleep 30");
+        let browser = format!(
+            "{RECORD}\necho $$ > \"$OUT/pid.part\" && mv \"$OUT/pid.part\" \"$OUT/pid\"\nexec sleep 30"
+        );
         let mut run = start(Setup {
             browser: &browser,
             ..SETUP
