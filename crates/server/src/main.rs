@@ -1,8 +1,10 @@
 //! `rowtrail` binary: starts the local server on 127.0.0.1 and opens the browser.
+mod launch;
+
 use rowtrail_server::{Config, State, Token, app};
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
     sync::Arc,
 };
 
@@ -77,24 +79,28 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     Ok(Cli::Run(parsed))
 }
 
-fn open_browser(url: &str) {
-    let mut command = if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]);
-        c
-    } else {
-        Command::new("xdg-open")
-    };
-    let spawned = command
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if spawned.is_err() {
-        eprintln!("rowtrail: could not open a browser; open the link above yourself");
+/// Resolves on Ctrl+C, and on Unix also on SIGTERM, so the server shuts down and removes the
+/// browser redirect file. SIGHUP keeps its default, so `nohup` still works.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let terminate = async {
+            match signal(SignalKind::terminate()) {
+                Ok(mut stream) => {
+                    stream.recv().await;
+                }
+                Err(_) => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = terminate => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 
@@ -152,18 +158,20 @@ async fn run(args: Args) -> ExitCode {
     let url = format!("http://127.0.0.1:{port}/#token={}", token.as_str());
     println!("{} is running at http://127.0.0.1:{port}/", version_line());
     println!("Open: {url}");
-    if args.open {
-        open_browser(&url);
-    }
+    // Removes the redirect file when `run` returns.
+    let _redirect = if args.open {
+        println!("Opening your browser. If Rowtrail does not load, open the link above.");
+        launch::open_browser(&url)
+    } else {
+        None
+    };
     let config = Config {
         port,
         token,
         dev_cors: args.dev_cors,
     };
     let served = axum::serve(listener, app(config, state))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await;
     match served {
         Ok(()) => ExitCode::SUCCESS,
