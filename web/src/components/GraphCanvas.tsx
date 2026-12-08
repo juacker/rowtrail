@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Schema } from '../api';
 import type { Explorer } from '../graph/explore';
 import type { mountGraph } from '../graph/renderer';
@@ -11,7 +11,9 @@ export function GraphCanvas({ store, schema, explorer }: { store: GraphStore; sc
   const [view, setView] = useState<ReturnType<typeof mountGraph> | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const empty = useSyncExternalStore(store.subscribe, () => store.graph.order === 0);
-  useEffect(() => {
+  // A layout effect, so the renderer stops while React removes the canvas. A passive cleanup can run a frame later, and
+  // a render Sigma scheduled before then measures the detached container and throws "Container has no width".
+  useLayoutEffect(() => {
     let disposed = false;
     let cleanup: (() => void) | undefined;
     async function attach() {
