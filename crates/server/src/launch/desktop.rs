@@ -68,7 +68,7 @@ pub fn snap_dir(name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn parse(contents: &str) -> Result<Entry, String> {
-    let (mut exec, mut snap, mut http) = (None, None, false);
+    let (mut exec, mut snap) = (None, None);
     let mut in_entry = false;
     for line in contents.lines() {
         let line = line.trim();
@@ -78,18 +78,9 @@ pub fn parse(contents: &str) -> Result<Entry, String> {
             match key.trim_end() {
                 "Exec" => exec = Some(value.trim_start().to_owned()),
                 "X-SnapInstanceName" => snap = Some(value.trim_start().to_owned()),
-                "MimeType" => {
-                    http = value
-                        .split(';')
-                        .any(|t| t.trim() == "x-scheme-handler/http");
-                }
                 _ => {}
             }
         }
-    }
-    // Some lookups fall back to the `.html` handler, which can be an editor.
-    if !http {
-        return Err("it is not a web browser".to_owned());
     }
     let exec = exec.ok_or("no Exec command")?;
     let mut argv = Vec::new();
@@ -277,20 +268,9 @@ Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% %i --icon=%k --url=%U%f
             ("Exec=browser %z\n", "unknown field code %z"),
             ("Exec=\"browser %u\n", "unterminated quote"),
         ] {
-            let contents = format!("[Desktop Entry]\nMimeType=x-scheme-handler/http;\n{contents}");
+            let contents = format!("[Desktop Entry]\n{contents}[Desktop Action new]\nExec=b %u\n");
             let message = parse(&contents).err().unwrap();
             assert!(message.contains(error), "{contents:?}: {message}");
-        }
-        for contents in [
-            "[Desktop Entry]\nMimeType=text/html;\nExec=editor %f\n",
-            "[Desktop Entry]\nExec=editor %u\n",
-            "[Desktop Entry]\nExec=e %u\n[Other]\nMimeType=x-scheme-handler/http\n",
-        ] {
-            let message = parse(contents).err().unwrap();
-            assert!(
-                message.contains("not a web browser"),
-                "{contents:?}: {message}"
-            );
         }
     }
 

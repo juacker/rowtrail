@@ -223,8 +223,9 @@ fn default_browser() -> Result<Browser, String> {
     })
 }
 
-/// The desktop entry associated with `http` URLs. Unlike `xdg-settings`, `xdg-mime` does not
-/// let `BROWSER` override the association.
+/// The desktop entry associated with `http` URLs, by the user's `mimeapps.list` or by the
+/// entry's own `MimeType`. Unlike `xdg-settings`, `xdg-mime` does not let `BROWSER` or the
+/// `.html` handler stand in for it.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn default_browser() -> Result<Browser, String> {
     let output = std::process::Command::new("xdg-mime")

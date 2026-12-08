@@ -192,6 +192,9 @@ mod launch {
         entry: &'a str,
         /// The desktop ID associated with `http` URLs; with none, no entry declares them.
         http: Option<&'a str>,
+        /// Whether the browser's entry declares `http` itself, rather than only the user's
+        /// `mimeapps.list` associating it.
+        declared: bool,
         /// Where the browser's entry lives below `applications`.
         web_path: &'a str,
         args: &'a [&'a str],
@@ -203,6 +206,7 @@ mod launch {
         browser: "",
         entry: "",
         http: Some("web.desktop"),
+        declared: true,
         web_path: "web.desktop",
         args: &[],
         prelude: "",
@@ -222,6 +226,11 @@ mod launch {
         script(&bin.join("editor"), r#"touch "$OUT/editor""#);
         script(&bin.join("xdg-open"), r#"touch "$OUT/xdg-open""#);
         script(&bin.join("override"), r#"touch "$OUT/override""#);
+        // Runs the launch tests against another `xdg-mime`, such as a distribution's.
+        if let Some(xdg_mime) = std::env::var_os("ROWTRAIL_TEST_XDG_MIME") {
+            let xdg_mime = Path::new(&xdg_mime).display();
+            script(&bin.join("xdg-mime"), &format!(r#"exec {xdg_mime} "$@""#));
+        }
         let mut defaults = "[Default Applications]\ntext/html=editor.desktop\n".to_owned();
         let entry = |path: &str, exec: String, extra: &str| {
             let path = apps.join(path);
@@ -233,7 +242,13 @@ mod launch {
         let mut web = setup.entry.to_owned();
         if let Some(id) = setup.http {
             defaults.push_str(&format!("x-scheme-handler/http={id}\n"));
-            web.push_str(http_type);
+            if setup.declared {
+                web.push_str(http_type);
+            } else {
+                defaults.push_str(&format!(
+                    "[Added Associations]\nx-scheme-handler/http={id};\n"
+                ));
+            }
             // What `BROWSER` names, for `xdg-settings` to prefer.
             entry(
                 "override.desktop",
@@ -379,6 +394,21 @@ mod launch {
     }
 
     #[test]
+    fn opens_a_browser_associated_with_http_only_by_the_user() {
+        let run = start(Setup {
+            browser: RECORD,
+            http: Some("vendor-web.desktop"),
+            declared: false,
+            web_path: "vendor/web.desktop",
+            prelude: "BROWSER=override; export BROWSER",
+            ..SETUP
+        });
+        let file = redirect(&run);
+        assert_private_redirect(&run, &file);
+        assert!(!run.path("out/override").exists() && !run.path("out/editor").exists());
+    }
+
+    #[test]
     fn opens_the_http_handler_rather_than_the_browser_variable() {
         let run = start(Setup {
             browser: RECORD,
@@ -493,13 +523,6 @@ mod launch {
                     ..SETUP
                 },
                 "no default web browser is set",
-            ),
-            (
-                Setup {
-                    http: Some("editor.desktop"),
-                    ..SETUP
-                },
-                "it is not a web browser",
             ),
         ];
         for (setup, reason) in cases {
