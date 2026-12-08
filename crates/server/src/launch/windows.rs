@@ -135,12 +135,20 @@ fn check(user: &str, chain: &[(&str, &str)]) -> Result<(), String> {
     Ok(())
 }
 
-/// The SID in `whoami /user /fo csv /nh` output: `"domain\user","S-1-5-21-…"`.
-fn parse_whoami(output: &str) -> Option<String> {
-    let sid = output.trim().rsplit(',').next()?.trim_matches('"');
-    let valid =
-        sid.starts_with("S-1-") && sid[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-');
-    valid.then(|| sid.to_owned())
+/// Checks what PowerShell printed for `paths`, a directory followed by each directory above
+/// it: this user's SID, then the SDDL of each path, one per line.
+fn check_output(paths: &[&str], output: &str) -> Result<(), String> {
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    let user = lines.next().unwrap_or_default();
+    if !(user.starts_with("S-1-") && user[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-')) {
+        return Err("cannot read the current user".to_owned());
+    }
+    let sddls: Vec<_> = lines.collect();
+    if sddls.len() != paths.len() {
+        return Err("cannot read the ACLs of the temporary directory".to_owned());
+    }
+    let chain: Vec<_> = paths.iter().copied().zip(sddls).collect();
+    check(user, &chain)
 }
 
 #[cfg(windows)]
@@ -169,51 +177,37 @@ pub fn verify_private(dir: &std::path::Path) -> Result<(), String> {
             return Err(format!("{} is a link", path.display()));
         }
     }
+    // A SID and SDDL are ASCII, so the output does not depend on the console code page.
+    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+        [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+        foreach ($p in $env:ROWTRAIL_ACL_PATHS -split [char]10) { (Get-Acl -LiteralPath $p).Sddl }";
     let paths: Vec<_> = chain.iter().map(|p| p.to_string_lossy()).collect();
-    let user = parse_whoami(&tool(
-        r"System32\whoami.exe",
-        &["/user", "/fo", "csv", "/nh"],
-        "",
-    )?)
-    .ok_or("cannot read the current user")?;
-    let sddls = tool(
-        r"System32\WindowsPowerShell\v1.0\powershell.exe",
-        &[
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let powershell =
+        std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let output = super::command(&powershell)
+        .args([
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "$ErrorActionPreference = 'Stop'; \
-             foreach ($p in $env:ROWTRAIL_ACL_PATHS -split [char]10) { (Get-Acl -LiteralPath $p).Sddl }",
-        ],
-        &paths.join("\n"),
-    )?;
-    let sddls: Vec<_> = sddls
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    if sddls.len() != paths.len() {
-        return Err("cannot read the ACLs of the temporary directory".to_owned());
-    }
-    let chain: Vec<_> = paths.iter().map(|p| p.as_ref()).zip(sddls).collect();
-    check(&user, &chain)
-}
-
-/// Runs an inbox tool from the Windows directory and returns its output.
-#[cfg(windows)]
-fn tool(relative: &str, args: &[&str], acl_paths: &str) -> Result<String, String> {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let path = std::path::Path::new(&root).join(relative);
-    let output = super::command(&path)
-        .args(args)
-        .env("ROWTRAIL_ACL_PATHS", acl_paths)
+            SCRIPT,
+        ])
+        // An environment variable carries any path intact, unlike the command line.
+        .env("ROWTRAIL_ACL_PATHS", paths.join("\n"))
         .output()
-        .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
+        .map_err(|e| format!("cannot run {}: {e}", powershell.display()))?;
     if !output.status.success() {
-        return Err(format!("{} ended with {}", path.display(), output.status));
+        return Err(format!(
+            "{} ended with {}",
+            powershell.display(),
+            output.status
+        ));
     }
-    String::from_utf8(output.stdout).map_err(|_| format!("{} printed invalid text", path.display()))
+    let output = String::from_utf8(output.stdout)
+        .map_err(|_| format!("{} printed invalid text", powershell.display()))?;
+    let paths: Vec<_> = paths.iter().map(|p| p.as_ref()).collect();
+    check_output(&paths, &output)
 }
 
 #[cfg(test)]
@@ -321,10 +315,26 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_sid_of_whoami() {
-        let output = "\"pc\\juan\",\"S-1-5-21-1-2-3-1001\"\r\n";
-        assert_eq!(parse_whoami(output).as_deref(), Some(USER));
-        assert_eq!(parse_whoami("\"pc\\juan\",\"S-1-5-x\""), None);
-        assert_eq!(parse_whoami(""), None);
+    fn reads_the_user_and_one_descriptor_per_path_from_the_script() {
+        let chain = stock();
+        let paths: Vec<_> = chain.iter().map(|(p, _)| *p).collect();
+        let sddls: String = chain.iter().map(|(_, s)| format!("{s}\r\n")).collect();
+        assert_eq!(check_output(&paths, &format!("{USER}\r\n{sddls}")), Ok(()));
+        // The descriptors are checked against the user the script printed.
+        let other = check_output(&paths, &format!("S-1-5-21-1-2-3-1002\r\n{sddls}"));
+        assert!(other.unwrap_err().contains("owned by another"));
+        for (output, error) in [
+            (format!("S-1-5-x\r\n{sddls}"), "current user"),
+            (sddls.clone(), "current user"),
+            (String::new(), "current user"),
+            (format!("{USER}\r\n{}", chain[0].1), "cannot read the ACLs"),
+            (
+                format!("{USER}\r\n{sddls}{}\r\n", chain[0].1),
+                "cannot read the ACLs",
+            ),
+        ] {
+            let message = check_output(&paths, &output).unwrap_err();
+            assert!(message.contains(error), "{output:?}: {message}");
+        }
     }
 }
