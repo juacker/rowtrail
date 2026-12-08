@@ -30,7 +30,7 @@ Run this from the repository root. At the prompt, paste the absolute path to you
 
 ```sh
 printf 'SQLite file (absolute path): '
-IFS= read -r database_path
+IFS= read -r database_path &&
 ./target/release/rowtrail --connect "sqlite://$database_path"
 ```
 
@@ -40,7 +40,7 @@ Rowtrail serves the UI on `127.0.0.1`. If the browser does not open, copy the co
 
 - This release opens SQLite databases read-only and lets you explore direct relationships. For the sample schema and more values to search, see the [sample guide](dev/README.md).
 - In UTF-16LE and UTF-16BE databases, a search result stays visible but cannot be opened if any text component of its selected primary or unique key contains a character above U+FFFF, such as 😀. This prevents opening the wrong row when different stored keys decode to the same text. An alternate integer key does not override the selected key.
-- Some malformed SQLite column type declarations can cause a read to fail. An existing row may appear missing, or a related page may be empty even when its count is positive.
+- Reading a column whose declared type contains invalid UTF-8 can cause a read to fail. An existing row may appear missing, or a related page may be empty even when its count is positive.
 
 ## Documentation
 
