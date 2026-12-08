@@ -138,18 +138,20 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     const project = (x: number) => renderer.framedGraphToViewport(normalize({ x, y: 0 }), { cameraState: state }).x;
     return cardRatio(project(minimumSpacing) - project(0), state.ratio);
   }
+  // Whether a card control has keyboard focus, as the card layer reports it. That layer then keeps the control in view
+  // on a resize, so the framing waits until focus leaves the card or pointer input comes after it.
+  let cardFocused = () => false;
   // Opening a hit can change the panels, and with them the canvas size, after the camera was framed.
   const resized = new ResizeObserver(() => {
-    if (cardTarget === null || !store.selectedAsCard) return;
+    if (cardTarget === null || !store.selectedAsCard || (!pointer && cardFocused())) return;
     const limit = cardLimit();
     if (limit >= cardTarget.ratio) return;
     cardTarget = { ...cardTarget, ratio: limit };
     animate(cardTarget, motion.matches ? 1 : duration, false, true);
   });
   resized.observe(container);
-  // Zooming or dragging the camera, or keyboard focus moving into a card (`release`, called by the card layer, which
-  // then keeps the focused control in view), takes it over from a search hit's framing; a click or tap on the empty
-  // canvas does not.
+  // Zooming or dragging the camera takes it over from a search hit's framing; a click or tap on the empty canvas
+  // does not.
   const release = () => { cardTarget = null; };
   // The captors emit these before animating the zoom.
   mouse.on('wheel', release).on('doubleClick', release);
@@ -197,6 +199,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     return true;
   }
   if (store.selected) store.focus(store.selected, { showCard: store.selectedAsCard });
+  function deferFraming(focused: () => boolean) { cardFocused = focused; }
 
   /** Pans just enough to bring a rectangle on screen, such as a focused control of a card that hangs past the edge. */
   function reveal(rect: DOMRect) {
@@ -234,5 +237,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, reveal, release, spacing, keyboard, destination, rescale };
+  return { renderer, moving, dispose, probeOnly, reveal, deferFraming, spacing, keyboard, destination, rescale };
 }
