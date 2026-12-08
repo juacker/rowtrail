@@ -190,8 +190,10 @@ mod launch {
         browser: &'a str,
         /// Extra `[Desktop Entry]` lines of the browser.
         entry: &'a str,
-        /// Whether `http` URLs have a default handler.
-        http_handler: bool,
+        /// The desktop ID associated with `http` URLs; with none, no entry declares them.
+        http: Option<&'a str>,
+        /// Where the browser's entry lives below `applications`.
+        web_path: &'a str,
         args: &'a [&'a str],
         /// Shell code run before the server replaces the shell.
         prelude: &'a str,
@@ -200,7 +202,8 @@ mod launch {
     const SETUP: Setup = Setup {
         browser: "",
         entry: "",
-        http_handler: true,
+        http: Some("web.desktop"),
+        web_path: "web.desktop",
         args: &[],
         prelude: "",
     };
@@ -218,20 +221,32 @@ mod launch {
         script(&bin.join("browser"), setup.browser);
         script(&bin.join("editor"), r#"touch "$OUT/editor""#);
         script(&bin.join("xdg-open"), r#"touch "$OUT/xdg-open""#);
+        script(&bin.join("override"), r#"touch "$OUT/override""#);
         let mut defaults = "[Default Applications]\ntext/html=editor.desktop\n".to_owned();
-        if setup.http_handler {
-            defaults.push_str("x-scheme-handler/http=web.desktop\n");
+        let entry = |path: &str, exec: String, extra: &str| {
+            let path = apps.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = format!("[Desktop Entry]\nType=Application\nName=x\n{extra}Exec={exec}\n");
+            fs::write(path, text).unwrap();
+        };
+        let http_type = "MimeType=x-scheme-handler/http;\n";
+        let mut web = setup.entry.to_owned();
+        if let Some(id) = setup.http {
+            defaults.push_str(&format!("x-scheme-handler/http={id}\n"));
+            web.push_str(http_type);
+            // What `BROWSER` names, for `xdg-settings` to prefer.
+            entry(
+                "override.desktop",
+                format!("{} %u", bin.join("override").display()),
+                http_type,
+            );
         }
         fs::write(config.join("mimeapps.list"), defaults).unwrap();
-        let entry = |name: &str, exec: String, extra: &str| {
-            let text =
-                format!("[Desktop Entry]\nType=Application\nName={name}\n{extra}Exec={exec}\n");
-            fs::write(apps.join(format!("{name}.desktop")), text).unwrap();
-        };
         let browser = bin.join("browser");
         let exec = format!("{} \"--flag one\" %u", browser.display());
-        entry("web", exec, setup.entry);
-        entry("editor", format!("{} %f", bin.join("editor").display()), "");
+        entry(setup.web_path, exec, &web);
+        let editor = format!("{} %f", bin.join("editor").display());
+        entry("editor.desktop", editor, "MimeType=text/html;\n");
 
         let mut command = Command::new("sh");
         command
@@ -352,6 +367,44 @@ mod launch {
     }
 
     #[test]
+    fn opens_a_browser_with_a_nested_desktop_id() {
+        let run = start(Setup {
+            browser: RECORD,
+            http: Some("vendor-web.desktop"),
+            web_path: "vendor/web.desktop",
+            ..SETUP
+        });
+        let file = redirect(&run);
+        assert_private_redirect(&run, &file);
+    }
+
+    #[test]
+    fn opens_the_http_handler_rather_than_the_browser_variable() {
+        let run = start(Setup {
+            browser: RECORD,
+            prelude: "BROWSER=override; export BROWSER",
+            ..SETUP
+        });
+        let file = redirect(&run);
+        assert_private_redirect(&run, &file);
+        assert!(!run.path("out/override").exists());
+    }
+
+    #[test]
+    fn a_browser_failing_after_the_launch_window_is_not_a_launch_failure() {
+        // Started fresh, a browser runs on; this one fails 6 s later, past the 5 s window.
+        let browser = format!("{RECORD}\nsleep 6\nexit 3");
+        let run = start(Setup {
+            browser: &browser,
+            ..SETUP
+        });
+        let file = redirect(&run);
+        let line = run.stderr.recv_timeout(Duration::from_secs(8));
+        assert!(line.is_err(), "{line:?}");
+        assert!(file.exists());
+    }
+
+    #[test]
     fn a_snap_browser_gets_the_redirect_in_its_own_directory() {
         let run = start(Setup {
             browser: RECORD,
@@ -427,10 +480,26 @@ mod launch {
             ),
             (
                 Setup {
-                    http_handler: false,
+                    http: None,
                     ..SETUP
                 },
                 "no default web browser is set",
+            ),
+            // `xdg-settings` would fall back to the `.html` handler here.
+            (
+                Setup {
+                    http: None,
+                    prelude: "XDG_CURRENT_DESKTOP=KDE; export XDG_CURRENT_DESKTOP",
+                    ..SETUP
+                },
+                "no default web browser is set",
+            ),
+            (
+                Setup {
+                    http: Some("editor.desktop"),
+                    ..SETUP
+                },
+                "it is not a web browser",
             ),
         ];
         for (setup, reason) in cases {

@@ -1,7 +1,10 @@
 //! The parts of the freedesktop.org Desktop Entry Specification needed to start a browser
 //! with a file: finding the entry, its `Exec` command line and a snap's name.
 use super::Piece;
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 pub struct Entry {
     pub exec: Vec<Vec<Piece>>,
@@ -24,8 +27,23 @@ pub fn find(id: &str) -> Option<PathBuf> {
         .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
     home.into_iter()
         .chain(system.split(':').map(PathBuf::from))
-        .map(|dir| dir.join("applications").join(id))
-        .find(|path| path.is_file())
+        .find_map(|dir| lookup(&dir.join("applications"), id))
+}
+
+/// A desktop file ID is the entry's path below `applications`, with `/` replaced by `-`.
+fn lookup(dir: &Path, id: &str) -> Option<PathBuf> {
+    let path = dir.join(id);
+    if path.is_file() {
+        return Some(path);
+    }
+    id.match_indices('-').find_map(|(at, _)| {
+        let name = &id[..at];
+        if matches!(name, "" | "." | "..") {
+            return None;
+        }
+        let sub = dir.join(name);
+        sub.is_dir().then(|| lookup(&sub, &id[at + 1..])).flatten()
+    })
 }
 
 /// A private-data directory that the snap can read, created if missing: snaps get a private
@@ -50,7 +68,7 @@ pub fn snap_dir(name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn parse(contents: &str) -> Result<Entry, String> {
-    let (mut exec, mut snap) = (None, None);
+    let (mut exec, mut snap, mut http) = (None, None, false);
     let mut in_entry = false;
     for line in contents.lines() {
         let line = line.trim();
@@ -60,9 +78,18 @@ pub fn parse(contents: &str) -> Result<Entry, String> {
             match key.trim_end() {
                 "Exec" => exec = Some(value.trim_start().to_owned()),
                 "X-SnapInstanceName" => snap = Some(value.trim_start().to_owned()),
+                "MimeType" => {
+                    http = value
+                        .split(';')
+                        .any(|t| t.trim() == "x-scheme-handler/http");
+                }
                 _ => {}
             }
         }
+    }
+    // Some lookups fall back to the `.html` handler, which can be an editor.
+    if !http {
+        return Err("it is not a web browser".to_owned());
     }
     let exec = exec.ok_or("no Exec command")?;
     let mut argv = Vec::new();
@@ -192,7 +219,7 @@ mod tests {
     #[test]
     fn reads_the_main_entry_of_native_snap_and_flatpak_browsers() {
         let native = parse(
-            "[Desktop Entry]\nName=Firefox\nExec=/usr/lib/firefox/firefox %u\n\
+            "[Desktop Entry]\nName=Firefox\nMimeType=text/html;x-scheme-handler/http;\nExec=/usr/lib/firefox/firefox %u\n\
              [Desktop Action new-window]\nExec=/usr/lib/firefox/firefox --new-window %u\n",
         )
         .unwrap();
@@ -203,14 +230,14 @@ mod tests {
         assert_eq!(native.snap, None);
 
         let snap = parse(
-            "[Desktop Entry]\nX-SnapInstanceName=firefox\nExec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/firefox_firefox.desktop /snap/bin/firefox %u\n",
+            "[Desktop Entry]\nX-SnapInstanceName=firefox\nMimeType=x-scheme-handler/http\nExec=env BAMF_DESKTOP_FILE_HINT=/var/lib/snapd/desktop/applications/firefox_firefox.desktop /snap/bin/firefox %u\n",
         )
         .unwrap();
         assert_eq!(snap.snap.as_deref(), Some("firefox"));
         assert_eq!(snap.exec.len(), 4);
 
         let flatpak = parse(
-            "[Desktop Entry]\nExec=/usr/bin/flatpak run --branch=stable --file-forwarding org.mozilla.firefox @@u %u @@\n",
+            "[Desktop Entry]\nMimeType=x-scheme-handler/http;\nExec=/usr/bin/flatpak run --branch=stable --file-forwarding org.mozilla.firefox @@u %u @@\n",
         )
         .unwrap();
         assert_eq!(
@@ -223,6 +250,7 @@ mod tests {
     fn applies_string_escapes_quoting_and_field_codes() {
         let entry = parse(
             r#"[Desktop Entry]
+MimeType = x-scheme-handler/https;x-scheme-handler/http;
 Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% %i --icon=%k --url=%U%f
 "#,
         )
@@ -244,18 +272,47 @@ Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% %i --icon=%k --url=%U%f
     #[test]
     fn rejects_entries_it_cannot_start_with_a_file() {
         for (contents, error) in [
-            ("[Desktop Entry]\nName=x\n", "no Exec"),
-            ("[Other]\nExec=browser %u\n", "no Exec"),
-            ("[Desktop Entry]\nExec=browser\n", "does not accept a file"),
-            (
-                "[Desktop Entry]\nExec=browser %z\n",
-                "unknown field code %z",
-            ),
-            ("[Desktop Entry]\nExec=\"browser %u\n", "unterminated quote"),
+            ("Name=x\n", "no Exec"),
+            ("Exec=browser\n", "does not accept a file"),
+            ("Exec=browser %z\n", "unknown field code %z"),
+            ("Exec=\"browser %u\n", "unterminated quote"),
         ] {
-            let message = parse(contents).err().unwrap();
+            let contents = format!("[Desktop Entry]\nMimeType=x-scheme-handler/http;\n{contents}");
+            let message = parse(&contents).err().unwrap();
             assert!(message.contains(error), "{contents:?}: {message}");
         }
+        for contents in [
+            "[Desktop Entry]\nMimeType=text/html;\nExec=editor %f\n",
+            "[Desktop Entry]\nExec=editor %u\n",
+            "[Desktop Entry]\nExec=e %u\n[Other]\nMimeType=x-scheme-handler/http\n",
+        ] {
+            let message = parse(contents).err().unwrap();
+            assert!(
+                message.contains("not a web browser"),
+                "{contents:?}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_nested_desktop_ids_without_leaving_applications() {
+        let data = tempfile::tempdir().unwrap();
+        let apps = data.path().join("applications");
+        std::fs::create_dir_all(apps.join("vendor/sub")).unwrap();
+        for file in [
+            "vendor/sub/web.desktop",
+            "top.desktop",
+            "../outside.desktop",
+        ] {
+            std::fs::write(apps.join(file), "").unwrap();
+        }
+        assert_eq!(
+            lookup(&apps, "vendor-sub-web.desktop"),
+            Some(apps.join("vendor/sub/web.desktop"))
+        );
+        assert_eq!(lookup(&apps, "top.desktop"), Some(apps.join("top.desktop")));
+        assert_eq!(lookup(&apps, "vendor-missing.desktop"), None);
+        assert_eq!(lookup(&apps, "..-outside.desktop"), None);
     }
 
     #[test]

@@ -1,25 +1,30 @@
 //! Opens the default web browser on the session link without putting the token in any
-//! process's arguments, where other local users can read it. The browser gets the path of an
-//! owner-only HTML file that redirects to the link.
+//! process's arguments, where other local users can read it. The browser gets the path of a
+//! private HTML file that redirects to the link.
 //!
-//! The browser is resolved as the handler for `http` URLs, not for `.html` files, which can be
-//! an editor. Windows has no automatic launch: creating an owner-only file there needs an
-//! explicit ACL, so the user opens the printed link.
+//! The browser is the handler for `http` URLs, not for `.html` files, which can be an editor.
+//! When the browser or a private place for the file cannot be established, the user opens the
+//! printed link instead.
 #[cfg(all(unix, not(target_os = "macos")))]
 mod desktop;
+#[cfg(any(windows, test))]
+mod windows;
 
 use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
 };
 use tempfile::TempDir;
 
-/// The launch in progress. Dropping it deletes the redirect file.
+/// The launch in progress. Dropping it deletes the redirect file, after waiting for a file
+/// being created.
 pub struct Launch {
     slot: Arc<Mutex<Slot>>,
 }
 
-#[cfg_attr(windows, allow(dead_code))]
 enum Slot {
     Pending,
     /// Held only to be dropped, which deletes the directory.
@@ -40,14 +45,6 @@ impl Drop for Launch {
 /// Opens the browser on `link` in the background, so a slow or stuck launch never delays the
 /// server. Keep the result alive while the server runs: the browser may read the file late.
 pub fn open_browser(link: &str) -> Launch {
-    if cfg!(windows) {
-        eprintln!(
-            "rowtrail: automatic browser launch is not available on Windows; open the link above yourself"
-        );
-        return Launch {
-            slot: Arc::new(Mutex::new(Slot::Closed)),
-        };
-    }
     println!("Opening your default browser. If Rowtrail does not load, open the link above.");
     let slot = Arc::new(Mutex::new(Slot::Pending));
     let shared = Arc::clone(&slot);
@@ -63,48 +60,80 @@ pub fn open_browser(link: &str) -> Launch {
     Launch { slot }
 }
 
+/// Runs `create` while holding the slot, so a stop waits for the file and then deletes it.
+/// Returns `None` without creating anything when the launch was already stopped.
+fn publish(
+    slot: &Mutex<Slot>,
+    create: impl FnOnce() -> Result<(TempDir, PathBuf), String>,
+) -> Result<Option<PathBuf>, String> {
+    let mut slot = lock(slot);
+    if matches!(*slot, Slot::Closed) {
+        return Ok(None);
+    }
+    let (dir, file) = create()?;
+    *slot = Slot::Open(dir);
+    Ok(Some(file))
+}
+
+/// A new directory in `parent` holding the redirect file, both readable only by this user.
+/// On Windows they inherit the ACL of `parent`, which must be verified private first.
+fn redirect(parent: &Path, link: &str) -> Result<(TempDir, PathBuf), String> {
+    let mut dir = tempfile::Builder::new();
+    dir.prefix("rowtrail-");
+    // tempfile otherwise leaves directories at 0o777 minus the umask.
+    #[cfg(unix)]
+    dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let dir = dir
+        .tempdir_in(parent)
+        .map_err(|e| format!("cannot create a private directory: {e}"))?;
+    let file = dir.path().join("open.html");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&file)
+        .and_then(|mut f| f.write_all(page(link).as_bytes()))
+        .map_err(|e| format!("cannot write the redirect file: {e}"))?;
+    Ok((dir, file))
+}
+
 #[cfg(windows)]
-fn launch(_link: &str, _slot: &Mutex<Slot>) -> Result<(), String> {
-    unreachable!("open_browser returns first on Windows")
+fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
+    // The browser command is started by `webbrowser` and inherits this environment.
+    if std::env::var_os("ROWTRAIL_DEV_TOKEN").is_some() {
+        return Err("it is not opened automatically while ROWTRAIL_DEV_TOKEN is set".to_owned());
+    }
+    let parent = std::env::temp_dir();
+    windows::verify_private(&parent)?;
+    let Some(file) = publish(slot, || redirect(&parent, link))? else {
+        return Ok(());
+    };
+    let file = file
+        .to_str()
+        .ok_or("the redirect path is not valid Unicode")?;
+    // Resolves the `http` handler with `AssocQueryStringW` and starts it with the file.
+    webbrowser::open(file).map_err(|e| format!("cannot start the browser: {e}"))
 }
 
 #[cfg(unix)]
 fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
     use std::{
-        fs,
-        io::Write,
-        os::unix::{
-            fs::{OpenOptionsExt, PermissionsExt},
-            process::CommandExt,
-        },
+        os::unix::process::CommandExt,
         process::{Command, Stdio},
+        time::{Duration, Instant},
     };
+    /// A launcher that fails does so within moments. A browser started here runs on, and its
+    /// exit hours later says nothing about the launch.
+    const LAUNCH_WINDOW: Duration = Duration::from_secs(5);
 
     let browser = default_browser()?;
-    let dir = tempfile::Builder::new()
-        .prefix("rowtrail-")
-        // tempfile otherwise leaves directories at 0o777 minus the umask.
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(&browser.parent)
-        .map_err(|e| format!("cannot create a private directory: {e}"))?;
-    let file = dir.path().join("open.html");
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&file)
-        .and_then(|mut f| f.write_all(page(link).as_bytes()))
-        .map_err(|e| format!("cannot write the redirect file: {e}"))?;
-    {
-        let mut slot = lock(slot);
-        if matches!(*slot, Slot::Closed) {
-            return Ok(());
-        }
-        *slot = Slot::Open(dir);
-    }
+    let Some(file) = publish(slot, || redirect(&browser.parent, link))? else {
+        return Ok(());
+    };
     let mut argv = browser.argv.iter().map(|arg| expand(arg, &file));
     let program = argv.next().ok_or("the browser has no command")?;
-    let status = Command::new(program)
+    let mut child = Command::new(program)
         .args(argv)
         .env_remove("ROWTRAIL_DEV_TOKEN")
         .stdin(Stdio::null())
@@ -113,14 +142,18 @@ fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
         // Keeps Ctrl+C in the terminal from also stopping a browser started here.
         .process_group(0)
         .spawn()
-        .map_err(|e| format!("cannot start the browser: {e}"))?
-        .wait()
-        .map_err(|e| format!("cannot wait for the browser: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("the browser launch ended with {status}"))
+        .map_err(|e| format!("cannot start the browser: {e}"))?;
+    let deadline = Instant::now() + LAUNCH_WINDOW;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(None) => thread::sleep(Duration::from_millis(50)),
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("the browser launch ended with {status}")),
+            Err(e) => return Err(format!("cannot wait for the browser: {e}")),
+        }
     }
+    let _ = child.wait();
+    Ok(())
 }
 
 /// One piece of a browser command-line argument.
@@ -190,16 +223,17 @@ fn default_browser() -> Result<Browser, String> {
     })
 }
 
-/// The desktop entry `xdg-settings` names as the default web browser.
+/// The desktop entry associated with `http` URLs. Unlike `xdg-settings`, `xdg-mime` does not
+/// let `BROWSER` override the association.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn default_browser() -> Result<Browser, String> {
-    let output = std::process::Command::new("xdg-settings")
-        .args(["get", "default-web-browser"])
+    let output = std::process::Command::new("xdg-mime")
+        .args(["query", "default", "x-scheme-handler/http"])
         .env_remove("ROWTRAIL_DEV_TOKEN")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("cannot run xdg-settings: {e}"))?;
+        .map_err(|e| format!("cannot run xdg-mime: {e}"))?;
     let id = String::from_utf8(output.stdout).unwrap_or_default();
     let id = id.trim();
     if !output.status.success() || id.is_empty() {
@@ -218,7 +252,6 @@ fn default_browser() -> Result<Browser, String> {
     })
 }
 
-#[cfg(unix)]
 fn page(link: &str) -> String {
     let link = escape(link);
     format!(
@@ -228,7 +261,6 @@ fn page(link: &str) -> String {
     )
 }
 
-#[cfg(unix)]
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -244,9 +276,56 @@ fn escape(text: &str) -> String {
     out
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc, time::Duration};
+
+    #[test]
+    fn a_stop_waits_for_the_file_being_created_and_deletes_it() {
+        let launch = open_closed_slot();
+        let slot = Arc::clone(&launch.slot);
+        let parent = tempfile::tempdir().unwrap();
+        let (creating, release) = (mpsc::channel(), mpsc::channel::<()>());
+        let worker = {
+            let parent = parent.path().to_owned();
+            thread::spawn(move || {
+                publish(&slot, || {
+                    creating.0.send(()).unwrap();
+                    release.1.recv().unwrap();
+                    redirect(&parent, "http://127.0.0.1:1/#token=t")
+                })
+            })
+        };
+        creating.1.recv().unwrap();
+        let (stopped_tx, stopped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(launch);
+            stopped_tx.send(()).unwrap();
+        });
+        assert!(stopped.recv_timeout(Duration::from_millis(200)).is_err());
+        release.0.send(()).unwrap();
+        stopped.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(worker.join().unwrap().unwrap().is_some());
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_launch_after_the_stop_creates_nothing() {
+        let launch = open_closed_slot();
+        let slot = Arc::clone(&launch.slot);
+        drop(launch);
+        assert_eq!(
+            publish(&slot, || panic!("created after the stop")),
+            Ok(None)
+        );
+    }
+
+    fn open_closed_slot() -> Launch {
+        Launch {
+            slot: Arc::new(Mutex::new(Slot::Pending)),
+        }
+    }
 
     #[test]
     fn the_page_redirects_to_the_escaped_link() {
@@ -259,6 +338,7 @@ mod tests {
         assert!(html.contains(&format!("href=\"{escaped}\"")), "{html}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn expands_the_file_as_a_path_or_an_encoded_url() {
         let file = std::path::Path::new("/tmp/a b%/open.html");

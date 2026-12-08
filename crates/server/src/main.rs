@@ -125,16 +125,36 @@ impl Stop {
     }
 }
 
-/// Whether SIGHUP is not ignored, read from `/proc`; false when unknown.
+/// Whether SIGHUP is not ignored. False when unknown: Linux without a readable `/proc` then
+/// leaves the redirect file behind on a hangup, as no safe query of the disposition exists.
 #[cfg(unix)]
 fn hangup_has_default_action() -> bool {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"))?;
-            u64::from_str_radix(mask.trim(), 16).ok()
-        })
+    ignored_by_proc()
+        .or_else(ignored_by_ps)
         .is_some_and(|ignored| ignored & 1 == 0)
+}
+
+/// The mask of ignored signals, where bit 0 is SIGHUP.
+#[cfg(unix)]
+fn ignored_by_proc() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"))?;
+    u64::from_str_radix(mask.trim(), 16).ok()
+}
+
+/// The same mask from `ps`, for systems without procfs such as macOS.
+#[cfg(unix)]
+fn ignored_by_ps() -> Option<u64> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "ignored=", "-p", &std::process::id().to_string()])
+        .env_remove("ROWTRAIL_DEV_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let mask = String::from_utf8(output.stdout).ok()?;
+    output.status.success().then_some(())?;
+    u64::from_str_radix(mask.trim(), 16).ok()
 }
 
 #[cfg(not(unix))]
@@ -272,6 +292,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ps_reports_the_same_hangup_disposition_as_proc() {
+        let (proc, ps) = (ignored_by_proc().unwrap(), ignored_by_ps().unwrap());
+        assert_eq!(proc & 1, ps & 1, "{proc:x} {ps:x}");
+    }
 
     fn args(list: &[&str]) -> Result<Cli, String> {
         parse(list.iter().map(|s| s.to_string()))
