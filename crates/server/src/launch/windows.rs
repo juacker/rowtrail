@@ -205,12 +205,9 @@ pub fn verify_private(dir: &std::path::Path) -> Result<(), String> {
 fn tool(relative: &str, args: &[&str], acl_paths: &str) -> Result<String, String> {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let path = std::path::Path::new(&root).join(relative);
-    let output = std::process::Command::new(&path)
+    let output = super::command(&path)
         .args(args)
         .env("ROWTRAIL_ACL_PATHS", acl_paths)
-        .env_remove("ROWTRAIL_DEV_TOKEN")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
     if !output.status.success() {

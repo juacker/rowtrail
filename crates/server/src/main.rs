@@ -145,11 +145,8 @@ fn ignored_by_proc() -> Option<u64> {
 /// The same mask from `ps`, for systems without procfs such as macOS.
 #[cfg(unix)]
 fn ignored_by_ps() -> Option<u64> {
-    let output = std::process::Command::new("/bin/ps")
+    let output = launch::command("/bin/ps")
         .args(["-o", "ignored=", "-p", &std::process::id().to_string()])
-        .env_remove("ROWTRAIL_DEV_TOKEN")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
     let mask = String::from_utf8(output.stdout).ok()?;

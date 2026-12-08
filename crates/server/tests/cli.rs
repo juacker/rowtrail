@@ -421,6 +421,24 @@ mod launch {
     }
 
     #[test]
+    fn the_browser_never_gets_the_development_token() {
+        let browser =
+            format!("env > \"$OUT/env.part\" && mv \"$OUT/env.part\" \"$OUT/env\"\n{RECORD}");
+        let run = start(Setup {
+            browser: &browser,
+            prelude: "ROWTRAIL_DEV_TOKEN=fixed-dev-token; export ROWTRAIL_DEV_TOKEN",
+            ..SETUP
+        });
+        assert_eq!(run.token(), "fixed-dev-token");
+        redirect(&run);
+        let env = fs::read_to_string(run.path("out/env")).unwrap();
+        assert!(
+            env.contains("OUT=") && !env.contains("fixed-dev-token"),
+            "{env}"
+        );
+    }
+
+    #[test]
     fn a_browser_failing_after_the_launch_window_is_not_a_launch_failure() {
         // Started fresh, a browser runs on; this one fails 6 s later, past the 5 s window.
         let browser = format!("{RECORD}\nsleep 6\nexit 3");

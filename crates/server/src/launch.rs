@@ -11,13 +11,26 @@ mod desktop;
 mod windows;
 
 use std::{
+    ffi::OsStr,
     fs,
     io::Write,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
 };
 use tempfile::TempDir;
+
+/// A command for a program run during the launch, without the development token in its
+/// environment and with no input or error output.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_remove("ROWTRAIL_DEV_TOKEN")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
 
 /// The launch in progress. Dropping it deletes the redirect file, after waiting for a file
 /// being created.
@@ -120,7 +133,6 @@ fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
 fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
     use std::{
         os::unix::process::CommandExt,
-        process::{Command, Stdio},
         time::{Duration, Instant},
     };
     /// A launcher that fails does so within moments. A browser started here runs on, and its
@@ -133,12 +145,9 @@ fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
     };
     let mut argv = browser.argv.iter().map(|arg| expand(arg, &file));
     let program = argv.next().ok_or("the browser has no command")?;
-    let mut child = Command::new(program)
+    let mut child = command(program)
         .args(argv)
-        .env_remove("ROWTRAIL_DEV_TOKEN")
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
         // Keeps Ctrl+C in the terminal from also stopping a browser started here.
         .process_group(0)
         .spawn()
@@ -205,10 +214,8 @@ fn expand(arg: &[Piece], file: &std::path::Path) -> std::ffi::OsString {
 fn default_browser() -> Result<Browser, String> {
     const SCRIPT: &str = "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace\
         .URLForApplicationToOpenURL($.NSURL.URLWithString('http://127.0.0.1/')).path.js";
-    let output = std::process::Command::new("osascript")
+    let output = command("osascript")
         .args(["-l", "JavaScript", "-e", SCRIPT])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot run osascript: {e}"))?;
     let app = String::from_utf8(output.stdout).unwrap_or_default();
@@ -228,11 +235,8 @@ fn default_browser() -> Result<Browser, String> {
 /// `.html` handler stand in for it.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn default_browser() -> Result<Browser, String> {
-    let output = std::process::Command::new("xdg-mime")
+    let output = command("xdg-mime")
         .args(["query", "default", "x-scheme-handler/http"])
-        .env_remove("ROWTRAIL_DEV_TOKEN")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot run xdg-mime: {e}"))?;
     let id = String::from_utf8(output.stdout).unwrap_or_default();
