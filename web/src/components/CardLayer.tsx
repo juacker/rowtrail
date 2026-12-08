@@ -172,6 +172,11 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       return held !== undefined && target.closest<HTMLElement>('[data-card-id]')?.dataset.cardId === held;
     };
     const focused = (target: HTMLElement) => () => target.isConnected && target === document.activeElement ? target : null;
+    /** The card control with keyboard focus, if any. */
+    const keyboardFocus = () => {
+      const target = document.activeElement;
+      return target instanceof HTMLElement && layer.contains(target) && target.matches(':focus-visible') ? target : null;
+    };
     // After an action from the keyboard that left focus in the held card, such as rows opened in place: the control
     // focused there once the camera has settled, the opener or, when the opener went away, the card's title. Input that
     // moves the camera, other than selecting the held card, ends the action and so the reveal.
@@ -188,8 +193,8 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     // keyboard action. A camera move of ours under way, such as a fit, still ends in the tier it was heading for. The
     // card of an action under way is brought into view by `stay`.
     const keepTier = () => {
-      const target = document.activeElement;
-      if (last.tier === 'dot' || !(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible')) return;
+      const target = keyboardFocus();
+      if (last.tier === 'dot' || !target) return;
       const state = camera.getState();
       const spacing = view.spacing(state);
       const entry = last.tier === 'card' ? cardSpacing : chipSpacing;
@@ -215,15 +220,13 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       if (card) resized.observe(card);
     };
     const resized = new ResizeObserver(() => {
-      const target = document.activeElement;
-      if (!(target instanceof HTMLElement) || !layer.contains(target) || !target.matches(':focus-visible') || waiting(target)) return;
+      const target = keyboardFocus();
+      if (!target || waiting(target)) return;
       if (shown && !camera.isAnimated() && same(camera.getState(), shown)) schedule(focused(target));
     });
     const focusin = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof HTMLElement) || !target.matches(':focus-visible')) return;
-      // Keyboard focus in a card is newer input than a search hit's framing, which would recentre the hit on a resize.
-      view.release();
       shown = null;
       observe(target);
       if (!waiting(target)) schedule(focused(target));
@@ -239,6 +242,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     layer.addEventListener('keydown', keydown);
     renderer.on('resize', keepTier);
     renderer.on('afterRender', draw);
+    view.deferFraming(() => keyboardFocus() !== null);
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
@@ -248,6 +252,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       stop();
       renderer.off('resize', keepTier);
       renderer.off('afterRender', draw);
+      view.deferFraming(() => false);
       focus.dispose();
       handoff.current = null;
     };

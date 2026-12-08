@@ -214,17 +214,28 @@ export async function checkSearchCard(browser, url) {
     assert.deepEqual(errors, []);
     await page.close();
   }
-  // Keyboard focus moved into the hit's card is newer input than the framing: a later shrink keeps the
-  // focused control whole and under the pointer instead of recentring the hit. The hit opens from the
-  // keyboard, leaving focus on Results, or by a click, after which Tab walks the card from its title.
+  // While keyboard focus is in the hit's card, a shrink keeps the focused control whole and under the
+  // pointer instead of recentring the hit. The hit opens from the keyboard, leaving focus on Results, or
+  // by a click, after which Tab walks the card from its title. Focus that only passed through the card
+  // leaves the framing in place: Tab back out, or a click or tap on the empty canvas, then a shrink,
+  // keeps the hit a full card. A tap leaves focus in the card. A wheel zoom, a drag or selecting the
+  // card from its title still ends the framing.
+  const tall = { width: 1440, height: 340 };
   const intoCard = [
     { from: tablet, to: short, open: 'keyboard', control: 'Close' },
     { from: { width: 414, height: 896 }, to: { width: 414, height: 600 }, open: 'keyboard', control: 'Close' },
-    { from: wide, to: { width: 1440, height: 340 }, open: 'pointer', control: /^Users/ },
+    { from: wide, to: tall, open: 'pointer', control: /^Users/ },
+    { from: tablet, to: short, open: 'keyboard', control: 'Close', then: 'Tab' },
+    { from: wide, to: tall, open: 'keyboard', control: 'Close', then: 'Tab' },
+    { from: wide, to: tall, open: 'pointer', control: /^Users/, then: 'click' },
+    { from: tablet, to: short, open: 'keyboard', control: 'Close', then: 'tap' },
+    { from: tablet, to: short, open: 'keyboard', control: 'Close', then: 'wheel' },
+    { from: tablet, to: short, open: 'keyboard', control: 'Close', then: 'drag' },
+    { from: tablet, to: short, open: 'keyboard', control: 'Close', then: 'title' },
   ];
-  for (const { from, to, open, control } of intoCard) {
-    const name = `${from.width}×${from.height} → ${to.width}×${to.height}, ${open === 'keyboard' ? 'Shift+Tab from Results' : 'Tab from the title'} into the hit's card`;
-    const page = await browser.newPage({ viewport: from });
+  for (const { from, to, open, control, then } of intoCard) {
+    const name = `${from.width}×${from.height} → ${to.width}×${to.height}, ${open === 'keyboard' ? 'Shift+Tab from Results' : 'Tab from the title'} into the hit's card${then ? `, then ${then}` : ''}`;
+    const page = await browser.newPage({ viewport: from, hasTouch: then === 'tap' });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(url);
@@ -254,9 +265,49 @@ export async function checkSearchCard(browser, url) {
     const before = await focused();
     assert.ok(typeof control === 'string' ? before.label === control : control.test(before.label), `${name}: focus is on ${before.label}`);
     assert.deepEqual({ ...before, label: undefined }, { label: undefined, card: true, inside: true, hit: true }, `${name}: before the shrink`);
+    const box = await page.locator('.graph-surface canvas.sigma-mouse').boundingBox();
+    const blank = { x: box.x + 30, y: box.y + 30 };
+    if (['click', 'drag', 'tap'].includes(then)) {
+      assert.equal(await page.evaluate(({ x, y }) => globalThis.document.elementFromPoint(x, y)?.classList.contains('sigma-mouse'), blank), true, `${name}: the gesture point is not blank canvas`);
+    }
+    if (then === 'click' || then === 'drag') {
+      await page.mouse.move(blank.x, blank.y);
+      await page.mouse.down();
+      if (then === 'drag') await page.mouse.move(blank.x + 80, blank.y + 40, { steps: 8 });
+      await page.mouse.up();
+    }
+    if (then === 'tap') {
+      await touchGesture(page, [blank], [blank]);
+      assert.equal((await focused()).card, true, `${name}: the tap moved focus out of the card`);
+    }
+    if (then === 'wheel') {
+      await page.locator('.graph-surface canvas.sigma-mouse').evaluate((canvas) => {
+        const { x, y, width, height } = canvas.getBoundingClientRect();
+        canvas.dispatchEvent(new globalThis.WheelEvent('wheel', { deltaY: 300, clientX: x + width / 2, clientY: y + height / 2, bubbles: true, cancelable: true }));
+      });
+      await settle(page);
+    }
+    if (then === 'title') {
+      for (let i = 0; i < 30 && (await focused()).label !== 'juan.perez@example.com'; i++) await page.keyboard.press('Shift+Tab');
+      assert.equal((await focused()).label, 'juan.perez@example.com', `${name}: focus did not reach the card title`);
+      await page.keyboard.press('Enter');
+      await settle(page);
+    }
+    if (['Tab', 'wheel', 'title'].includes(then)) {
+      for (let i = 0; i < 30 && (await focused()).card; i++) await page.keyboard.press('Tab');
+      assert.equal((await focused()).label, '← Results', `${name}: focus did not leave the card for Results`);
+    }
+    await settle(page);
     await page.setViewportSize(to);
     await settle(page);
-    assert.deepEqual(await focused(), before, `${name}: after the shrink`);
+    if (then === undefined) {
+      assert.deepEqual(await focused(), before, `${name}: after the shrink`);
+    } else {
+      // The framing shows the selected hit as a full card with its node in the middle of the canvas.
+      const offset = await page.evaluate(nodeOffset, 'article.row-card[data-selected=true]');
+      const framed = offset !== null && Math.abs(offset.x) < 2 && Math.abs(offset.y) < 2;
+      assert.equal(framed, ['Tab', 'click', 'tap'].includes(then), `${name}: framed after the shrink`);
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }
