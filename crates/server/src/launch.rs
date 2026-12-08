@@ -99,16 +99,95 @@ fn redirect(parent: &Path, link: &str) -> Result<(TempDir, PathBuf), String> {
     let dir = dir
         .tempdir_in(parent)
         .map_err(|e| format!("cannot create a private directory: {e}"))?;
+    #[cfg(unix)]
+    if let Err(reason) = verify_private(dir.path().symlink_metadata(), dir.path(), true) {
+        // The rejected directory may be unreadable. It is still empty, so unlink it
+        // without enumerating its contents.
+        fs::remove_dir(dir.keep())
+            .map_err(|e| format!("{reason}; cannot remove empty directory: {e}"))?;
+        return Err(reason);
+    }
     let file = dir.path().join("open.html");
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    let mut output = options
         .open(&file)
-        .and_then(|mut f| f.write_all(page(link).as_bytes()))
+        .map_err(|e| format!("cannot create the redirect file: {e}"))?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    verify_volume(
+        rustix::fs::fstatfs(&output).map_err(|e| format!("cannot inspect redirect volume: {e}"))?,
+    )?;
+    #[cfg(unix)]
+    verify_private(output.metadata(), &file, false)?;
+    output
+        .write_all(page(link).as_bytes())
         .map_err(|e| format!("cannot write the redirect file: {e}"))?;
     Ok((dir, file))
+}
+
+// A network or userspace mount can report private modes without enforcing them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn verify_volume(volume: rustix::fs::StatFs) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let supported = matches!(
+        volume.f_type,
+        libc::EXT4_SUPER_MAGIC
+            | libc::BTRFS_SUPER_MAGIC
+            | libc::XFS_SUPER_MAGIC
+            | libc::F2FS_SUPER_MAGIC
+            | libc::TMPFS_MAGIC
+            | libc::OVERLAYFS_SUPER_MAGIC
+    );
+    #[cfg(target_os = "macos")]
+    let supported = {
+        let name = volume.f_fstypename.map(|c| c as u8);
+        volume.f_flags & (libc::MNT_LOCAL | libc::MNT_IGNORE_OWNERSHIP) as u32
+            == libc::MNT_LOCAL as u32
+            && (name.starts_with(b"apfs\0") || name.starts_with(b"hfs\0"))
+    };
+    if !supported {
+        return Err("cannot establish private access on this redirect volume".into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn verify_private(
+    metadata: std::io::Result<fs::Metadata>,
+    path: &Path,
+    directory: bool,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = metadata.map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+    let required = if directory { 0o700 } else { 0o600 };
+    let correct_type = if directory {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    if !correct_type
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o777 != required
+    {
+        return Err(format!(
+            "cannot establish private access to {}",
+            path.display()
+        ));
+    }
+    // macOS extended ACLs can grant access independently of the Unix mode bits.
+    // Clear inherited entries on our new directory before creating the file inside.
+    #[cfg(target_os = "macos")]
+    if !command("/bin/chmod")
+        .arg("-N")
+        .arg(path)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return Err("cannot clear extended ACLs on the private redirect".into());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -145,6 +224,7 @@ fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
     };
     let mut argv = browser.argv.iter().map(|arg| expand(arg, &file));
     let program = argv.next().ok_or("the browser has no command")?;
+    let waits_for_delivery = program == "gapplication";
     let mut child = command(program)
         .args(argv)
         .stdout(Stdio::null())
@@ -152,6 +232,17 @@ fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot start the browser: {e}"))?;
+    // Unlike a long-running browser, this helper exits when the Open call returns.
+    if waits_for_delivery {
+        let status = child
+            .wait()
+            .map_err(|e| format!("cannot wait for activation: {e}"))?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(format!("browser activation ended with {status}"))
+        };
+    }
     let deadline = Instant::now() + LAUNCH_WINDOW;
     while Instant::now() < deadline {
         match child.try_wait() {
@@ -274,6 +365,53 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn synthetic_permissions_cannot_authorize_a_redirect_volume() {
+        let root = tempfile::tempdir().unwrap();
+        let mut volume = rustix::fs::statfs(root.path()).unwrap();
+        for kind in [
+            libc::MSDOS_SUPER_MAGIC,
+            libc::FUSE_SUPER_MAGIC,
+            libc::NFS_SUPER_MAGIC,
+        ] {
+            volume.f_type = kind;
+            assert!(verify_volume(volume).is_err());
+        }
+        volume.f_type = libc::TMPFS_MAGIC;
+        assert!(verify_volume(volume).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_shared_permissions_on_either_redirect_object() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("empty");
+        let opened = fs::File::create(&file).unwrap();
+        for (dir_mode, file_mode, dir_ok, file_ok) in [
+            (0o700, 0o600, true, true),
+            (0o750, 0o600, false, true),
+            (0o700, 0o604, true, false),
+        ] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(dir_mode)).unwrap();
+            opened
+                .set_permissions(fs::Permissions::from_mode(file_mode))
+                .unwrap();
+            assert_eq!(
+                verify_private(dir.symlink_metadata(), &dir, true).is_ok(),
+                dir_ok
+            );
+            assert_eq!(
+                verify_private(opened.metadata(), &file, false).is_ok(),
+                file_ok
+            );
+        }
+        assert_eq!(opened.metadata().unwrap().len(), 0);
+    }
 
     #[test]
     fn a_stop_waits_for_the_file_being_created_and_deletes_it() {

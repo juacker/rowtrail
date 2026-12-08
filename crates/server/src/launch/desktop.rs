@@ -165,6 +165,7 @@ pub fn snap_dir(name: &str) -> Result<PathBuf, String> {
 }
 
 pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
+    let mut dbus = false;
     let mut native_launch = false;
     let mut uses_entry_path = false;
     let (mut exec, mut snap) = (None, None);
@@ -175,6 +176,7 @@ pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
             in_entry = line == "[Desktop Entry]";
         } else if in_entry && let Some((key, value)) = line.split_once('=') {
             match key.trim_end() {
+                "DBusActivatable" => dbus = matches!(value.trim(), "true" | "1"),
                 "Path" if !value.trim().is_empty() => native_launch = true,
                 "Exec" => exec = Some(value.trim_start().to_owned()),
                 "X-SnapInstanceName" => snap = Some(value.trim_start().to_owned()),
@@ -182,15 +184,31 @@ pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
             }
         }
     }
+    if dbus {
+        // The bus name is the desktop filename without its suffix. gapplication sends
+        // Open and reports delivery errors without falling back to the compatibility Exec.
+        let app = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(".desktop"))
+            .filter(|name| !name.starts_with(':'))
+            .ok_or("invalid application name for D-Bus activation")?;
+        return Ok(Entry {
+            exec: vec![
+                vec![Piece::Text("gapplication".into())],
+                vec![Piece::Text("launch".into())],
+                vec![Piece::Text(app.into())],
+                vec![Piece::Uri],
+            ],
+            snap,
+        });
+    }
     let exec = exec.ok_or("no Exec command")?;
     let mut argv = Vec::new();
     for arg in split(&unescape(&exec))? {
-        argv.push(field_codes(
-            &arg,
-            path,
-            &mut native_launch,
-            &mut uses_entry_path,
-        )?);
+        let pieces = field_codes(&arg, path, &mut native_launch, &mut uses_entry_path)?;
+        if !pieces.is_empty() {
+            argv.push(pieces);
+        }
     }
     if !argv
         .iter()
@@ -326,7 +344,7 @@ fn field_codes(
         }
         pieces.push(file);
     }
-    if !text.is_empty() || pieces.is_empty() {
+    if !text.is_empty() || arg.is_empty() {
         pieces.push(Piece::Text(text));
     }
     Ok(pieces)
@@ -393,6 +411,36 @@ Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% --url=%U%f
                 text("100%"),
                 vec![Piece::Text("--url=".into()), Piece::Uri, Piece::Path],
             ]
+        );
+    }
+
+    #[test]
+    fn activation_uses_the_selected_bus_name_even_without_a_usable_exec() {
+        for exec in ["", "Exec=compat", "Exec=compat %u", "Exec=compat %z"] {
+            let entry = super::parse(
+                &format!("[Desktop Entry]\nDBusActivatable=true\n{exec}\nX-SnapInstanceName=web"),
+                Path::new("/apps/vendor/org.example.Web.desktop"),
+            )
+            .unwrap();
+            assert_eq!(
+                entry.exec,
+                [
+                    text("gapplication"),
+                    text("launch"),
+                    text("org.example.Web"),
+                    vec![Piece::Uri]
+                ]
+            );
+            assert_eq!(entry.snap.as_deref(), Some("web"));
+        }
+    }
+
+    #[test]
+    fn drops_deprecated_codes_and_keeps_intentional_empty_arguments() {
+        let entry = parse("[Desktop Entry]\nExec=browser %m %d%D %vkeep \"\" %u").unwrap();
+        assert_eq!(
+            entry.exec,
+            [text("browser"), text("keep"), text(""), vec![Piece::Uri]]
         );
     }
 

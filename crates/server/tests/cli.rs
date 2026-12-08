@@ -654,6 +654,13 @@ EOF"#;
                 },
                 "no default web browser is set",
             ),
+            (
+                Setup {
+                    prelude: "umask 0477",
+                    ..SETUP
+                },
+                "cannot establish private access",
+            ),
             // `xdg-settings` would fall back to the `.html` handler here.
             (
                 Setup {
