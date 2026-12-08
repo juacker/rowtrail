@@ -19,19 +19,20 @@ With Python 3.10 or later, generate the sample in `dev/sample.db` and start Rowt
 
 ```sh
 python3 dev/make_sample.py --verify &&
-./target/release/rowtrail --connect "sqlite://$PWD/dev/sample.db"
+./target/release/rowtrail --connect sqlite://dev/sample.db
 ```
 
 Your default browser opens automatically. Search for `juan.perez@example.com`, open the matching account and follow **Users** to see the linked user. Press **Ctrl+C** in the terminal to stop Rowtrail.
 
 ## Open your own SQLite database
 
-Run this from the repository root. At the prompt, paste the absolute path to your existing database and press Enter.
+From the repository root, paste the absolute path to your existing database at the prompt. Python 3 encodes the filename for the SQLite connection URL, including literal `%`, `#` and `?` characters.
 
 ```sh
 printf 'SQLite file (absolute path): '
 IFS= read -r database_path &&
-./target/release/rowtrail --connect "sqlite://$database_path"
+encoded_path=$(python3 -c 'import sys; from urllib.parse import quote; print(quote(sys.argv[1]))' "$database_path") &&
+./target/release/rowtrail --connect "sqlite://$encoded_path"
 ```
 
 Rowtrail serves the UI on `127.0.0.1`. If the browser does not open, copy the complete link printed in the terminal, including `#token=…`, into your browser. Keep that session link private. Add `--no-open` to the launch command to open the link manually. Closing the tab leaves the server running until you press **Ctrl+C**.
