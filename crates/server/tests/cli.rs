@@ -229,15 +229,8 @@ mod launch {
         script(&bin.join("editor"), r#"touch "$OUT/editor""#);
         script(&bin.join("xdg-open"), r#"touch "$OUT/xdg-open""#);
         script(&bin.join("override"), r#"touch "$OUT/override""#);
-        // Allow running the same fixtures with a distribution's packaged helpers.
-        for (helper, variable) in [
-            ("xdg-mime", "ROWTRAIL_TEST_XDG_MIME"),
-            ("gio", "ROWTRAIL_TEST_GIO"),
-        ] {
-            if let Some(path) = std::env::var_os(variable) {
-                std::os::unix::fs::symlink(fs::canonicalize(path).unwrap(), bin.join(helper))
-                    .unwrap();
-            }
+        if let Some(path) = std::env::var_os("ROWTRAIL_TEST_GIO") {
+            std::os::unix::fs::symlink(fs::canonicalize(path).unwrap(), bin.join("gio")).unwrap();
         }
         let mut defaults = "[Default Applications]\ntext/html=editor.desktop\n".to_owned();
         let entry = |path: &str, exec: String, extra: &str| {
@@ -291,6 +284,7 @@ mod launch {
             .env("HOME", &home)
             .env("TMPDIR", &tmp)
             .env("OUT", &out)
+            .env("XDG_CURRENT_DESKTOP", "GNOME")
             .env("XDG_CONFIG_HOME", &config)
             .env("XDG_CONFIG_DIRS", root.path().join("none"))
             .env("XDG_DATA_HOME", root.path().join("data"))
@@ -462,14 +456,77 @@ mod launch {
     }
 
     #[test]
-    fn gnome_can_open_the_browser_without_a_working_gio() {
-        let run = start(Setup {
-            browser: RECORD,
-            prelude: r#"export XDG_CURRENT_DESKTOP=GNOME
-                ln -sf /bin/false "$HOME/../bin/gio""#,
+    fn unverified_desktop_queries_never_launch_a_removed_or_competing_handler() {
+        for prelude in [
+            r#"ln -sf /bin/false "$HOME/../bin/gio""#,
+            "export XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6",
+        ] {
+            for associations in [
+                "[Removed Associations]\nx-scheme-handler/http=override.desktop;\n",
+                "[Added Associations]\nx-scheme-handler/http=vendor-web.desktop;\n",
+            ] {
+                let run = start(Setup {
+                    browser: RECORD,
+                    http: Some("vendor-web.desktop"),
+                    declared: false,
+                    web_path: "vendor/web.desktop",
+                    gnome_associations: Some(associations),
+                    prelude,
+                    ..SETUP
+                });
+                let line = run.stderr.recv_timeout(DEADLINE).expect("a lookup error");
+                assert!(
+                    line.contains("cannot determine the default web browser"),
+                    "{line}"
+                );
+                assert!(
+                    entries(&run.path("tmp")).is_empty() && entries(&run.path("out")).is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_activation_preserves_metadata_arguments_and_the_working_directory() {
+        let browser = r#"printf '%s\n' "$PWD" "${ROWTRAIL_DEV_TOKEN-unset}" "$@" > "$OUT/seen.part" && mv "$OUT/seen.part" "$OUT/seen""#;
+        let prelude = r#"export ROWTRAIL_DEV_TOKEN=test-development-token
+            cat > "$XDG_DATA_HOME/applications/web.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Example Profile
+Icon=example-icon
+MimeType=x-scheme-handler/http;
+Path=$HOME
+Exec=$HOME/../bin/browser --profile %c %i %u
+EOF"#;
+        let mut run = start(Setup {
+            browser,
+            prelude,
             ..SETUP
         });
-        assert_private_redirect(&run, &redirect(&run));
+        let seen = until(
+            || fs::read_to_string(run.path("out/seen")).ok(),
+            "desktop activation",
+        );
+        let fields: Vec<_> = seen.lines().collect();
+        assert_eq!(fields.len(), 7, "{fields:?}");
+        assert_eq!(Path::new(fields[0]), run.path("home"));
+        assert_eq!(
+            &fields[1..6],
+            [
+                "unset",
+                "--profile",
+                "Example Profile",
+                "--icon",
+                "example-icon"
+            ]
+        );
+        let file = Path::new(fields[6].strip_prefix("file://").unwrap_or(fields[6]));
+        assert!(!seen.contains(run.token()));
+        assert_private_redirect(&run, file);
+        run.signal("-TERM");
+        assert!(run.exited());
+        assert!(!file.exists());
     }
 
     #[test]
@@ -604,7 +661,7 @@ mod launch {
                     prelude: "XDG_CURRENT_DESKTOP=KDE; export XDG_CURRENT_DESKTOP",
                     ..SETUP
                 },
-                "no default web browser is set",
+                "cannot determine the default web browser",
             ),
         ];
         for (setup, reason) in cases {

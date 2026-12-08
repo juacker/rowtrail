@@ -12,51 +12,101 @@ pub struct Entry {
     pub snap: Option<String>,
 }
 
-/// GIO resolves user-added and removed associations on GLib desktops. Other desktops
-/// retain xdg-mime's own dispatch (including KDE and LXQt lookups).
-pub fn http_handler() -> Result<String, String> {
-    const HTTP: &str = "x-scheme-handler/http";
-    const NO_DEFAULT: &str = "no default web browser is set";
+const HTTP: &str = "x-scheme-handler/http";
+const NO_DEFAULT: &str = "no default web browser is set";
+const UNAVAILABLE: &str = "cannot determine the default web browser";
+
+/// Generic xdg-mime queries can select explicitly removed associations. Only use the
+/// current desktop's own facility before handing a browser the private redirect.
+pub fn http_handler() -> Result<PathBuf, String> {
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let uses_gio = desktop
-        .split(':')
-        .find_map(|name| match name.to_ascii_lowercase().as_str() {
+    let desktop = match desktop.as_str() {
+        "" if env::var_os("KDE_FULL_SESSION").is_some()
+            || env::var_os("KDE_SESSION_VERSION").is_some() =>
+        {
+            "KDE"
+        }
+        "" if env::var_os("LXQT_SESSION_CONFIG").is_some() => "LXQt",
+        "" => "X-Generic",
+        named => named,
+    };
+    for name in desktop.split(':') {
+        let id = match name.to_ascii_lowercase().as_str() {
             "gnome" | "gnome-classic" | "gnome-flashback" | "cinnamon" | "x-cinnamon" | "mate"
-            | "xfce" | "lxde" => Some(true),
-            "kde" | "lxqt" => Some(false),
-            _ => None,
-        });
-    if uses_gio == Some(true)
-        && let Ok(output) = command("gio")
-            // Keep the labels in English and the desktop ID in UTF-8.
-            .env("LC_ALL", "C.UTF-8")
-            .env("LANGUAGE", "C")
-            .args(["mime", HTTP])
-            .output()
-        && output.status.success()
-    {
-        let stdout = std::str::from_utf8(&output.stdout)
-            .map_err(|_| "cannot read the default browser from gio")?;
-        let first = stdout.lines().next().unwrap_or_default();
-        if first.starts_with("No default applications for ") {
+            | "xfce" | "lxde" | "x-generic" => {
+                let output = query("gio", &["mime", HTTP])?;
+                let first = output.lines().next().unwrap_or_default();
+                if first == "No default applications for “x-scheme-handler/http”" {
+                    return Err(NO_DEFAULT.to_owned());
+                }
+                first
+                    .strip_prefix("Default application for “x-scheme-handler/http”: ")
+                    .map(str::to_owned)
+                    .ok_or(UNAVAILABLE)?
+            }
+            "lxqt" => query("qtxdg-mat", &["defapp", HTTP])?.trim_end().to_owned(),
+            "kde" => return kde_http_handler(),
+            _ => continue,
+        };
+        if id.is_empty() {
             return Err(NO_DEFAULT.to_owned());
         }
-        return first
-            .strip_prefix("Default application for ")
-            .and_then(|line| line.split_once(": "))
-            .map(|(_, id)| id.to_owned())
-            .ok_or_else(|| "cannot read the default browser from gio".to_owned());
+        return find(&id).ok_or_else(|| format!("cannot find {id}"));
     }
-    let output = command("xdg-mime")
-        .args(["query", "default", HTTP])
+    Err(UNAVAILABLE.to_owned())
+}
+
+fn query(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = command(program)
+        .env("LC_ALL", "C.UTF-8")
+        .env("LANGUAGE", "C")
+        .args(args)
         .output()
-        .map_err(|e| format!("cannot run xdg-mime: {e}"))?;
-    let id = String::from_utf8(output.stdout).unwrap_or_default();
-    if output.status.success() && !id.trim().is_empty() {
-        Ok(id.trim().to_owned())
-    } else {
-        Err(NO_DEFAULT.to_owned())
+        .map_err(|e| format!("{UNAVAILABLE} ({program}: {e})"))?;
+    if !output.status.success() {
+        return Err(format!("{UNAVAILABLE} ({program}: {})", output.status));
     }
+    String::from_utf8(output.stdout)
+        .map_err(|_| format!("{UNAVAILABLE} (invalid {program} output)"))
+}
+
+fn kde_http_handler() -> Result<PathBuf, String> {
+    if env::var("KDE_SESSION_VERSION").as_deref() != Ok("5") {
+        return Err(UNAVAILABLE.to_owned());
+    }
+    let output = query(
+        "ktraderclient5",
+        &[
+            "--mimetype",
+            HTTP,
+            "--servicetype",
+            "Application",
+            "--constraint",
+            "[AllowAsDefault] == TRUE",
+            "--short",
+        ],
+    )?;
+    let mut lines = output.lines().skip_while(|line| !line.starts_with("got "));
+    let count = lines
+        .next()
+        .and_then(|line| line.strip_prefix("got ")?.strip_suffix(" offers."))
+        .and_then(|count| count.parse::<usize>().ok())
+        .ok_or(UNAVAILABLE)?;
+    if count == 0 {
+        return Err(NO_DEFAULT.to_owned());
+    }
+    // The KDE trader returns offers in preference order. Use exactly its first path.
+    let path = lines
+        .next()
+        .filter(|path| path.ends_with(".desktop"))
+        .ok_or(UNAVAILABLE)?;
+    if lines.count() != count - 1 {
+        return Err(UNAVAILABLE.to_owned());
+    }
+    let path = PathBuf::from(path);
+    path.is_absolute()
+        .then_some(path)
+        .ok_or_else(|| UNAVAILABLE.to_owned())
 }
 
 /// The entry file for a desktop file ID, searched in the XDG data directories in order.
@@ -114,7 +164,9 @@ pub fn snap_dir(name: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-pub fn parse(contents: &str) -> Result<Entry, String> {
+pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
+    let mut native_launch = false;
+    let mut uses_entry_path = false;
     let (mut exec, mut snap) = (None, None);
     let mut in_entry = false;
     for line in contents.lines() {
@@ -123,6 +175,7 @@ pub fn parse(contents: &str) -> Result<Entry, String> {
             in_entry = line == "[Desktop Entry]";
         } else if in_entry && let Some((key, value)) = line.split_once('=') {
             match key.trim_end() {
+                "Path" if !value.trim().is_empty() => native_launch = true,
                 "Exec" => exec = Some(value.trim_start().to_owned()),
                 "X-SnapInstanceName" => snap = Some(value.trim_start().to_owned()),
                 _ => {}
@@ -132,9 +185,12 @@ pub fn parse(contents: &str) -> Result<Entry, String> {
     let exec = exec.ok_or("no Exec command")?;
     let mut argv = Vec::new();
     for arg in split(&unescape(&exec))? {
-        if let Some(arg) = field_codes(&arg)? {
-            argv.push(arg);
-        }
+        argv.push(field_codes(
+            &arg,
+            path,
+            &mut native_launch,
+            &mut uses_entry_path,
+        )?);
     }
     if !argv
         .iter()
@@ -142,6 +198,23 @@ pub fn parse(contents: &str) -> Result<Entry, String> {
         .any(|p| matches!(p, Piece::Path | Piece::Uri))
     {
         return Err("the command does not accept a file".to_owned());
+    }
+    if native_launch {
+        // Older gio launch versions load a keyfile without its filename and drop %k.
+        if uses_entry_path {
+            return Err("cannot preserve %k during desktop activation".to_owned());
+        }
+        // Let the desktop interpret metadata substitutions, its working directory and
+        // file arguments. Only the selected entry and the private file go to gio.
+        let path = path
+            .to_str()
+            .ok_or("the desktop entry path is not valid Unicode")?;
+        argv = vec![
+            vec![Piece::Text("gio".into())],
+            vec![Piece::Text("launch".into())],
+            vec![Piece::Text(path.into())],
+            vec![Piece::Uri],
+        ];
     }
     Ok(Entry { exec: argv, snap })
 }
@@ -211,11 +284,12 @@ fn split(exec: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-/// Replaces field codes; `None` drops an argument that is only `%i`, `%c` or `%k`.
-fn field_codes(arg: &str) -> Result<Option<Vec<Piece>>, String> {
-    if matches!(arg, "%i" | "%c" | "%k") {
-        return Ok(None);
-    }
+fn field_codes(
+    arg: &str,
+    path: &Path,
+    native_launch: &mut bool,
+    uses_entry_path: &mut bool,
+) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut text = String::new();
     let mut chars = arg.chars();
@@ -231,7 +305,19 @@ fn field_codes(arg: &str) -> Result<Option<Vec<Piece>>, String> {
             }
             Some('f' | 'F') => Piece::Path,
             Some('u' | 'U') => Piece::Uri,
-            Some('i' | 'c' | 'k' | 'd' | 'D' | 'n' | 'N' | 'v' | 'm') => continue,
+            Some('k') => {
+                *uses_entry_path = true;
+                text.push_str(
+                    path.to_str()
+                        .ok_or("the desktop entry path is not valid Unicode")?,
+                );
+                continue;
+            }
+            Some('i' | 'c') => {
+                *native_launch = true;
+                continue;
+            }
+            Some('d' | 'D' | 'n' | 'N' | 'v' | 'm') => continue,
             Some(other) => return Err(format!("unknown field code %{other} in Exec")),
             None => return Err("incomplete field code in Exec".to_owned()),
         };
@@ -243,12 +329,16 @@ fn field_codes(arg: &str) -> Result<Option<Vec<Piece>>, String> {
     if !text.is_empty() || pieces.is_empty() {
         pieces.push(Piece::Text(text));
     }
-    Ok(Some(pieces))
+    Ok(pieces)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(contents: &str) -> Result<Entry, String> {
+        super::parse(contents, Path::new("/apps/browser.desktop"))
+    }
 
     fn text(s: &str) -> Vec<Piece> {
         vec![Piece::Text(s.to_owned())]
@@ -289,7 +379,7 @@ mod tests {
         let entry = parse(
             r#"[Desktop Entry]
 MimeType = x-scheme-handler/https;x-scheme-handler/http;
-Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% %i --icon=%k --url=%U%f
+Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% --url=%U%f
 "#,
         )
         .unwrap();
@@ -301,9 +391,39 @@ Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% %i --icon=%k --url=%U%f
                 text("q\"t"),
                 text(""),
                 text("100%"),
-                text("--icon="),
                 vec![Piece::Text("--url=".into()), Piece::Uri, Piece::Path],
             ]
+        );
+    }
+
+    #[test]
+    fn each_metadata_field_or_working_directory_uses_the_desktop_launcher() {
+        for (key, args) in [("", "%c"), ("", "%i"), ("Path=/dir\n", "")] {
+            let entry = parse(&format!("[Desktop Entry]\n{key}Exec=browser {args} %u\n")).unwrap();
+            assert_eq!(
+                entry.exec,
+                [
+                    text("gio"),
+                    text("launch"),
+                    text("/apps/browser.desktop"),
+                    vec![Piece::Uri]
+                ]
+            );
+        }
+        let k = parse("[Desktop Entry]\nExec=browser --entry=%k %u\n").unwrap();
+        assert_eq!(
+            k.exec,
+            [
+                text("browser"),
+                text("--entry=/apps/browser.desktop"),
+                vec![Piece::Uri]
+            ]
+        );
+        assert!(parse("[Desktop Entry]\nExec=browser %c %k %u\n").is_err());
+        let escaped = parse("[Desktop Entry]\nExec=browser %%c %u\n").unwrap();
+        assert_eq!(
+            escaped.exec,
+            [text("browser"), text("%c"), vec![Piece::Uri]]
         );
     }
 

@@ -136,9 +136,12 @@ fn check(user: &str, chain: &[(&str, &str)]) -> Result<(), String> {
 }
 
 /// Checks what PowerShell printed for `paths`, a directory followed by each directory above
-/// it: this user's SID, then the SDDL of each path, one per line.
+/// it: the root's drive type, this user's SID, then the SDDL of each path, one per line.
 fn check_output(paths: &[&str], output: &str) -> Result<(), String> {
     let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    if !matches!(lines.next(), Some("Fixed" | "Removable" | "Ram")) {
+        return Err("cannot establish that the temporary drive is local".to_owned());
+    }
     let user = lines.next().unwrap_or_default();
     if !(user.starts_with("S-1-") && user[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-')) {
         return Err("cannot read the current user".to_owned());
@@ -158,11 +161,12 @@ pub fn verify_private(dir: &std::path::Path) -> Result<(), String> {
         path::{Component, Prefix},
     };
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    let local = matches!(
+    let drive_letter = matches!(
         dir.components().next(),
         Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))
     );
-    if !local
+    if !drive_letter
+        || !dir.is_absolute()
         || dir
             .components()
             .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
@@ -179,8 +183,10 @@ pub fn verify_private(dir: &std::path::Path) -> Result<(), String> {
     }
     // A SID and SDDL are ASCII, so the output does not depend on the console code page.
     const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+        $paths = $env:ROWTRAIL_ACL_PATHS -split [char]10; \
+        [IO.DriveInfo]::new($paths[-1]).DriveType.ToString(); \
         [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
-        foreach ($p in $env:ROWTRAIL_ACL_PATHS -split [char]10) { (Get-Acl -LiteralPath $p).Sddl }";
+        foreach ($p in $paths) { (Get-Acl -LiteralPath $p).Sddl }";
     let paths: Vec<_> = chain.iter().map(|p| p.to_string_lossy()).collect();
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     let powershell =
@@ -321,17 +327,31 @@ mod tests {
         let chain = stock();
         let paths: Vec<_> = chain.iter().map(|(p, _)| *p).collect();
         let sddls: String = chain.iter().map(|(_, s)| format!("{s}\r\n")).collect();
-        assert_eq!(check_output(&paths, &format!("{USER}\r\n{sddls}")), Ok(()));
+        assert_eq!(
+            check_output(&paths, &format!("Fixed\r\n{USER}\r\n{sddls}")),
+            Ok(())
+        );
+        for drive_type in ["Network", "Unknown", "NoRootDirectory", "CDRom", ""] {
+            let output = format!("{drive_type}\r\n{USER}\r\n{sddls}");
+            assert!(
+                check_output(&paths, &output)
+                    .unwrap_err()
+                    .contains("drive is local")
+            );
+        }
         // The descriptors are checked against the user the script printed.
-        let other = check_output(&paths, &format!("S-1-5-21-1-2-3-1002\r\n{sddls}"));
+        let other = check_output(&paths, &format!("Fixed\r\nS-1-5-21-1-2-3-1002\r\n{sddls}"));
         assert!(other.unwrap_err().contains("owned by another"));
         for (output, error) in [
-            (format!("S-1-5-x\r\n{sddls}"), "current user"),
-            (sddls.clone(), "current user"),
-            (String::new(), "current user"),
-            (format!("{USER}\r\n{}", chain[0].1), "cannot read the ACLs"),
+            (format!("Fixed\r\nS-1-5-x\r\n{sddls}"), "current user"),
+            (format!("Fixed\r\n{sddls}"), "current user"),
+            (String::new(), "drive is local"),
             (
-                format!("{USER}\r\n{sddls}{}\r\n", chain[0].1),
+                format!("Fixed\r\n{USER}\r\n{}", chain[0].1),
+                "cannot read the ACLs",
+            ),
+            (
+                format!("Fixed\r\n{USER}\r\n{sddls}{}\r\n", chain[0].1),
                 "cannot read the ACLs",
             ),
         ] {

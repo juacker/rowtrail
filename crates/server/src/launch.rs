@@ -232,10 +232,10 @@ fn default_browser() -> Result<Browser, String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn default_browser() -> Result<Browser, String> {
-    let id = desktop::http_handler()?;
-    let path = desktop::find(&id).ok_or_else(|| format!("cannot find {id}"))?;
+    let path = desktop::http_handler()?;
+    let id = path.display();
     let contents = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {id}: {e}"))?;
-    let entry = desktop::parse(&contents).map_err(|e| format!("{id}: {e}"))?;
+    let entry = desktop::parse(&contents, &path).map_err(|e| format!("{id}: {e}"))?;
     let parent = match entry.snap {
         Some(name) => desktop::snap_dir(&name)?,
         None => std::env::temp_dir(),
