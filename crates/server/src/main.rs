@@ -108,7 +108,7 @@ impl Stop {
         }
     }
 
-    async fn wait(mut self) {
+    async fn wait(&mut self) {
         async fn recv(signal: &mut Option<tokio::signal::unix::Signal>) {
             match signal {
                 Some(signal) => {
@@ -154,17 +154,36 @@ fn ignored_by_ps() -> Option<u64> {
     u64::from_str_radix(mask.trim(), 16).ok()
 }
 
-#[cfg(not(unix))]
-struct Stop;
+/// Ctrl+C, Ctrl+Break and closing the console window, which Windows otherwise answers by
+/// ending the process without cleanup. Each is registered on creation, before the launch.
+#[cfg(windows)]
+struct Stop {
+    ctrl_c: Option<tokio::signal::windows::CtrlC>,
+    ctrl_break: Option<tokio::signal::windows::CtrlBreak>,
+    close: Option<tokio::signal::windows::CtrlClose>,
+}
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 impl Stop {
     fn register() -> Self {
-        Self
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+        Self {
+            ctrl_c: ctrl_c().ok(),
+            ctrl_break: ctrl_break().ok(),
+            // Windows ends the process when the handler returns, or 5 s later by default
+            // (`SPI_GETHUNGAPPTIMEOUT`). Tokio's handler never returns, and the shutdown
+            // removes the redirect within `SHUTDOWN_GRACE`.
+            close: ctrl_close().ok(),
+        }
     }
 
-    async fn wait(self) {
-        let _ = tokio::signal::ctrl_c().await;
+    async fn wait(&mut self) {
+        tokio::select! {
+            Some(()) = async { self.ctrl_c.as_mut()?.recv().await } => {}
+            Some(()) = async { self.ctrl_break.as_mut()?.recv().await } => {}
+            Some(()) = async { self.close.as_mut()?.recv().await } => {}
+            else => std::future::pending().await,
+        }
     }
 }
 
@@ -222,7 +241,9 @@ async fn run(args: Args) -> ExitCode {
     let url = format!("http://127.0.0.1:{port}/#token={}", token.as_str());
     println!("{} is running at http://127.0.0.1:{port}/", version_line());
     println!("Open: {url}");
-    let stop = Stop::register();
+    // Outlives the launch below, so a second stop signal during the shutdown is absorbed
+    // rather than ending the process before the redirect file is removed.
+    let mut stop = Stop::register();
     // Removes the redirect file when `run` returns.
     let _launch = args.open.then(|| launch::open_browser(&url));
     let config = Config {
@@ -230,21 +251,19 @@ async fn run(args: Args) -> ExitCode {
         token,
         dev_cors: args.dev_cors,
     };
-    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
     let serve = axum::serve(listener, app(config, state))
         .with_graceful_shutdown(async move {
-            stop.wait().await;
-            let _ = stopping.send(());
+            let _ = stopped.await;
         })
         .into_future();
     // In-flight requests get a short grace period; a stalled client cannot hold the server.
     let served = tokio::select! {
         served = serve => served,
         () = async {
-            match stopped.await {
-                Ok(()) => tokio::time::sleep(SHUTDOWN_GRACE).await,
-                Err(_) => std::future::pending().await,
-            }
+            stop.wait().await;
+            let _ = stopping.send(());
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => Ok(()),
     };
     match served {
