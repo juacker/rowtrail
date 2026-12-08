@@ -2,7 +2,7 @@
 
 **Follow the trail through your data.** Rowtrail is a local, read-only visual explorer for SQLite. Search for a value, open a matching row as a card and follow its relationships to other records.
 
-## Install from source
+## Install from source on Linux
 
 From the repository root, use a POSIX shell, rustup, a C compiler and linker, and Node.js with npm. Rust is pinned in `rust-toolchain.toml` and Node.js in `web/.nvmrc`. With [nvm](https://github.com/nvm-sh/nvm) installed, run the following. Build the production web UI before compiling Rust so the executable embeds the UI.
 
@@ -22,7 +22,7 @@ python3 dev/make_sample.py --verify &&
 ./target/release/rowtrail --connect sqlite://dev/sample.db
 ```
 
-Your default browser opens automatically. Search for `juan.perez@example.com`, open the matching account and follow **Users** to see the linked user. Press **Ctrl+C** in the terminal to stop Rowtrail.
+Rowtrail tries to open your default browser. If the page does not load, paste the complete session link from the terminal into your browser. Search for `juan.perez@example.com`, open the matching account and follow **Users** to see the linked user. Press **Ctrl+C** in the terminal to stop Rowtrail.
 
 ## Open your own SQLite database
 
