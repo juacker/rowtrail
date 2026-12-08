@@ -77,7 +77,7 @@ fn startup_connection_errors_never_print_the_url() {
     assert!(output.stdout.is_empty());
 }
 
-/// The binary with its default browser chosen through `xdg-settings` from a private XDG
+/// The binary with its default browser chosen from a private XDG
 /// configuration, where `.html` files and `http` URLs have different handlers.
 #[cfg(target_os = "linux")]
 mod launch {
@@ -195,6 +195,8 @@ mod launch {
         /// Whether the browser's entry declares `http` itself, rather than only the user's
         /// `mimeapps.list` associating it.
         declared: bool,
+        /// Override the HTTP associations for a GNOME fixture with a registered competitor.
+        gnome_associations: Option<&'a str>,
         /// Where the browser's entry lives below `applications`.
         web_path: &'a str,
         args: &'a [&'a str],
@@ -207,6 +209,7 @@ mod launch {
         entry: "",
         http: Some("web.desktop"),
         declared: true,
+        gnome_associations: None,
         web_path: "web.desktop",
         args: &[],
         prelude: "",
@@ -226,10 +229,15 @@ mod launch {
         script(&bin.join("editor"), r#"touch "$OUT/editor""#);
         script(&bin.join("xdg-open"), r#"touch "$OUT/xdg-open""#);
         script(&bin.join("override"), r#"touch "$OUT/override""#);
-        // Runs the launch tests against another `xdg-mime`, such as a distribution's.
-        if let Some(xdg_mime) = std::env::var_os("ROWTRAIL_TEST_XDG_MIME") {
-            let xdg_mime = Path::new(&xdg_mime).display();
-            script(&bin.join("xdg-mime"), &format!(r#"exec {xdg_mime} "$@""#));
+        // Allow running the same fixtures with a distribution's packaged helpers.
+        for (helper, variable) in [
+            ("xdg-mime", "ROWTRAIL_TEST_XDG_MIME"),
+            ("gio", "ROWTRAIL_TEST_GIO"),
+        ] {
+            if let Some(path) = std::env::var_os(variable) {
+                std::os::unix::fs::symlink(fs::canonicalize(path).unwrap(), bin.join(helper))
+                    .unwrap();
+            }
         }
         let mut defaults = "[Default Applications]\ntext/html=editor.desktop\n".to_owned();
         let entry = |path: &str, exec: String, extra: &str| {
@@ -255,6 +263,14 @@ mod launch {
                 format!("{} %u", bin.join("override").display()),
                 http_type,
             );
+        }
+        if let Some(associations) = setup.gnome_associations {
+            defaults = format!("[Default Applications]\ntext/html=editor.desktop\n{associations}");
+            fs::write(
+                apps.join("mimeinfo.cache"),
+                "[MIME Cache]\nx-scheme-handler/http=override.desktop;\n",
+            )
+            .unwrap();
         }
         fs::write(config.join("mimeapps.list"), defaults).unwrap();
         let browser = bin.join("browser");
@@ -408,6 +424,52 @@ mod launch {
         let file = redirect(&run);
         assert_private_redirect(&run, &file);
         assert!(!run.path("out/override").exists() && !run.path("out/editor").exists());
+    }
+
+    #[test]
+    fn gnome_opens_the_effective_http_handler() {
+        let added = "[Added Associations]\nx-scheme-handler/http=vendor-wéb.desktop;\n";
+        let explicit = format!("x-scheme-handler/http=vendor-wéb.desktop;\n{added}");
+        let stale = format!("x-scheme-handler/http=absent.desktop;vendor-wéb.desktop;\n{added}");
+        for associations in [added, &explicit, &stale] {
+            let run = start(Setup {
+                browser: RECORD,
+                http: Some("vendor-wéb.desktop"),
+                declared: false,
+                web_path: "vendor/wéb.desktop",
+                gnome_associations: Some(associations),
+                prelude: "export XDG_CURRENT_DESKTOP=ubuntu:GNOME BROWSER=override LANGUAGE=es",
+                ..SETUP
+            });
+            assert_private_redirect(&run, &redirect(&run));
+            assert!(!run.path("out/override").exists() && !run.path("out/editor").exists());
+        }
+    }
+
+    #[test]
+    fn gnome_respects_removal_of_the_last_http_handler() {
+        let run = start(Setup {
+            declared: false,
+            gnome_associations: Some(
+                "[Removed Associations]\nx-scheme-handler/http=override.desktop;\n",
+            ),
+            prelude: "export XDG_CURRENT_DESKTOP=GNOME",
+            ..SETUP
+        });
+        let line = run.stderr.recv_timeout(DEADLINE).expect("a launch error");
+        assert!(line.contains("no default web browser is set"), "{line}");
+        assert!(entries(&run.path("out")).is_empty() && entries(&run.path("tmp")).is_empty());
+    }
+
+    #[test]
+    fn gnome_can_open_the_browser_without_a_working_gio() {
+        let run = start(Setup {
+            browser: RECORD,
+            prelude: r#"export XDG_CURRENT_DESKTOP=GNOME
+                ln -sf /bin/false "$HOME/../bin/gio""#,
+            ..SETUP
+        });
+        assert_private_redirect(&run, &redirect(&run));
     }
 
     #[test]

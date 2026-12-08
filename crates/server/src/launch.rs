@@ -230,21 +230,10 @@ fn default_browser() -> Result<Browser, String> {
     })
 }
 
-/// The desktop entry associated with `http` URLs, by the user's `mimeapps.list` or by the
-/// entry's own `MimeType`. Unlike `xdg-settings`, `xdg-mime` does not let `BROWSER` or the
-/// `.html` handler stand in for it.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn default_browser() -> Result<Browser, String> {
-    let output = command("xdg-mime")
-        .args(["query", "default", "x-scheme-handler/http"])
-        .output()
-        .map_err(|e| format!("cannot run xdg-mime: {e}"))?;
-    let id = String::from_utf8(output.stdout).unwrap_or_default();
-    let id = id.trim();
-    if !output.status.success() || id.is_empty() {
-        return Err("no default web browser is set".to_owned());
-    }
-    let path = desktop::find(id).ok_or_else(|| format!("cannot find {id}"))?;
+    let id = desktop::http_handler()?;
+    let path = desktop::find(&id).ok_or_else(|| format!("cannot find {id}"))?;
     let contents = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {id}: {e}"))?;
     let entry = desktop::parse(&contents).map_err(|e| format!("{id}: {e}"))?;
     let parent = match entry.snap {

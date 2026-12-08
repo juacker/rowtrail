@@ -1,6 +1,6 @@
 //! The parts of the freedesktop.org Desktop Entry Specification needed to start a browser
 //! with a file: finding the entry, its `Exec` command line and a snap's name.
-use super::Piece;
+use super::{Piece, command};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -10,6 +10,53 @@ pub struct Entry {
     pub exec: Vec<Vec<Piece>>,
     /// The snap the browser runs in, from snapd's `X-SnapInstanceName` key.
     pub snap: Option<String>,
+}
+
+/// GIO resolves user-added and removed associations on GLib desktops. Other desktops
+/// retain xdg-mime's own dispatch (including KDE and LXQt lookups).
+pub fn http_handler() -> Result<String, String> {
+    const HTTP: &str = "x-scheme-handler/http";
+    const NO_DEFAULT: &str = "no default web browser is set";
+    let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let uses_gio = desktop
+        .split(':')
+        .find_map(|name| match name.to_ascii_lowercase().as_str() {
+            "gnome" | "gnome-classic" | "gnome-flashback" | "cinnamon" | "x-cinnamon" | "mate"
+            | "xfce" | "lxde" => Some(true),
+            "kde" | "lxqt" => Some(false),
+            _ => None,
+        });
+    if uses_gio == Some(true)
+        && let Ok(output) = command("gio")
+            // Keep the labels in English and the desktop ID in UTF-8.
+            .env("LC_ALL", "C.UTF-8")
+            .env("LANGUAGE", "C")
+            .args(["mime", HTTP])
+            .output()
+        && output.status.success()
+    {
+        let stdout = std::str::from_utf8(&output.stdout)
+            .map_err(|_| "cannot read the default browser from gio")?;
+        let first = stdout.lines().next().unwrap_or_default();
+        if first.starts_with("No default applications for ") {
+            return Err(NO_DEFAULT.to_owned());
+        }
+        return first
+            .strip_prefix("Default application for ")
+            .and_then(|line| line.split_once(": "))
+            .map(|(_, id)| id.to_owned())
+            .ok_or_else(|| "cannot read the default browser from gio".to_owned());
+    }
+    let output = command("xdg-mime")
+        .args(["query", "default", HTTP])
+        .output()
+        .map_err(|e| format!("cannot run xdg-mime: {e}"))?;
+    let id = String::from_utf8(output.stdout).unwrap_or_default();
+    if output.status.success() && !id.trim().is_empty() {
+        Ok(id.trim().to_owned())
+    } else {
+        Err(NO_DEFAULT.to_owned())
+    }
 }
 
 /// The entry file for a desktop file ID, searched in the XDG data directories in order.
