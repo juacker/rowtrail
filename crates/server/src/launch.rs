@@ -1,98 +1,224 @@
-//! Opens the default browser on the session link without putting the token in any process's
-//! arguments, where other local users can read it. The opener gets the path of an owner-only
-//! HTML file that redirects to the link.
+//! Opens the default web browser on the session link without putting the token in any
+//! process's arguments, where other local users can read it. The browser gets the path of an
+//! owner-only HTML file that redirects to the link.
+//!
+//! The browser is resolved as the handler for `http` URLs, not for `.html` files, which can be
+//! an editor. Windows has no automatic launch: creating an owner-only file there needs an
+//! explicit ACL, so the user opens the printed link.
+#[cfg(all(unix, not(target_os = "macos")))]
+mod desktop;
+
 use std::{
-    fs,
-    io::{self, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
 };
 use tempfile::TempDir;
 
-/// The redirect file and its private directory, deleted on drop.
-pub struct Redirect {
-    dir: TempDir,
+/// The launch in progress. Dropping it deletes the redirect file.
+pub struct Launch {
+    slot: Arc<Mutex<Slot>>,
 }
 
-impl Redirect {
-    fn path(&self) -> PathBuf {
-        self.dir.path().join("open.html")
+#[cfg_attr(windows, allow(dead_code))]
+enum Slot {
+    Pending,
+    /// Held only to be dropped, which deletes the directory.
+    Open(#[allow(dead_code)] TempDir),
+    Closed,
+}
+
+fn lock(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Drop for Launch {
+    fn drop(&mut self) {
+        *lock(&self.slot) = Slot::Closed;
     }
 }
 
-/// Opens the browser on `link`. Keep the result alive while the server runs: the browser
-/// may read the file late, for example while it starts up.
-pub fn open_browser(link: &str) -> Option<Redirect> {
-    let redirect = match write_redirect(link) {
-        Ok(redirect) => redirect,
-        Err(e) => {
+/// Opens the browser on `link` in the background, so a slow or stuck launch never delays the
+/// server. Keep the result alive while the server runs: the browser may read the file late.
+pub fn open_browser(link: &str) -> Launch {
+    if cfg!(windows) {
+        eprintln!(
+            "rowtrail: automatic browser launch is not available on Windows; open the link above yourself"
+        );
+        return Launch {
+            slot: Arc::new(Mutex::new(Slot::Closed)),
+        };
+    }
+    println!("Opening your default browser. If Rowtrail does not load, open the link above.");
+    let slot = Arc::new(Mutex::new(Slot::Pending));
+    let shared = Arc::clone(&slot);
+    let link = link.to_owned();
+    thread::spawn(move || {
+        if let Err(reason) = launch(&link, &shared) {
+            *lock(&shared) = Slot::Closed;
             eprintln!(
-                "rowtrail: could not prepare the browser launch ({e}); open the link above yourself"
+                "rowtrail: could not open the browser ({reason}); open the link above yourself"
             );
-            return None;
         }
+    });
+    Launch { slot }
+}
+
+#[cfg(windows)]
+fn launch(_link: &str, _slot: &Mutex<Slot>) -> Result<(), String> {
+    unreachable!("open_browser returns first on Windows")
+}
+
+#[cfg(unix)]
+fn launch(link: &str, slot: &Mutex<Slot>) -> Result<(), String> {
+    use std::{
+        fs,
+        io::Write,
+        os::unix::{
+            fs::{OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
+        process::{Command, Stdio},
     };
-    let mut command = opener();
-    let spawned = command
-        .arg(redirect.path())
+
+    let browser = default_browser()?;
+    let dir = tempfile::Builder::new()
+        .prefix("rowtrail-")
+        // tempfile otherwise leaves directories at 0o777 minus the umask.
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&browser.parent)
+        .map_err(|e| format!("cannot create a private directory: {e}"))?;
+    let file = dir.path().join("open.html");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut f| f.write_all(page(link).as_bytes()))
+        .map_err(|e| format!("cannot write the redirect file: {e}"))?;
+    {
+        let mut slot = lock(slot);
+        if matches!(*slot, Slot::Closed) {
+            return Ok(());
+        }
+        *slot = Slot::Open(dir);
+    }
+    let mut argv = browser.argv.iter().map(|arg| expand(arg, &file));
+    let program = argv.next().ok_or("the browser has no command")?;
+    let status = Command::new(program)
+        .args(argv)
         .env_remove("ROWTRAIL_DEV_TOKEN")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
-    match spawned {
-        Ok(mut child) => {
-            // Some openers run until the browser exits, so wait off the main path.
-            thread::spawn(move || match child.wait() {
-                Ok(status) if status.success() || cfg!(windows) => {}
-                Ok(status) => eprintln!(
-                    "rowtrail: could not open a browser (opener {status}); open the link above yourself"
-                ),
-                Err(e) => eprintln!(
-                    "rowtrail: could not open a browser ({e}); open the link above yourself"
-                ),
-            });
-        }
-        Err(e) => {
-            eprintln!("rowtrail: could not open a browser ({e}); open the link above yourself")
-        }
-    }
-    Some(redirect)
-}
-
-fn opener() -> Command {
-    if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else if cfg!(windows) {
-        // Explorer opens the file with the `.html` handler without `cmd` parsing the path.
-        // It exits with 1 even on success, so its status is ignored.
-        Command::new("explorer.exe")
+        // Keeps Ctrl+C in the terminal from also stopping a browser started here.
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot start the browser: {e}"))?
+        .wait()
+        .map_err(|e| format!("cannot wait for the browser: {e}"))?;
+    if status.success() {
+        Ok(())
     } else {
-        Command::new("xdg-open")
+        Err(format!("the browser launch ended with {status}"))
     }
 }
 
-fn write_redirect(link: &str) -> io::Result<Redirect> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix("rowtrail-");
-    // Owner-only on Unix; tempfile otherwise leaves directories at 0o777 minus the umask.
-    // Windows has no mode bits: the per-user temp directory's permissions apply.
-    #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let redirect = Redirect {
-        dir: builder.tempdir()?,
-    };
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(redirect.path())?
-        .write_all(page(link).as_bytes())?;
-    Ok(redirect)
+/// One piece of a browser command-line argument.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Text(String),
+    /// The redirect file's path.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Path,
+    /// The redirect file as a `file://` URL.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Uri,
 }
 
+#[cfg(unix)]
+struct Browser {
+    /// The program and its arguments.
+    argv: Vec<Vec<Piece>>,
+    /// Where the redirect file's private directory goes: somewhere the browser can read.
+    parent: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+fn expand(arg: &[Piece], file: &std::path::Path) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = std::ffi::OsString::new();
+    for piece in arg {
+        match piece {
+            Piece::Text(text) => out.push(text),
+            Piece::Path => out.push(file),
+            Piece::Uri => {
+                out.push("file://");
+                for &b in file.as_os_str().as_bytes() {
+                    if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+                        out.push(char::from(b).to_string());
+                    } else {
+                        out.push(format!("%{b:02X}"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The application macOS opens `http` URLs with.
+#[cfg(target_os = "macos")]
+fn default_browser() -> Result<Browser, String> {
+    const SCRIPT: &str = "ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace\
+        .URLForApplicationToOpenURL($.NSURL.URLWithString('http://127.0.0.1/')).path.js";
+    let output = std::process::Command::new("osascript")
+        .args(["-l", "JavaScript", "-e", SCRIPT])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run osascript: {e}"))?;
+    let app = String::from_utf8(output.stdout).unwrap_or_default();
+    let app = app.trim_end_matches('\n');
+    if !output.status.success() || app.is_empty() {
+        return Err("cannot find the default web browser".to_owned());
+    }
+    let text = |s: &str| vec![Piece::Text(s.to_owned())];
+    Ok(Browser {
+        argv: vec![text("open"), text("-a"), text(app), vec![Piece::Path]],
+        parent: std::env::temp_dir(),
+    })
+}
+
+/// The desktop entry `xdg-settings` names as the default web browser.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn default_browser() -> Result<Browser, String> {
+    let output = std::process::Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .env_remove("ROWTRAIL_DEV_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run xdg-settings: {e}"))?;
+    let id = String::from_utf8(output.stdout).unwrap_or_default();
+    let id = id.trim();
+    if !output.status.success() || id.is_empty() {
+        return Err("no default web browser is set".to_owned());
+    }
+    let path = desktop::find(id).ok_or_else(|| format!("cannot find {id}"))?;
+    let contents = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {id}: {e}"))?;
+    let entry = desktop::parse(&contents).map_err(|e| format!("{id}: {e}"))?;
+    let parent = match entry.snap {
+        Some(name) => desktop::snap_dir(&name)?,
+        None => std::env::temp_dir(),
+    };
+    Ok(Browser {
+        argv: entry.exec,
+        parent,
+    })
+}
+
+#[cfg(unix)]
 fn page(link: &str) -> String {
     let link = escape(link);
     format!(
@@ -102,6 +228,7 @@ fn page(link: &str) -> String {
     )
 }
 
+#[cfg(unix)]
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -117,7 +244,7 @@ fn escape(text: &str) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -132,19 +259,11 @@ mod tests {
         assert!(html.contains(&format!("href=\"{escaped}\"")), "{html}");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn the_redirect_is_owner_only_and_removed_on_drop() {
-        use std::{os::unix::fs::PermissionsExt, path::Path};
-        let redirect = write_redirect("http://127.0.0.1:1/#token=secret").unwrap();
-        let file = redirect.path();
-        let dir = file.parent().unwrap().to_owned();
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&file), 0o600);
-        assert!(fs::read_to_string(&file).unwrap().contains("#token=secret"));
-        assert!(!file.to_string_lossy().contains("secret"));
-        drop(redirect);
-        assert!(!dir.exists());
+    fn expands_the_file_as_a_path_or_an_encoded_url() {
+        let file = std::path::Path::new("/tmp/a b%/open.html");
+        let arg = [Piece::Text("--url=".into()), Piece::Uri];
+        assert_eq!(expand(&arg, file), "--url=file:///tmp/a%20b%25/open.html");
+        assert_eq!(expand(&[Piece::Path], file), "/tmp/a b%/open.html");
     }
 }

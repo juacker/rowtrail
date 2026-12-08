@@ -3,9 +3,11 @@ mod launch;
 
 use rowtrail_server::{Config, State, Token, app};
 use std::{
+    future::IntoFuture,
     net::{Ipv4Addr, SocketAddr},
     process::ExitCode,
     sync::Arc,
+    time::Duration,
 };
 
 const USAGE: &str = "\
@@ -23,6 +25,9 @@ Options:
 
 Environment:
   ROWTRAIL_DEV_TOKEN  Development: use this token instead of a random one";
+
+/// How long a stopping server waits for requests in flight.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 fn version_line() -> String {
     format!("rowtrail {}", rowtrail_core::VERSION)
@@ -79,27 +84,69 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     Ok(Cli::Run(parsed))
 }
 
-/// Resolves on Ctrl+C, and on Unix also on SIGTERM, so the server shuts down and removes the
-/// browser redirect file. SIGHUP keeps its default, so `nohup` still works.
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
+/// The signals that stop the server gracefully, so it removes the browser redirect file.
+/// They are registered before the launch starts, so none of them can skip that cleanup.
+#[cfg(unix)]
+struct Stop {
+    interrupt: Option<tokio::signal::unix::Signal>,
+    terminate: Option<tokio::signal::unix::Signal>,
+    hangup: Option<tokio::signal::unix::Signal>,
+}
+
+#[cfg(unix)]
+impl Stop {
+    fn register() -> Self {
         use tokio::signal::unix::{SignalKind, signal};
-        let terminate = async {
-            match signal(SignalKind::terminate()) {
-                Ok(mut stream) => {
-                    stream.recv().await;
-                }
-                Err(_) => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            () = terminate => {}
+        Self {
+            interrupt: signal(SignalKind::interrupt()).ok(),
+            terminate: signal(SignalKind::terminate()).ok(),
+            // Handling SIGHUP replaces an inherited "ignore" (`nohup`), so only take it over
+            // when it is known to have its default action.
+            hangup: hangup_has_default_action()
+                .then(|| signal(SignalKind::hangup()).ok())
+                .flatten(),
         }
     }
-    #[cfg(not(unix))]
-    {
+
+    async fn wait(mut self) {
+        async fn recv(signal: &mut Option<tokio::signal::unix::Signal>) {
+            match signal {
+                Some(signal) => {
+                    signal.recv().await;
+                }
+                None => std::future::pending().await,
+            }
+        }
+        tokio::select! {
+            () = recv(&mut self.interrupt) => {}
+            () = recv(&mut self.terminate) => {}
+            () = recv(&mut self.hangup) => {}
+        }
+    }
+}
+
+/// Whether SIGHUP is not ignored, read from `/proc`; false when unknown.
+#[cfg(unix)]
+fn hangup_has_default_action() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .is_some_and(|ignored| ignored & 1 == 0)
+}
+
+#[cfg(not(unix))]
+struct Stop;
+
+#[cfg(not(unix))]
+impl Stop {
+    fn register() -> Self {
+        Self
+    }
+
+    async fn wait(self) {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
@@ -158,21 +205,31 @@ async fn run(args: Args) -> ExitCode {
     let url = format!("http://127.0.0.1:{port}/#token={}", token.as_str());
     println!("{} is running at http://127.0.0.1:{port}/", version_line());
     println!("Open: {url}");
+    let stop = Stop::register();
     // Removes the redirect file when `run` returns.
-    let _redirect = if args.open {
-        println!("Opening your browser. If Rowtrail does not load, open the link above.");
-        launch::open_browser(&url)
-    } else {
-        None
-    };
+    let _launch = args.open.then(|| launch::open_browser(&url));
     let config = Config {
         port,
         token,
         dev_cors: args.dev_cors,
     };
-    let served = axum::serve(listener, app(config, state))
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let serve = axum::serve(listener, app(config, state))
+        .with_graceful_shutdown(async move {
+            stop.wait().await;
+            let _ = stopping.send(());
+        })
+        .into_future();
+    // In-flight requests get a short grace period; a stalled client cannot hold the server.
+    let served = tokio::select! {
+        served = serve => served,
+        () = async {
+            match stopped.await {
+                Ok(()) => tokio::time::sleep(SHUTDOWN_GRACE).await,
+                Err(_) => std::future::pending().await,
+            }
+        } => Ok(()),
+    };
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -199,7 +256,12 @@ fn main() -> ExitCode {
         }
     };
     match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime.block_on(run(args)),
+        Ok(runtime) => {
+            let code = runtime.block_on(run(args));
+            // Tasks of connections cut off after the grace period end here too.
+            runtime.shutdown_timeout(SHUTDOWN_GRACE);
+            code
+        }
         Err(e) => {
             eprintln!("rowtrail: cannot start the runtime: {e}");
             ExitCode::FAILURE

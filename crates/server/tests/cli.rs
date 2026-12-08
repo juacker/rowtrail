@@ -3,10 +3,17 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 fn http(port: u16, request: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     stream.write_all(request.as_bytes()).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
@@ -70,107 +77,208 @@ fn startup_connection_errors_never_print_the_url() {
     assert!(output.stdout.is_empty());
 }
 
-/// Runs the binary with a fake browser opener first on `PATH` and a private temp directory.
-#[cfg(unix)]
+/// The binary with its default browser chosen through `xdg-settings` from a private XDG
+/// configuration, where `.html` files and `http` URLs have different handlers.
+#[cfg(target_os = "linux")]
 mod launch {
     use super::http;
     use std::{
         fs,
-        io::{BufRead, BufReader},
-        os::unix::fs::PermissionsExt,
+        io::{BufRead, BufReader, Read},
+        os::unix::{fs::PermissionsExt, process::CommandExt},
         path::{Path, PathBuf},
-        process::{Child, ChildStderr, Command, Stdio},
-        sync::mpsc,
+        process::{Child, Command, Stdio},
+        sync::mpsc::{Receiver, channel},
         thread,
         time::{Duration, Instant},
     };
 
-    const OPENER: &str = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
+    const DEADLINE: Duration = Duration::from_secs(10);
 
-    struct Run {
-        child: Child,
-        stderr: BufReader<ChildStderr>,
-        port: u16,
-        link: String,
-        tmp: PathBuf,
-        out: PathBuf,
-        _root: tempfile::TempDir,
+    /// Kills and reaps the server if a test fails before stopping it.
+    struct Server(Child);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 
-    /// `opener` is the fake opener's shell body; `None` leaves no opener on `PATH`.
-    fn start(opener: Option<&str>, args: &[&str]) -> Run {
+    struct Run {
+        server: Server,
+        stderr: Receiver<String>,
+        port: u16,
+        link: String,
+        root: tempfile::TempDir,
+    }
+
+    impl Run {
+        fn path(&self, relative: &str) -> PathBuf {
+            self.root.path().join(relative)
+        }
+
+        fn token(&self) -> &str {
+            self.link.split_once("#token=").unwrap().1
+        }
+
+        fn signal(&self, signal: &str) {
+            let pid = self.server.0.id().to_string();
+            assert!(
+                Command::new("kill")
+                    .args([signal, &pid])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        /// Waits for the server to exit and returns whether it succeeded.
+        fn exited(&mut self) -> bool {
+            let status = until(|| self.server.0.try_wait().unwrap(), "the server to exit");
+            status.success()
+        }
+
+        fn connections_status(&self) -> String {
+            let (port, token) = (self.port, self.token());
+            let response = http(
+                port,
+                &format!(
+                    "GET /api/connections HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+                ),
+            );
+            response.lines().next().unwrap_or_default().to_owned()
+        }
+    }
+
+    fn until<T>(mut check: impl FnMut() -> Option<T>, what: &str) -> T {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            if let Some(value) = check() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn lines(stream: impl Read + Send + 'static) -> Receiver<String> {
+        let (sender, receiver) = channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stream).lines() {
+                if sender.send(line.unwrap_or_default()).is_err() {
+                    break;
+                }
+            }
+        });
+        receiver
+    }
+
+    /// A `/bin/sh` script, unless `body` starts with its own `#!` line.
+    fn script(path: &Path, body: &str) {
+        let text = if body.starts_with("#!") {
+            format!("{body}\n")
+        } else {
+            format!("#!/bin/sh\n{body}\n")
+        };
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    struct Setup<'a> {
+        /// Shell body of the browser.
+        browser: &'a str,
+        /// Extra `[Desktop Entry]` lines of the browser.
+        entry: &'a str,
+        /// Whether `http` URLs have a default handler.
+        http_handler: bool,
+        args: &'a [&'a str],
+        /// Shell code run before the server replaces the shell.
+        prelude: &'a str,
+    }
+
+    const SETUP: Setup = Setup {
+        browser: "",
+        entry: "",
+        http_handler: true,
+        args: &[],
+        prelude: "",
+    };
+
+    fn start(setup: Setup) -> Run {
         let root = tempfile::tempdir().unwrap();
-        let (bin, tmp, out) = (
-            root.path().join("bin"),
-            root.path().join("tmp"),
-            root.path().join("out"),
-        );
-        for dir in [&bin, &tmp, &out] {
-            fs::create_dir(dir).unwrap();
+        let dir = |name: &str| {
+            let path = root.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            path
+        };
+        let (bin, out, tmp, home) = (dir("bin"), dir("out"), dir("tmp"), dir("home"));
+        let (config, apps) = (dir("config"), dir("data/applications"));
+        // Each handler other than the browser leaves a marker if it is ever used.
+        script(&bin.join("browser"), setup.browser);
+        script(&bin.join("editor"), r#"touch "$OUT/editor""#);
+        script(&bin.join("xdg-open"), r#"touch "$OUT/xdg-open""#);
+        let mut defaults = "[Default Applications]\ntext/html=editor.desktop\n".to_owned();
+        if setup.http_handler {
+            defaults.push_str("x-scheme-handler/http=web.desktop\n");
         }
-        let mut path = bin.clone().into_os_string();
-        if let Some(body) = opener {
-            let script = bin.join(OPENER);
-            fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-            path.push(":/usr/bin:/bin");
-        }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rowtrail"))
+        fs::write(config.join("mimeapps.list"), defaults).unwrap();
+        let entry = |name: &str, exec: String, extra: &str| {
+            let text =
+                format!("[Desktop Entry]\nType=Application\nName={name}\n{extra}Exec={exec}\n");
+            fs::write(apps.join(format!("{name}.desktop")), text).unwrap();
+        };
+        let browser = bin.join("browser");
+        let exec = format!("{} \"--flag one\" %u", browser.display());
+        entry("web", exec, setup.entry);
+        entry("editor", format!("{} %f", bin.join("editor").display()), "");
+
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!("{}\nexec \"$0\" \"$@\"", setup.prelude))
+            .arg(env!("CARGO_BIN_EXE_rowtrail"))
             .args(["--port", "0"])
-            .args(args)
-            .env_remove("ROWTRAIL_DEV_TOKEN")
-            .env("PATH", path)
+            .args(setup.args)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("HOME", &home)
             .env("TMPDIR", &tmp)
             .env("OUT", &out)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_CONFIG_DIRS", root.path().join("none"))
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("XDG_DATA_DIRS", root.path().join("none"))
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let link = lines
-            .find_map(|line| line.unwrap().strip_prefix("Open: ").map(str::to_owned))
-            .unwrap();
+            .process_group(0);
+        let mut child = command.spawn().unwrap();
+        let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let server = Server(child);
+        let stdout = lines(stdout);
+        let link = until(
+            || {
+                let line = stdout.recv_timeout(DEADLINE).expect("the Open: line");
+                line.strip_prefix("Open: ").map(str::to_owned)
+            },
+            "the Open: line",
+        );
         let port = link["http://127.0.0.1:".len()..]
             .split_once('/')
             .unwrap()
             .0
             .parse()
             .unwrap();
-        let health = http(
-            port,
-            &format!(
-                "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-            ),
-        );
-        assert!(health.starts_with("HTTP/1.1 200"), "{health}");
-        Run {
-            stderr: BufReader::new(child.stderr.take().unwrap()),
-            child,
+        let run = Run {
+            server,
+            stderr: lines(stderr),
             port,
             link,
-            tmp,
-            out,
-            _root: root,
-        }
-    }
-
-    fn wait_for(file: &Path) -> Vec<u8> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Ok(bytes) = fs::read(file) {
-                return bytes;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{} never appeared",
-                file.display()
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+            root,
+        };
+        assert!(run.connections_status().starts_with("HTTP/1.1 200"));
+        run
     }
 
     fn entries(dir: &Path) -> Vec<PathBuf> {
@@ -180,81 +288,177 @@ mod launch {
             .collect()
     }
 
-    #[test]
-    fn opens_an_owner_only_redirect_and_removes_it_on_sigterm() {
-        let mut run = start(
-            Some(r#"printf '%s\n' "$@" > "$OUT/args.part" && mv "$OUT/args.part" "$OUT/args""#),
-            &[],
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    const RECORD: &str =
+        r#"printf '%s\n' "$@" > "$OUT/args.part" && mv "$OUT/args.part" "$OUT/args""#;
+
+    /// Waits for the browser's arguments and returns the redirect file they name.
+    fn redirect(run: &Run) -> PathBuf {
+        let args = until(
+            || fs::read_to_string(run.path("out/args")).ok(),
+            "the browser",
         );
-        let token = run.link.split_once("#token=").unwrap().1.to_owned();
-        let args = String::from_utf8(wait_for(&run.out.join("args"))).unwrap();
-        let file = PathBuf::from(args.strip_suffix('\n').unwrap());
-        assert!(!args.contains(&token), "{args}");
-        assert_eq!(
-            file.file_name().unwrap(),
-            "open.html",
-            "one argument: {args}"
-        );
+        assert!(!args.contains(run.token()), "{args}");
+        let args: Vec<_> = args.lines().collect();
+        assert_eq!(args.len(), 2, "{args:?}");
+        assert_eq!(args[0], "--flag one");
+        PathBuf::from(args[1].strip_prefix("file://").unwrap())
+    }
+
+    fn assert_private_redirect(run: &Run, file: &Path) {
+        assert_eq!(file.file_name().unwrap(), "open.html");
         let dir = file.parent().unwrap();
-        assert_eq!(entries(&run.tmp), [dir]);
-        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-        assert_eq!((mode(dir), mode(&file)), (0o700, 0o600));
-        let page = fs::read_to_string(&file).unwrap();
+        assert_eq!((mode(dir), mode(file)), (0o700, 0o600));
+        let page = fs::read_to_string(file).unwrap();
         assert!(
             page.contains(&format!("content=\"0;url={}\"", run.link)),
             "{page}"
         );
-
-        let killed = Command::new("kill")
-            .args(["-TERM", &run.child.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(killed.success());
-        assert!(run.child.wait().unwrap().success());
-        assert!(entries(&run.tmp).is_empty());
     }
 
     #[test]
-    fn a_failed_launch_keeps_the_printed_link_and_the_server() {
-        for (opener, reason) in [
-            (Some("exit 3"), "(opener exit status: 3)"),
-            (None, "No such file"),
-        ] {
-            let mut run = start(opener, &[]);
-            let (sender, lines) = mpsc::channel();
-            let mut stderr = run.stderr;
-            thread::spawn(move || {
-                let mut line = String::new();
-                let _ = stderr.read_line(&mut line);
-                let _ = sender.send(line);
+    fn opens_the_http_handler_and_keeps_it_running_after_ctrl_c() {
+        let browser = format!("{RECORD}\necho $$ > \"$OUT/pid\"\nexec sleep 30");
+        let mut run = start(Setup {
+            browser: &browser,
+            ..SETUP
+        });
+        let file = redirect(&run);
+        assert_eq!(entries(&run.path("tmp")), [file.parent().unwrap()]);
+        assert_private_redirect(&run, &file);
+        assert!(!run.path("out/editor").exists() && !run.path("out/xdg-open").exists());
+
+        // Ctrl+C in a terminal signals the whole foreground process group.
+        let pid = until(|| fs::read_to_string(run.path("out/pid")).ok(), "the pid");
+        let group = format!("-{}", run.server.0.id());
+        assert!(
+            Command::new("kill")
+                .args(["-INT", "--", &group])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(run.exited());
+        assert!(entries(&run.path("tmp")).is_empty());
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap();
+        let _ = Command::new("kill").arg(pid.trim()).status();
+        assert!(alive.success(), "Ctrl+C also stopped the browser");
+    }
+
+    #[test]
+    fn a_snap_browser_gets_the_redirect_in_its_own_directory() {
+        let run = start(Setup {
+            browser: RECORD,
+            entry: "X-SnapInstanceName=fakesnap\n",
+            ..SETUP
+        });
+        let file = redirect(&run);
+        let common = run.path("home/snap/fakesnap/common");
+        assert_eq!(file.parent().unwrap().parent().unwrap(), common);
+        assert_eq!(mode(&common), 0o700);
+        assert_private_redirect(&run, &file);
+        assert!(entries(&run.path("tmp")).is_empty());
+    }
+
+    #[test]
+    fn a_stalled_request_cannot_keep_the_server_or_its_redirect() {
+        use std::{io::Write, net::TcpStream};
+        let mut run = start(Setup {
+            browser: RECORD,
+            ..SETUP
+        });
+        redirect(&run);
+        let mut stalled = TcpStream::connect(("127.0.0.1", run.port)).unwrap();
+        stalled.write_all(b"GET /api/health HTTP/1.1\r\n").unwrap();
+        thread::sleep(Duration::from_millis(200));
+        run.signal("-TERM");
+        assert!(run.exited());
+        assert!(entries(&run.path("tmp")).is_empty());
+    }
+
+    #[test]
+    fn stops_cleanly_on_term_and_hangup_unless_hangup_is_ignored() {
+        for signal in ["-TERM", "-HUP"] {
+            let mut run = start(Setup {
+                browser: RECORD,
+                ..SETUP
             });
-            let line = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+            redirect(&run);
+            run.signal(signal);
+            assert!(run.exited(), "{signal}");
+            assert!(entries(&run.path("tmp")).is_empty(), "{signal}");
+        }
+        let mut run = start(Setup {
+            browser: RECORD,
+            prelude: "trap '' HUP",
+            ..SETUP
+        });
+        redirect(&run);
+        run.signal("-HUP");
+        thread::sleep(Duration::from_millis(300));
+        assert!(run.connections_status().starts_with("HTTP/1.1 200"));
+        run.signal("-TERM");
+        assert!(run.exited());
+        assert!(entries(&run.path("tmp")).is_empty());
+    }
+
+    #[test]
+    fn a_failed_launch_removes_the_redirect_and_keeps_the_server() {
+        let cases = [
+            (
+                Setup {
+                    browser: "exit 3",
+                    ..SETUP
+                },
+                "launch ended with exit status: 3",
+            ),
+            (
+                Setup {
+                    browser: "#!/nonexistent/interpreter",
+                    ..SETUP
+                },
+                "cannot start the browser",
+            ),
+            (
+                Setup {
+                    http_handler: false,
+                    ..SETUP
+                },
+                "no default web browser is set",
+            ),
+        ];
+        for (setup, reason) in cases {
+            let run = start(setup);
+            let line = run.stderr.recv_timeout(DEADLINE).expect("a launch error");
             assert!(
-                line.contains("could not open a browser") && line.contains(reason),
+                line.contains("could not open the browser") && line.contains(reason),
                 "{line}"
             );
-            let token = run.link.split_once("#token=").unwrap().1;
-            let port = run.port;
-            let list = http(
-                port,
-                &format!(
-                    "GET /api/connections HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
-                ),
+            until(
+                || entries(&run.path("tmp")).is_empty().then_some(()),
+                "the cleanup",
             );
-            assert!(list.starts_with("HTTP/1.1 200"), "{list}");
-            run.child.kill().unwrap();
-            run.child.wait().unwrap();
+            assert!(run.connections_status().starts_with("HTTP/1.1 200"));
+            assert!(!run.path("out/editor").exists() && !run.path("out/xdg-open").exists());
         }
     }
 
     #[test]
-    fn no_open_writes_no_redirect_and_runs_no_opener() {
-        let mut run = start(Some(r#"touch "$OUT/opened""#), &["--no-open"]);
-        // The redirect is written before the server accepts requests, which `start` waited for.
-        assert!(entries(&run.tmp).is_empty());
+    fn no_open_writes_no_redirect_and_runs_no_browser() {
+        let run = start(Setup {
+            browser: RECORD,
+            args: &["--no-open"],
+            ..SETUP
+        });
+        // A launch writes its file within milliseconds of the Open: line.
         thread::sleep(Duration::from_millis(300));
-        assert!(entries(&run.out).is_empty());
-        run.child.kill().unwrap();
-        run.child.wait().unwrap();
+        assert!(entries(&run.path("tmp")).is_empty());
+        assert!(entries(&run.path("out")).is_empty());
     }
 }
