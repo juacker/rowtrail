@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn rejects_a_directory_other_users_can_open_or_replace() {
-        let cases: [(usize, &str, &str); 7] = [
+        let cases: [(usize, &str, &str); 9] = [
             // Users may read the directory itself, or what is created inside it.
             (0, "(A;OICIIO;FR;;;BU)", "Temp is accessible"),
             (
@@ -270,6 +270,8 @@ mod tests {
             (2, "(A;OICI;0x1301bf;;;AU)", "AppData is accessible"),
             (4, "(A;;DT;;;BU)", r"C:\Users is accessible"),
             (4, "(A;;WD;;;WD)", r"C:\Users is accessible"),
+            (4, "(A;;WO;;;BU)", r"C:\Users is accessible"),
+            (4, "(A;;GA;;;BU)", r"C:\Users is accessible"),
             (
                 5,
                 "(A;;0x1301bf;;;S-1-5-21-1-2-3-1002)",
