@@ -16,9 +16,15 @@ cleanup() {
 trap cleanup EXIT
 cd "$work"
 tar -xzf "$package/$archive"
+test -s notices/web.md
+test -s notices/rust-dependencies.txt
+test -s notices/rust-standard-library.html
 ./rowtrail --version
 getconf GNU_LIBC_VERSION
-readelf --wide --version-info rowtrail
+LC_ALL=C readelf --file-header rowtrail | grep -F 'Advanced Micro Devices X86-64'
+glibc_max=$(LC_ALL=C readelf --wide --version-info rowtrail | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+printf 'Highest referenced glibc version: %s\n' "$glibc_max"
+printf '%s\n' "$glibc_max" GLIBC_2.39 | sort -VC
 readelf --dynamic rowtrail
 ./rowtrail --no-open >server.log &
 server=$!

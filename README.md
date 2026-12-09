@@ -4,7 +4,7 @@
 
 ## Download for Linux
 
-For an x86_64 Linux desktop with glibc, check the **Assets** list on [GitHub Releases](https://github.com/juacker/rowtrail/releases). When a release includes the Linux binary, download `rowtrail-linux-x86_64.tar.gz` and `rowtrail-linux-x86_64.tar.gz.sha256` into the same empty directory. The package targets Ubuntu 24.04 (glibc 2.39). It includes the web UI and runs without Rust or Node.js.
+For an x86_64 Linux desktop with glibc, check the **Assets** list on [GitHub Releases](https://github.com/juacker/rowtrail/releases). When a release includes the Linux binary, download `rowtrail-linux-x86_64.tar.gz` and `rowtrail-linux-x86_64.tar.gz.sha256` into the same empty directory. The build and smoke test use Ubuntu 24.04 (glibc 2.39). It includes the web UI and runs without Rust or Node.js.
 
 From the download directory, verify the archive, extract it, and start Rowtrail:
 
@@ -14,7 +14,7 @@ tar -xzf rowtrail-linux-x86_64.tar.gz &&
 ./rowtrail
 ```
 
-Keep the terminal open while exploring. If your browser does not open, paste the complete session link printed in the terminal into your browser. Press **Ctrl+C** to stop Rowtrail.
+Keep the terminal open while exploring. If your browser does not open, paste the complete session link printed in the terminal into your browser. Keep the link private because it grants access to the running session. Press **Ctrl+C** to stop Rowtrail.
 
 ## Install from source on Linux
 
