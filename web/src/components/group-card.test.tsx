@@ -21,7 +21,7 @@ function node(patch: Partial<Group>): GroupNode {
 }
 
 function renderGroup(patch: Partial<Group> = {}, open: boolean[] = []) {
-  const actions: GroupCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), more: vi.fn(), open: vi.fn() };
+  const actions: GroupCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), focus: vi.fn(), more: vi.fn(), open: vi.fn() };
   const view = render(<GroupCard node={node(patch)} index={index} open={open} full selected={false} actions={actions} />);
   return { actions, rerender: (next: Partial<Group>) => view.rerender(<GroupCard node={node(next)} index={index} open={open} full selected={false} actions={actions} />) };
 }
@@ -65,4 +65,13 @@ it('shows a page failure and keeps the load control for a retry', () => {
   renderGroup({ status: 'error', error: 'timeout', rows: [] });
   expect(screen.getByRole('alert').textContent).toBe('Could not load rows. timeout');
   expect(screen.getByRole('button', { name: 'Load 25 more' })).toBeDefined();
+});
+
+it('focuses the group neighborhood, telling a pointer click from a key', async () => {
+  const user = userEvent.setup();
+  const { actions } = renderGroup();
+  await user.click(screen.getByRole('button', { name: 'Focus neighborhood' }));
+  expect(actions.focus).toHaveBeenLastCalledWith(true);
+  await user.keyboard('{Enter}');
+  expect(actions.focus).toHaveBeenLastCalledWith(false);
 });

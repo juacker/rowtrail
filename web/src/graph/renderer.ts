@@ -3,7 +3,7 @@ import { NodePointProgram } from 'sigma/rendering';
 import type { CameraState } from 'sigma/types';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
 import { cardRatio, focusRatio } from './focus-ratio';
-import { chipSpacing } from './card-tier';
+import { cardBudget, chipSpacing } from './card-tier';
 import { minimumSpacing, type GraphStore, type Point, type RelationEdge, type CanvasNode } from './store';
 
 // A constant frame keeps Sigma from rescaling existing nodes after each insertion.
@@ -12,6 +12,11 @@ const normalize = createNormalizationFunction(frame);
 const duration = 320;
 const revealMargin = 8;
 interface Target { x: number; y: number; ratio: number }
+/**
+ * A card's on-screen extent in pixels from its node: `left` and `top` are negative when it reaches past the node, and
+ * `title` is where its title ends.
+ */
+export interface CardBox { left: number; right: number; top: number; bottom: number; title: number }
 
 /** How far a span must shift to fit between `min` and `max`; a span too long to fit aligns its start. */
 function overflow(start: number, end: number, min: number, max: number) {
@@ -19,7 +24,8 @@ function overflow(start: number, end: number, min: number, max: number) {
   return end > max ? end - max : 0;
 }
 
-export function mountGraph(container: HTMLElement, store: GraphStore) {
+/** `covered` gives the area of controls laid over the canvas, which a revealed control must clear. */
+export function mountGraph(container: HTMLElement, store: GraphStore, covered: () => DOMRect | null = () => null) {
   const { graph } = store;
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const renderer = new Sigma<CanvasNode, RelationEdge>(graph, container, {
@@ -117,16 +123,74 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
       left = Math.min(left, x); right = Math.max(right, x);
       bottom = Math.min(bottom, y); top = Math.max(top, y);
     }
-    let ratio = event.preserveZoom ? camera.ratio : event.nodes.length === 1 ? focusRatio(camera.ratio)
-      : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15);
-    // On-screen spacing shrinks in proportion as the ratio grows.
-    if (event.keepCards) ratio = Math.min(ratio, Math.max(camera.ratio, camera.ratio * spacing(camera.getState()) / chipSpacing));
+    const cards = event.command && !event.showCard ? frameCards(event.nodes) : null;
+    let ratio = cards?.ratio ?? (event.preserveZoom ? camera.ratio : event.nodes.length === 1 ? focusRatio(camera.ratio)
+      : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15));
+    // On-screen spacing shrinks in proportion as the ratio grows. A command from the keyboard keeps full cards, so the
+    // control that ran it stays.
+    if (event.keepCards) ratio = Math.min(ratio, event.command ? cardLimit() : Math.max(camera.ratio, camera.ratio * spacing(camera.getState()) / chipSpacing));
     if (event.showCard) ratio = Math.min(ratio, cardLimit());
-    const target = { x: (left + right) / 2, y: (bottom + top) / 2, ratio };
+    const target = { ...(cards ?? { x: (left + right) / 2, y: (bottom + top) / 2 }), ratio };
     cardTarget = event.showCard ? target : null;
     animate(target, motion.matches ? 1 : duration, event.keepCards === true, event.showCard === true);
   });
 
+  // Where each card shows, as the card layer measures it; cards it has not shown are taken to be as large as any it has.
+  let cardBox: (id: string) => CardBox | undefined = () => undefined;
+  /**
+   * A camera that shows the cards in full between the canvas edges and below the overlaid controls: the closest one, no
+   * nearer than ratio 1, that shows them whole, or else the farthest one that still shows full cards, with every title
+   * whole and the cards' tops at the top. Null when even the titles have no room there, or the cards were never measured.
+   * Cards keep their size on screen as the camera zooms, so only the distances between their nodes scale.
+   */
+  function frameCards(ids: string[]): Target | null {
+    const measured = ids.map(cardBox);
+    const known = measured.filter(box => box !== undefined);
+    if (!known.length || ids.length > cardBudget) return null;
+    const largest = { left: Math.min(...known.map(b => b.left)), right: Math.max(...known.map(b => b.right)),
+      top: Math.min(...known.map(b => b.top)), bottom: Math.max(...known.map(b => b.bottom)), title: Math.max(...known.map(b => b.title)) };
+    const limit = cardLimit();
+    const { width, height } = renderer.getDimensions();
+    const cover = covered(), bounds = container.getBoundingClientRect();
+    const inset = Math.max(0, cover === null ? 0 : cover.bottom - bounds.top) + revealMargin;
+    // Pixels per framed graph unit at ratio 1, which a ratio divides.
+    const state = { ...camera.getState(), ratio: 1 };
+    const at = (x: number, y: number) => renderer.framedGraphToViewport({ x, y }, { cameraState: state });
+    const origin = at(0, 0), unitX = at(1, 0).x - origin.x, unitY = at(0, 1).y - origin.y;
+    const points = ids.map((id, i) => ({ ...normalize(graph.getNodeAttribute(id, 'target')), box: measured[i] ?? largest }));
+    // The cards' extent on screen at 1 / `scale`, relative to the framed origin, down to their bottoms or their titles.
+    const extent = (scale: number, whole: boolean) => {
+      let l = Infinity, r = -Infinity, t = Infinity, b = -Infinity;
+      for (const { x, y, box } of points) {
+        l = Math.min(l, x * unitX * scale + box.left); r = Math.max(r, x * unitX * scale + box.right);
+        t = Math.min(t, y * unitY * scale + box.top); b = Math.max(b, y * unitY * scale + (whole ? box.bottom : box.title));
+      }
+      return { l, r, t, b };
+    };
+    const fits = (scale: number, whole: boolean) => {
+      const e = extent(scale, whole);
+      return e.r - e.l <= width - 2 * revealMargin && e.b - e.t <= height - inset - revealMargin;
+    };
+    const target = (scale: number, top: (e: ReturnType<typeof extent>) => number) => {
+      const e = extent(scale, true);
+      return { x: (e.l + e.r) / 2 / (unitX * scale), y: top(e) / (unitY * scale), ratio: 1 / scale };
+    };
+    // The extent is convex in the scale, so the scales that fit, from the least that shows full cards, form one range.
+    // A camera nearer than ratio 1 only where full cards need it.
+    let low = 1 / limit, high = Math.max(1, low);
+    if (!fits(low, true)) {
+      if (!fits(low, false)) return null;
+      // The tops at the top of the free area, so as much of each card shows below its title as can.
+      return target(low, e => e.t - inset + height / 2);
+    }
+    if (fits(high, true)) low = high;
+    for (let i = 0; i < 30 && high - low > 1e-6; i++) {
+      const mid = (low + high) / 2;
+      if (fits(mid, true)) low = mid; else high = mid;
+    }
+    // Centred in the free area, which the controls shift down.
+    return target(low, e => (e.t + e.b) / 2 - (inset - revealMargin) / 2);
+  }
   /** The largest ratio that shows full cards. */
   function cardLimit() {
     // Sigma refreshes its projection and normalisation only when it renders a non-empty graph, and
@@ -200,12 +264,17 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   }
   if (store.selected) store.focus(store.selected, { showCard: store.selectedAsCard });
   function deferFraming(focused: () => boolean) { cardFocused = focused; }
+  function measureCards(measure: (id: string) => CardBox | undefined) { cardBox = measure; }
 
   /** Pans just enough to bring a rectangle on screen, such as a focused control of a card that hangs past the edge. */
   function reveal(rect: DOMRect) {
     const bounds = container.getBoundingClientRect();
     const dx = overflow(rect.left, rect.right, bounds.left + revealMargin, bounds.right - revealMargin);
-    const dy = overflow(rect.top, rect.bottom, bounds.top + revealMargin, bounds.bottom - revealMargin);
+    // Panning by dx moves the control the other way; if it then sits below the overlaid controls, it must clear them.
+    const cover = covered();
+    const under = cover !== null && rect.left - dx < cover.right && rect.right - dx > cover.left;
+    const top = (under ? Math.max(bounds.top, cover.bottom) : bounds.top) + revealMargin;
+    const dy = overflow(rect.top, rect.bottom, top, bounds.bottom - revealMargin);
     if (dx === 0 && dy === 0) return;
     const { width, height } = renderer.getDimensions();
     // Instant, like native focus scrolling; an animation would also overwrite any camera move made while it runs.
@@ -213,7 +282,9 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
   }
   const idle = () => !renderer.getCamera().isAnimated() && moving.size === 0;
   if (import.meta.env.MODE === 'development' && import.meta.env.VITE_MOCK === '1') Object.assign(window, { graphView: { idle, camera: () => renderer.getCamera(), nodes: () => graph.order,
-    selected: () => store.selected === null ? null : graph.getNodeAttribute(store.selected, 'label') } });
+    selected: () => store.selected === null ? null : graph.getNodeAttribute(store.selected, 'label'),
+    // Each node's label, graph position and point in the canvas, where its dot or card title is drawn.
+    plotted: () => graph.mapNodes((_, node) => ({ label: node.label, graph: { x: node.x, y: node.y }, view: renderer.graphToViewport(node) })) } });
   let alive = true;
   let stopStress: (() => void) | undefined;
   let probeOnly = false;
@@ -237,5 +308,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore) {
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, reveal, deferFraming, spacing, keyboard, destination, rescale };
+  return { renderer, moving, dispose, probeOnly, reveal, deferFraming, measureCards, spacing, keyboard, destination, rescale };
 }

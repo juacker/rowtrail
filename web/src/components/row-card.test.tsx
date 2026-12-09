@@ -24,7 +24,7 @@ function node(patch: Partial<RowNode> = {}): RowNode {
 }
 
 function renderCard(patch: Partial<RowNode> = {}, selected = false) {
-  const actions: RowCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() };
+  const actions: RowCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), focus: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() };
   render(<RowCard node={node(patch)} entity={entity} index={index} full selected={selected} actions={actions} />);
   return actions;
 }
@@ -114,7 +114,7 @@ it('shows loading, then a retry after a failed relation load, and an open failur
 
 it('keeps keyboard focus on Retry while it reloads and fails again, then hands it to the title', async () => {
   const user = userEvent.setup();
-  const actions: RowCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() };
+  const actions: RowCardActions = { select: vi.fn(), toggle: vi.fn(), close: vi.fn(), focus: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() };
   const card = (relations: RowNode['relations']) => <RowCard node={node({ relations })} entity={entity} index={index} full selected actions={actions} />;
   const { rerender } = render(card({ status: 'error', message: 'boom' }));
   const retry = screen.getByRole('button', { name: 'Retry' });
@@ -135,6 +135,16 @@ it('keeps keyboard focus on Retry while it reloads and fails again, then hands i
 
 it('offers no relations for a row without a key', () => {
   render(<RowCard node={node({ row: { entity: 'one', label: 'Example', key: null, row: values } })} entity={entity} index={index} full selected
-    actions={{ select: vi.fn(), toggle: vi.fn(), close: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() }} />);
+    actions={{ select: vi.fn(), toggle: vi.fn(), close: vi.fn(), focus: vi.fn(), details: vi.fn(), retryRelations: vi.fn(), open: vi.fn() }} />);
   expect(screen.queryByRole('region', { name: 'Relations' })).toBeNull();
+});
+
+it('focuses the neighborhood of a collapsed card, telling a pointer click from a key', async () => {
+  const user = userEvent.setup();
+  const actions = renderCard({ collapsed: true });
+  expect(screen.getByRole('button', { name: 'Expand' })).toBeDefined();
+  await user.click(screen.getByRole('button', { name: 'Focus neighborhood' }));
+  expect(actions.focus).toHaveBeenLastCalledWith(true);
+  await user.keyboard('{Enter}');
+  expect(actions.focus).toHaveBeenLastCalledWith(false);
 });

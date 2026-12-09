@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 // Mock mode: open relations from cards, page a large relation and one with an unknown count.
 // Waits until the camera and every node have finished moving and the cards have been redrawn: a reveal moves the
 // camera one frame after its card changes and Sigma redraws the next, so the cards must hold still for three frames.
-async function idle(page) {
+export async function idle(page) {
   for (let i = 0; i < 20; i++) {
     await page.waitForFunction(() => globalThis.graphView?.idle());
     const still = await page.evaluate(() => new Promise(done => {
@@ -29,7 +29,7 @@ function near(actual, expected, message) {
 }
 
 // Where the focused control is: inside the canvas, and receiving the pointer there.
-function focusedInView(page) {
+export function focusedInView(page) {
   return page.evaluate(() => {
     const focused = globalThis.document.activeElement;
     const box = focused.getBoundingClientRect();
@@ -1152,9 +1152,13 @@ async function checkRevealFollowsResize(page, url) {
     }, canvas.y + canvas.height - 12 - (box.y + box.height));
     await idle(page);
     if (!pointer) {
+      // The collapsed card's controls, in Tab order from its title.
+      const order = ['Expand', 'Focus neighborhood', 'Close'];
       await row.getByRole('button', { name: '0', exact: true }).focus();
-      await page.keyboard.press('Tab');
-      if (name === 'Close') await page.keyboard.press('Tab');
+      for (const control of order.slice(0, order.indexOf(name) + 1)) {
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => globalThis.document.activeElement?.getAttribute('aria-label') ?? globalThis.document.activeElement?.textContent), control, `${variant}: Tab order`);
+      }
       await idle(page);
     }
     assert.deepEqual(await focusedInView(page), { inside: true, hit: true, label: name }, `${variant}: ${name} before the card grew`);

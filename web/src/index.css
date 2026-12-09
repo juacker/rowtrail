@@ -94,6 +94,12 @@ button:disabled { opacity: 0.5; cursor: default; }
     var(--bg);
 }
 .graph-surface { position: absolute; inset: 0; }
+.graph-frame { position: relative; flex: 1; display: flex; flex-direction: column; }
+/* Over the cards, like a map's controls; a revealed card control clears them. */
+.canvas-tools { position: absolute; top: 8px; left: 8px; z-index: 1; display: flex; gap: 4px; }
+.canvas-tools button { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 2px 8px; color: var(--text); font-size: 12px; }
+.canvas-tools button[aria-disabled=true] { color: var(--muted); }
+.canvas-tools button:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 .graph-hint { position: relative; pointer-events: none; text-align: center; max-width: 24rem; padding: 1rem; }
 
 .banner { margin: 10px; padding: 10px 12px; border-radius: 6px; }

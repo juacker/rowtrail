@@ -2,11 +2,11 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { CameraState } from 'sigma/types';
 import type { Schema } from '../api';
-import type { mountGraph } from '../graph/renderer';
+import type { CardBox, mountGraph } from '../graph/renderer';
 import { cardBudget, cardSpacing, cardTier, chipSpacing, type Tier } from '../graph/card-tier';
 import type { Explorer } from '../graph/explore';
 import { minimumSpacing, type CanvasNode, type GraphStore, type RowNode } from '../graph/store';
-import { createFocusHandoff, type FocusHandoff } from './card-focus';
+import { closeCard, createFocusHandoff, type FocusHandoff } from './card-focus';
 import type { SchemaIndex } from './card-relations';
 import { GroupCard } from './group-card';
 import { RowCard } from './row-card';
@@ -42,6 +42,19 @@ function focusGraphOnRemoval(anchor: HTMLDivElement | null) {
 export function CardLayer({ view, store, schema, explorer }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const handoff = useRef<FocusHandoff | null>(null);
+  // Each full card's extent from its node, kept once it leaves the screen: a card keeps its size on screen at any zoom.
+  const boxes = useRef(new Map<string, CardBox>());
+  function measure(layer: HTMLElement) {
+    for (const anchor of layer.children) {
+      const card = anchor.firstElementChild, title = card?.querySelector('.row-title');
+      if (!(anchor instanceof HTMLElement) || !anchor.dataset.cardId || !card || !title) continue;
+      const at = anchor.getBoundingClientRect(), box = card.getBoundingClientRect();
+      boxes.current.set(anchor.dataset.cardId, { left: box.left - at.left, right: box.right - at.left, top: box.top - at.top,
+        bottom: box.bottom - at.top, title: title.getBoundingClientRect().bottom - at.top });
+    }
+  }
+  /** Brings a focused control into view once the camera move under way settles, unless newer input moves the camera. */
+  const keepInView = useRef<((target: HTMLElement) => void) | null>(null);
   const [snapshot, setSnapshot] = useState<Snapshot>({ tier: 'dot', cards: [] });
   // The snapshot React last committed to the DOM.
   const committed = useRef<Snapshot | null>(null);
@@ -237,12 +250,17 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       if (event.target instanceof Element) observe(event.target);
       if (!camera.isAnimated()) shown = camera.getState();
     };
+    keepInView.current = (target) => { if (!waiting(target)) schedule(focused(target)); };
     layer.addEventListener('wheel', wheel, { passive: false });
     layer.addEventListener('focusin', focusin);
     layer.addEventListener('keydown', keydown);
     renderer.on('resize', keepTier);
     renderer.on('afterRender', draw);
     view.deferFraming(() => keyboardFocus() !== null);
+    view.measureCards((id) => {
+      if (committed.current?.tier === 'card') measure(layer);
+      return store.graph.hasNode(id) ? boxes.current.get(id) : undefined;
+    });
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
@@ -253,26 +271,20 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       renderer.off('resize', keepTier);
       renderer.off('afterRender', draw);
       view.deferFraming(() => false);
+      view.measureCards(() => undefined);
       focus.dispose();
       handoff.current = null;
+      keepInView.current = null;
     };
   }, [store, view]);
   useLayoutEffect(() => {
     committed.current = snapshot;
+    if (snapshot.tier === 'card' && host.current) measure(host.current);
     handoff.current?.rendered();
   }, [snapshot]);
   function opening(action: (current: () => boolean, follows: () => boolean) => unknown, byPointer: boolean) {
     if (handoff.current) handoff.current.run(action, byPointer);
     else void action(() => true, () => true);
-  }
-  function close(id: string) {
-    const layer = host.current;
-    if (layer?.contains(document.activeElement)) {
-      const next = Array.from(layer.querySelectorAll<HTMLButtonElement>('.row-title'))
-        .find(button => button.closest<HTMLElement>('[data-card-id]')?.dataset.cardId !== id);
-      (next ?? layer.parentElement)?.focus({ preventScroll: true });
-    }
-    store.remove(id);
   }
   const index = useMemo<SchemaIndex>(() => ({
     entities: new Map(schema.entities.map(entity => [entity.id, entity])),
@@ -281,7 +293,13 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
   function cardFor({ id, node, open, selected }: Card) {
     const full = snapshot.tier === 'card';
     const common = {
-      select: () => store.select(id, { preserveZoom: true }), toggle: () => store.toggleCollapsed(id), close: () => close(id),
+      select: () => store.select(id, { preserveZoom: true }), toggle: () => store.toggleCollapsed(id), close: () => { closeCard(store, host.current, id); },
+      // As when opening a relation, a fit from the keyboard keeps a card to focus and the focused control in view.
+      focus: (byPointer: boolean) => {
+        const target = document.activeElement;
+        store.focusNeighborhood(id, byPointer ? {} : { keepCards: true });
+        if (!byPointer && target instanceof HTMLElement) keepInView.current?.(target);
+      },
     };
     if (node.kind === 'group') {
       return <GroupCard node={node} index={index} open={open} full={full} selected={selected} actions={{

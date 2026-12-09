@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { strings } from '../i18n/strings';
+import { shortcutKey } from './keyboard';
 
 interface Props {
   mock: boolean;
@@ -11,18 +12,14 @@ interface Props {
 
 const shortcut = '/';
 
-function isEditable(target: EventTarget | null) {
-  return target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select') !== null);
-}
-
 export function TopBar({ mock, version, searching, disabled, onSearch }: Props) {
   const [q, setQ] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
-      if (event.key !== shortcut || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      if (event.key !== shortcut || !shortcutKey(event)) return;
       const field = input.current;
-      if (!field || field.disabled || isEditable(event.target)) return;
+      if (!field || field.disabled) return;
       event.preventDefault();
       field.focus();
       field.select();

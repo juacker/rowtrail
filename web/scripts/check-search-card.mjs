@@ -20,7 +20,7 @@ async function settle(page) {
 
 // Bright pixels in a screenshot of the node layer alone; the WebGL framebuffer is not readable.
 async function nodePixels(page, nodes) {
-  const style = '.graph-canvas { background: black !important } .graph-surface canvas:not(.sigma-nodes), .graph-hint, .card-layer { visibility: hidden !important }';
+  const style = '.graph-canvas { background: black !important } .graph-surface canvas:not(.sigma-nodes), .graph-hint, .card-layer, .canvas-tools { visibility: hidden !important }';
   const png = await nodes.screenshot({ style });
   return page.evaluate(async (data) => {
     const img = await globalThis.createImageBitmap(await (await globalThis.fetch(`data:image/png;base64,${data}`)).blob());
@@ -137,10 +137,14 @@ export async function checkSearchCard(browser, url) {
       const box = canvas.getBoundingClientRect();
       canvas.dispatchEvent(new globalThis.WheelEvent('wheel', { deltaY: 300, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2, bubbles: true, cancelable: true }));
     };
-    const box = await page.locator('.graph-surface canvas.sigma-mouse').boundingBox();
-    // A blank spot near the canvas corner, away from the centred card.
-    const blank = { x: box.x + 30, y: box.y + 30 };
-    assert.equal(await page.evaluate(({ x, y }) => globalThis.document.elementFromPoint(x, y)?.classList.contains('sigma-mouse'), blank), true, `${name}: the gesture point is not blank canvas`);
+    // A blank spot near the canvas corner, away from the centred card and just below the controls in that corner.
+    const blankPoint = async () => {
+      const [box, tools] = await Promise.all(['.graph-surface canvas.sigma-mouse', '.canvas-tools'].map(selector => page.locator(selector).boundingBox()));
+      const point = { x: box.x + 30, y: tools.y + tools.height + 8 };
+      assert.equal(await page.evaluate(({ x, y }) => globalThis.document.elementFromPoint(x, y)?.classList.contains('sigma-mouse'), point), true, `${name}: the gesture point is not blank canvas`);
+      return point;
+    };
+    let blank = await blankPoint();
     const camera = () => page.evaluate(() => globalThis.document.querySelector('article[data-selected=true]')?.getBoundingClientRect().toJSON() ?? null);
     const before = await camera();
     if (input === 'wheel settled') {
@@ -181,6 +185,8 @@ export async function checkSearchCard(browser, url) {
       await page.setViewportSize(to);
       // Real time for the resize observer, which the paused clock does not hold back.
       await page.waitForTimeout(500);
+      // The shrink moves the canvas.
+      blank = await blankPoint();
       await gesture(() => page.clock.runFor(2000));
       await page.clock.runFor(2000);
       await page.clock.resume();
@@ -265,8 +271,9 @@ export async function checkSearchCard(browser, url) {
     const before = await focused();
     assert.ok(typeof control === 'string' ? before.label === control : control.test(before.label), `${name}: focus is on ${before.label}`);
     assert.deepEqual({ ...before, label: undefined }, { label: undefined, card: true, inside: true, hit: true }, `${name}: before the shrink`);
-    const box = await page.locator('.graph-surface canvas.sigma-mouse').boundingBox();
-    const blank = { x: box.x + 30, y: box.y + 30 };
+    // Near the canvas corner, just below the controls there.
+    const [box, tools] = await Promise.all(['.graph-surface canvas.sigma-mouse', '.canvas-tools'].map(selector => page.locator(selector).boundingBox()));
+    const blank = { x: box.x + 30, y: tools.y + tools.height + 8 };
     if (['click', 'drag', 'tap'].includes(then)) {
       assert.equal(await page.evaluate(({ x, y }) => globalThis.document.elementFromPoint(x, y)?.classList.contains('sigma-mouse'), blank), true, `${name}: the gesture point is not blank canvas`);
     }

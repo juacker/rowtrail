@@ -15,14 +15,28 @@ export function focusTitleOnRemoval(part: HTMLElement | null) {
 }
 
 /**
+ * Closes a card. Focus that goes with it, in the card layer or in the details of the selected row, moves to another
+ * card's title, or to the graph when no other card shows.
+ */
+export function closeCard(store: GraphStore, layer: HTMLElement | null, id: string) {
+  const active = document.activeElement;
+  if (layer?.contains(active) || (id === store.selected && active?.closest('[data-testid=row-details]'))) {
+    const next = Array.from(layer?.querySelectorAll<HTMLButtonElement>('.row-title') ?? [])
+      .find(button => button.closest<HTMLElement>('[data-card-id]')?.dataset.cardId !== id);
+    (next ?? layer?.parentElement)?.focus({ preventScroll: true });
+  }
+  store.remove(id);
+}
+
+/**
  * Keyboard focus follows an action from a card control to the card it selects, such as a relation opening a group
  * card, once that card is rendered: the camera moves to the new card and would leave focus on a control it no longer
  * shows. An action that selects nothing, such as rows opened in place, leaves focus in the opener's card, and `stay`
  * is called to keep that card until the camera settles and then bring its focused control into view. Keys in the
  * opener's card leave the action under way: focus still on the opener follows, and focus moved to another control of
  * the card, as Tab does, stays there and is kept like this. Selecting that card, as Enter on its title does, keeps it
- * too once the action has chosen a card or stays. Pointer or wheel input, a selection of another card, or the user
- * moving focus out of the opener's card cancels the handoff.
+ * too once the action has chosen a card or stays. Pointer or wheel input, a selection of another card, a camera
+ * command such as a fit, or the user moving focus out of the opener's card cancels the handoff.
  */
 export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: (live: () => boolean, done: () => void) => void = () => undefined) {
   /** `moved` records that the user moved focus to another control of the opener's card. */
@@ -50,6 +64,8 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: 
     stay(() => pending === armed, () => { if (pending === armed) pending = null; });
   };
   const unsubscribe = store.subscribe((event) => {
+    // The newest camera move wins: a fit or history step leaves the action to add its rows where they land.
+    if (event.type === 'focus' && event.command) pending = null;
     if (event.type !== 'selection' || !pending) return;
     const chosen = pending.card !== undefined || pending.staying === true;
     if (!chosen && store.selected !== null && store.selected !== pending.source) pending.card = store.selected;

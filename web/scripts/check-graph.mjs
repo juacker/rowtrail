@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { checkCanvasControls } from './check-canvas-controls.mjs';
 import { checkCanvasUnmount } from './check-canvas-unmount.mjs';
 import { checkCardTiers, checkNarrowCard } from './check-card-tiers.mjs';
 import { checkRelations } from './check-relations.mjs';
@@ -37,7 +38,7 @@ try {
   });
   // The framebuffer is discarded after compositing. Sample the Chromium screenshot
   // of just the node layer so labels, rings and the graph background cannot pass.
-  const style = '.graph-canvas { background: black !important } .graph-surface canvas:not(.sigma-nodes), .graph-hint, .card-layer { visibility: hidden !important }';
+  const style = '.graph-canvas { background: black !important } .graph-surface canvas:not(.sigma-nodes), .graph-hint, .card-layer, .canvas-tools { visibility: hidden !important }';
   async function nodePixels() {
     const png = await nodes.screenshot({ style });
     return page.evaluate(async data => {
@@ -92,6 +93,7 @@ try {
   await checkNarrowCard(page, url);
   await checkRelations(page, url, process.env.RELATIONS_SHOTS);
   await checkSearchCard(browser, url);
+  await checkCanvasControls(page, url);
   await checkCanvasUnmount(browser, url);
   assert.deepEqual(errors, []);
   disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });

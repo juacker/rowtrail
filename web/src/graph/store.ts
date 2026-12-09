@@ -39,7 +39,11 @@ export interface RelationEdge { relation: string; kind: RelationKind; color: str
  * frames a search hit so its full card shows.
  */
 export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean; showCard?: boolean }
-type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[] } & FocusOptions);
+/**
+ * `command` marks a camera move the user asked for as such (fit, history, neighbourhood): it supersedes a camera move an
+ * earlier action still has to make, and, unless `showCard`, frames the cards themselves rather than their nodes.
+ */
+type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[]; command?: boolean } & FocusOptions);
 const origin = { x: 0, y: 0 };
 const palette = ['#70abff', '#64d5b1', '#eca46d', '#cc91ee', '#e88da5', '#e4ca72'];
 
@@ -53,6 +57,7 @@ const nodeSize = 8;
 // Graph units per cell for an 8px marker at neighbourhood zoom (camera ratios
 // 1–3). Fit can zoom farther out, so screen-space separation then decreases.
 export const minimumSpacing = nodeSize / 2;
+const historyLimit = 100;
 
 export function relationKey(relation: string, direction: Direction) { return JSON.stringify([relation, direction]); }
 
@@ -80,6 +85,9 @@ export class GraphStore {
   private hits = new WeakMap<SearchHit, string>();
   private placement = new Placement();
   private listeners = new Set<(event: ViewEvent) => void>();
+  /** Cards selected in order, oldest first, and the position of the current one. */
+  private trail: string[] = [];
+  private step = -1;
 
   subscribe = (listener: (event: ViewEvent) => void) => {
     this.listeners.add(listener);
@@ -180,10 +188,49 @@ export class GraphStore {
 
   select(id: string | null, options?: FocusOptions) {
     if (id !== null && !this.graph.hasNode(id)) return;
-    this.selected = id;
-    this.selectedAsCard = id !== null && !!options?.showCard;
-    this.emit({ type: 'selection' });
+    this.choose(id, !!options?.showCard);
     if (id !== null) this.focus(id, options);
+  }
+
+  private choose(id: string | null, asCard = false, record = true) {
+    this.selected = id;
+    this.selectedAsCard = id !== null && asCard;
+    if (id !== null && record && this.trail[this.step] !== id) {
+      this.trail = [...this.trail.slice(Math.max(0, this.step + 2 - historyLimit), this.step + 1), id];
+      this.step = this.trail.length - 1;
+    }
+    this.emit({ type: 'selection' });
+  }
+
+  /** Selects a card and frames it with the cards it is connected to. */
+  focusNeighborhood(id: string, options?: FocusOptions) {
+    if (!this.graph.hasNode(id)) return;
+    this.choose(id);
+    this.emit({ type: 'focus', nodes: [id, ...this.graph.neighbors(id)], ...options, command: true });
+  }
+
+  /**
+   * The selection history step `back` or forward of the current one whose card is still open. With no card selected,
+   * or another one than the current step's, the current step itself counts as back.
+   */
+  private stepTo(back: boolean) {
+    const away = this.selected !== this.trail[this.step];
+    for (let i = back ? this.step - (away ? 0 : 1) : this.step + 1; i >= 0 && i < this.trail.length; i += back ? -1 : 1) {
+      if (this.graph.hasNode(this.trail[i]!)) return i;
+    }
+    return -1;
+  }
+
+  canGo(back: boolean) { return this.stepTo(back) >= 0; }
+
+  /** Selects the previous or next card of the selection history that is still open, and shows it as a full card. */
+  go(back: boolean) {
+    const step = this.stepTo(back);
+    if (step < 0) return;
+    this.step = step;
+    const id = this.trail[step]!;
+    this.choose(id, true, false);
+    this.emit({ type: 'focus', nodes: [id], showCard: true, command: true });
   }
 
   hover(id: string | null) {
@@ -199,7 +246,7 @@ export class GraphStore {
   }
 
   focus(id: string, options?: FocusOptions) { if (this.graph.hasNode(id)) this.emit({ type: 'focus', nodes: [id], ...options }); }
-  fit() { this.emit({ type: 'focus', nodes: this.graph.nodes() }); }
+  fit() { if (this.graph.order > 0) this.emit({ type: 'focus', nodes: this.graph.nodes(), command: true }); }
 
   remove(id: string) {
     if (!this.graph.hasNode(id)) return;
@@ -216,6 +263,8 @@ export class GraphStore {
     this.graph.clear();
     this.version++;
     this.placement = new Placement();
+    this.trail = [];
+    this.step = -1;
     this.hover(null);
     this.select(null);
   }

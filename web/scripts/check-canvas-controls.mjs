@@ -1,0 +1,395 @@
+import assert from 'node:assert/strict';
+import { focusedInView, idle } from './check-relations.mjs';
+
+// Mock mode: canvas management on cards and group cards, from the pointer and from the keyboard.
+
+/** Labels of the cards shown, and of the selected one. */
+function cards(page) {
+  return page.evaluate(() => {
+    const articles = Array.from(globalThis.document.querySelectorAll('.card-layer article'));
+    return { shown: articles.map(el => el.getAttribute('aria-label')).sort(),
+      selected: articles.find(el => el.dataset.selected === 'true')?.getAttribute('aria-label') ?? null };
+  });
+}
+
+/**
+ * Shown cards, or the named ones, whose box is not wholly inside the canvas or that the canvas controls overlap, by
+ * label. A missing named card counts too.
+ */
+function cardsOutside(page, names = null) {
+  return page.evaluate((names) => {
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    const tools = globalThis.document.querySelector('.canvas-tools').getBoundingClientRect();
+    const articles = Array.from(globalThis.document.querySelectorAll('.card-layer article'));
+    const label = el => el.getAttribute('aria-label');
+    const wanted = names ?? articles.map(label);
+    return wanted.filter(name => {
+      const el = articles.find(article => label(article) === name);
+      if (!el) return true;
+      const box = el.getBoundingClientRect();
+      const inside = box.left >= canvas.left && box.right <= canvas.right && box.top >= canvas.top && box.bottom <= canvas.bottom;
+      const covered = box.left < tools.right && box.right > tools.left && box.top < tools.bottom && box.bottom > tools.top;
+      return !inside || covered;
+    });
+  }, names);
+}
+
+/**
+ * Whether the named cards could all show whole, below the canvas controls, at the farthest zoom that still shows full
+ * cards: cards keep their size on screen, while the distances between their nodes scale with the zoom. On-screen grid
+ * spacing is then 252 px, 5% over the 240 px at which cards show. Measured from the cards and plotted nodes shown.
+ */
+function roomAtCardSize(page, names) {
+  return page.evaluate((names) => {
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    const tools = globalThis.document.querySelector('.canvas-tools').getBoundingClientRect();
+    const plotted = globalThis.graphView.plotted();
+    const a = plotted[0], b = plotted.find(({ graph }) => graph.x !== a.graph.x);
+    const spacing = 4 * Math.abs((b.view.x - a.view.x) / (b.graph.x - a.graph.x));
+    const scale = 252 / spacing;
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (const name of names) {
+      const node = plotted.find(({ label }) => label === name);
+      const box = Array.from(globalThis.document.querySelectorAll('.card-layer article')).find(el => el.getAttribute('aria-label') === name).getBoundingClientRect();
+      const x = node.view.x * scale, y = node.view.y * scale;
+      const dx = box.left - canvas.left - node.view.x, dy = box.top - canvas.top - node.view.y;
+      left = Math.min(left, x + dx); right = Math.max(right, x + dx + box.width);
+      top = Math.min(top, y + dy); bottom = Math.max(bottom, y + dy + box.height);
+    }
+    return right - left <= canvas.width && bottom - top <= canvas.height - (tools.bottom - canvas.top);
+  }, names);
+}
+
+/** Card titles, by label, not wholly inside the canvas or under the canvas controls. */
+function titlesOutside(page, names) {
+  return page.evaluate((names) => {
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    const tools = globalThis.document.querySelector('.canvas-tools').getBoundingClientRect();
+    return names.filter((name) => {
+      const title = Array.from(globalThis.document.querySelectorAll('.card-layer .row-title')).find(el => el.closest('article').getAttribute('aria-label') === name);
+      if (!title) return true;
+      const box = title.getBoundingClientRect();
+      const covered = box.left < tools.right && box.right > tools.left && box.top < tools.bottom && box.bottom > tools.top;
+      return covered || box.left < canvas.left || box.right > canvas.right || box.top < canvas.top || box.bottom > canvas.bottom;
+    });
+  }, names);
+}
+
+/** Nodes plotted outside the canvas, by label. */
+function nodesPlottedOutside(page) {
+  return page.evaluate(() => {
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    return globalThis.graphView.plotted().filter(({ view }) => view.x < 0 || view.y < 0 || view.x > canvas.width || view.y > canvas.height)
+      .map(({ label }) => label);
+  });
+}
+
+async function inOwnPage(page, viewport, fn) {
+  const context = await page.context().browser().newContext({ viewport });
+  try {
+    const tab = await context.newPage();
+    tab.setDefaultTimeout(15000);
+    await fn(tab);
+  } finally {
+    await context.close();
+  }
+}
+
+/** Whether each card's action buttons fit inside the card, and the controls inside the window. */
+function actionsFit(page) {
+  return page.evaluate(() => {
+    const inside = (inner, outer) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5;
+    const tools = Array.from(globalThis.document.querySelectorAll('.canvas-tools button'))
+      .every(el => inside(el.getBoundingClientRect(), { left: 0, right: globalThis.innerWidth }));
+    const actions = Array.from(globalThis.document.querySelectorAll('.card-layer .row-actions button'))
+      .every(el => inside(el.getBoundingClientRect(), el.closest('article').getBoundingClientRect()));
+    return { tools, actions };
+  });
+}
+
+async function openMaria(page, url) {
+  await page.goto(url);
+  await page.getByRole('searchbox').fill('maria.garcia@example.com');
+  await page.getByRole('searchbox').press('Enter');
+  await page.getByTestId('search-results').getByRole('region', { name: /^accounts/i }).getByRole('button').first().click();
+  const account = page.getByRole('article', { name: 'maria.garcia@example.com', exact: true });
+  const users = account.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Users/ });
+  // A key, since on a phone the relation can hang below the canvas, where a pointer cannot reach it.
+  await users.focus();
+  await page.keyboard.press('Enter');
+  const maria = page.getByRole('article', { name: 'María García', exact: true });
+  await maria.waitFor();
+  await idle(page);
+  return { account, maria };
+}
+
+export async function checkCanvasControls(page, url) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const tools = page.getByRole('group', { name: 'Graph controls' });
+  const { account, maria } = await openMaria(page, url);
+  assert.deepEqual(await actionsFit(page), { tools: true, actions: true });
+
+  // Opening María's orders adds a group card; collapsing María keeps her connections, so her neighbourhood still
+  // frames the account and the group.
+  await maria.getByRole('button', { name: 'María García', exact: true }).click();
+  const ordersButton = maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Orders/ });
+  await ordersButton.focus();
+  await page.keyboard.press('Enter');
+  const orders = page.getByRole('article', { name: '300 orders', exact: true });
+  await orders.waitFor();
+  await idle(page);
+  await maria.getByRole('button', { name: 'Collapse' }).click();
+  await maria.getByRole('button', { name: 'Expand' }).waitFor();
+  assert.deepEqual(await actionsFit(page), { tools: true, actions: true });
+  // Select María, which centres her title, and zoom in there, pushing her neighbours off the canvas, so the
+  // neighbourhood framing has to bring them back.
+  await maria.getByRole('button', { name: 'María García', exact: true }).click();
+  await idle(page);
+  await page.evaluate(() => { const camera = globalThis.graphView.camera(); camera.setState({ ratio: camera.ratio / 4 }); });
+  await idle(page);
+  const neighbourhood = ['María García', 'maria.garcia@example.com', '300 orders'];
+  assert.notDeepEqual(await cardsOutside(page, neighbourhood), [], 'Zooming in left every card on the canvas');
+  await maria.getByRole('button', { name: 'Focus neighborhood' }).click();
+  await idle(page);
+  assert.equal((await cards(page)).selected, 'María García');
+  // The orders group card is too tall to show whole with the account two cells above it, so the cards are framed by
+  // their titles.
+  assert.equal(await roomAtCardSize(page, neighbourhood), false, 'The neighbourhood had room for whole cards');
+  assert.deepEqual(await titlesOutside(page, neighbourhood), [], 'Titles are clipped or covered after focusing the neighbourhood');
+
+  // From the keyboard, focus stays on a visible, usable control in the group card once the camera settles.
+  await orders.getByRole('button', { name: 'Focus neighborhood' }).focus();
+  await page.keyboard.press('Enter');
+  await idle(page);
+  assert.equal((await cards(page)).selected, '300 orders');
+  const focus = await focusedInView(page);
+  assert.ok(focus.inside && focus.hit, `Keyboard neighbourhood focus lost its control: ${JSON.stringify(focus)}`);
+
+  // History: back to María, back to the account, forward to María.
+  const back = tools.getByRole('button', { name: 'Back' }), forward = tools.getByRole('button', { name: 'Forward' });
+  await back.click();
+  await idle(page);
+  assert.equal((await cards(page)).selected, 'María García');
+  while ((await cards(page)).selected !== 'maria.garcia@example.com') {
+    assert.equal(await back.getAttribute('aria-disabled'), 'false', 'Back ran out before the account card');
+    await back.click();
+    await idle(page);
+  }
+  await forward.click();
+  await idle(page);
+  assert.notEqual((await cards(page)).selected, 'maria.garcia@example.com');
+
+  // F fits every card to the screen.
+  await page.mouse.move(700, 450);
+  await page.mouse.wheel(0, -2400);
+  await idle(page);
+  await page.locator('body').focus();
+  await page.keyboard.press('f');
+  await idle(page);
+  const all = (await cards(page)).shown;
+  assert.equal(all.length, await page.evaluate(() => globalThis.graphView.nodes()));
+  // Whole cards where they have room, otherwise their titles.
+  if (await roomAtCardSize(page, all)) assert.deepEqual(await cardsOutside(page), [], 'Cards are clipped or covered after F');
+  else assert.deepEqual(await titlesOutside(page, all), [], 'Titles are clipped or covered after F');
+
+  // A card title dragged under the controls is brought clear of them when Tab reaches it from the canvas.
+  const first = page.locator('.card-layer .row-title').first();
+  const name = await first.textContent();
+  const [from, under] = await Promise.all([first.boundingBox(), tools.boundingBox()]);
+  const start = await page.evaluate(() => {
+    const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+    for (let y = canvas.bottom - 12; y > canvas.top + 12; y -= 12) {
+      for (let x = canvas.left + 12; x < canvas.right - 12; x += 12) {
+        if (globalThis.document.elementFromPoint(x, y)?.tagName === 'CANVAS') return { x, y };
+      }
+    }
+    return null;
+  });
+  const shift = { x: under.x + 20 - from.x, y: under.y + under.height / 2 - (from.y + from.height / 2) };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(start.x + shift.x * i / 10, start.y + shift.y * i / 10);
+  // Hold still past Sigma's 100 ms drag timeout, so the release adds no inertia.
+  await page.waitForTimeout(250);
+  await page.mouse.up();
+  await idle(page);
+  const hidden = await page.evaluate(() => {
+    const title = globalThis.document.querySelector('.card-layer .row-title').getBoundingClientRect();
+    return globalThis.document.elementFromPoint(title.left + 4, title.top + title.height / 2)?.closest('.canvas-tools') !== null;
+  });
+  assert.ok(hidden, `${name} is not under the canvas controls`);
+  // The press on the canvas focused it, so Tab goes to the first card.
+  assert.equal(await page.evaluate(() => globalThis.document.activeElement?.dataset.testid), 'graph-canvas');
+  await page.keyboard.press('Tab');
+  await idle(page);
+  const revealed = await focusedInView(page);
+  assert.deepEqual(revealed, { inside: true, hit: true, label: name }, 'Tab left the card title under the canvas controls');
+
+  await page.keyboard.press('f');
+  await idle(page);
+
+  // Delete closes the card holding focus and hands focus to another card's title.
+  await maria.getByRole('button', { name: 'María García', exact: true }).focus();
+  await page.keyboard.press('Delete');
+  await idle(page);
+  assert.ok(!(await cards(page)).shown.includes('María García'));
+  assert.equal(await page.evaluate(() => globalThis.document.activeElement?.className), 'row-title');
+  // Escape clears the selection and returns the details panel to the results.
+  await account.getByRole('button', { name: 'maria.garcia@example.com', exact: true }).click();
+  await page.getByTestId('row-details').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('search-results').waitFor();
+  await idle(page);
+  assert.equal((await cards(page)).selected, null);
+
+  // Clear empties the canvas, keeps focus on Clear and ends the history.
+  const clear = tools.getByRole('button', { name: 'Clear' });
+  await clear.click();
+  await page.getByRole('status').filter({ hasText: 'Search a value' }).waitFor();
+  await idle(page);
+  assert.deepEqual((await cards(page)).shown, []);
+  assert.equal(await page.evaluate(() => globalThis.document.activeElement?.textContent), 'Clear');
+  assert.deepEqual(await Promise.all([back, forward, clear].map(button => button.getAttribute('aria-disabled'))), ['true', 'true', 'true']);
+
+  // On a phone the controls and the card actions still fit.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openMaria(page, url);
+  assert.deepEqual(await actionsFit(page), { tools: true, actions: true });
+  // Orders opens a group card at once, so only rows opened in place can arrive after F.
+  await checkFitDuringOpen(page, url, /^Addresses/);
+  await checkDeleteFromDetails(page, url);
+  await checkFitCrowd(page, url);
+  await checkPhone(page, url);
+  console.log('Canvas controls: neighbourhood, history, F, Delete, Escape, Clear and phone framing passed');
+}
+
+// F pressed while a relation opened with Enter from María's card is still loading: the fit is the newest camera move,
+// so the rows that arrive after it stay where they open, and neither the camera nor the selection moves to them. The
+// mock answers on a timer, so the paused page clock holds the response.
+async function checkFitDuringOpen(page, url, relation) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async (tab) => {
+    const { maria } = await openMaria(tab, url);
+    await maria.getByRole('button', { name: 'María García', exact: true }).click();
+    await idle(tab);
+    const opener = maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: relation });
+    await opener.focus();
+    const nodes = await tab.evaluate(() => globalThis.graphView.nodes());
+    await tab.evaluate((nodes) => {
+      // The target of each camera move, and whether one started once the rows were added.
+      const camera = globalThis.graphView.camera();
+      const animate = camera.animate.bind(camera);
+      globalThis.moves = [];
+      globalThis.late = false;
+      camera.animate = (...args) => {
+        globalThis.moves.push(args[0]);
+        if (globalThis.graphView.nodes() > nodes) globalThis.late = true;
+        return animate(...args);
+      };
+    }, nodes);
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    try {
+      await tab.keyboard.press('Enter');
+      assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes, `${relation}: the response was not held`);
+      await tab.keyboard.press('f');
+      await tab.clock.runFor(3000);
+    } finally {
+      await tab.clock.resume();
+    }
+    await idle(tab);
+    const [moves, late, count, selected] = await tab.evaluate(() => [globalThis.moves, globalThis.late, globalThis.graphView.nodes(), globalThis.graphView.selected()]);
+    assert.ok(count > nodes, `${relation}: no rows opened`);
+    assert.equal(late, false, `${relation}: the camera moved to the rows after F`);
+    assert.equal(selected, 'María García', `${relation}: the selection moved to the rows after F`);
+    const fit = moves.at(-1), state = await tab.evaluate(() => globalThis.graphView.camera().getState());
+    assert.ok(Math.abs(state.x - fit.x) < 1e-9 && Math.abs(state.y - fit.y) < 1e-9 && Math.abs(state.ratio - fit.ratio) < 1e-9, `${relation}: the camera is not where F took it`);
+  });
+}
+
+// Delete with focus on "← Results" in the details of a row opened from search closes the card and leaves focus on a card title.
+async function checkDeleteFromDetails(page, url) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async (tab) => {
+    const { account } = await openMaria(tab, url);
+    await account.getByRole('button', { name: 'maria.garcia@example.com', exact: true }).click();
+    const back = tab.getByTestId('row-details').getByRole('button', { name: '← Results' });
+    await back.focus();
+    await tab.keyboard.press('Delete');
+    await idle(tab);
+    assert.equal(await account.count(), 0, 'Delete from the details left the card');
+    const focus = await focusedInView(tab);
+    assert.deepEqual(focus, { inside: true, hit: true, label: 'María García' }, `Delete from the details left focus on ${JSON.stringify(focus)}`);
+  });
+}
+
+// F frames each of María's opened relations in full between the canvas edges and below the controls.
+async function checkFitCrowd(page, url) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async (tab) => {
+    const { maria } = await openMaria(tab, url);
+    const relations = maria.getByRole('region', { name: 'Relations' }).getByRole('button');
+    const select = async () => {
+      await maria.getByRole('button', { name: 'María García', exact: true }).focus();
+      await tab.keyboard.press('Enter');
+      await idle(tab);
+    };
+    await select();
+    await relations.first().waitFor();
+    const count = await relations.count();
+    for (let i = 0; i < count; i++) {
+      await select();
+      await relations.nth(i).focus();
+      await tab.keyboard.press('Enter');
+      await idle(tab);
+    }
+    await tab.locator('body').focus();
+    await tab.keyboard.press('f');
+    await idle(tab);
+    const shown = await cards(tab);
+    assert.ok(shown.shown.length >= 5, `Only ${shown.shown.length} cards opened`);
+    assert.equal(await tab.locator('.card-layer').getAttribute('data-tier'), 'card');
+    assert.equal(shown.shown.length, await tab.evaluate(() => globalThis.graphView.nodes()));
+    assert.equal(await roomAtCardSize(tab, shown.shown), true, 'María\'s relations had no room for whole cards');
+    assert.deepEqual(await cardsOutside(tab), [], 'Cards are clipped or covered after F');
+  });
+}
+
+// On a phone the canvas is too short for a whole card: F plots every node inside the canvas; Back and Forward from
+// there show the selected card in full with its title in reach; the neighbourhood from the keyboard keeps full cards
+// and focus on its control.
+async function checkPhone(page, url) {
+  await inOwnPage(page, { width: 390, height: 844 }, async (tab) => {
+    const { account, maria } = await openMaria(tab, url);
+    await maria.getByRole('button', { name: 'María García', exact: true }).focus();
+    await tab.keyboard.press('Enter');
+    await idle(tab);
+    const tools = tab.getByRole('group', { name: 'Graph controls' });
+    const fit = async () => {
+      await tools.getByRole('button', { name: 'Fit' }).click();
+      await idle(tab);
+      assert.deepEqual(await nodesPlottedOutside(tab), [], 'F left nodes outside the phone canvas');
+    };
+    // Fit shows dots here, so history steps start with no card to show.
+    await fit();
+    assert.equal(await tab.locator('.card-layer').getAttribute('data-tier'), 'dot');
+    for (const [button, name] of [['Back', 'maria.garcia@example.com'], ['Forward', 'María García']]) {
+      await tools.getByRole('button', { name: button }).click();
+      await idle(tab);
+      const card = name === 'María García' ? maria : account;
+      assert.equal(await tab.evaluate(() => globalThis.graphView.selected()), name, `${button} selected another card`);
+      assert.equal(await tab.locator('.card-layer').getAttribute('data-tier'), 'card', `${button} on a phone did not show a full card`);
+      const title = await card.getByRole('button', { name, exact: true }).evaluate((el) => {
+        const canvas = globalThis.document.querySelector('[data-testid=graph-canvas]').getBoundingClientRect();
+        const box = el.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+        return x > canvas.left && x < canvas.right && y > canvas.top && y < canvas.bottom && el.contains(globalThis.document.elementFromPoint(x, y));
+      });
+      assert.ok(title, `${button} on a phone left ${name}'s title out of reach`);
+    }
+    await maria.getByRole('button', { name: 'Focus neighborhood' }).focus();
+    await tab.keyboard.press('Enter');
+    await idle(tab);
+    assert.equal((await cards(tab)).selected, 'María García');
+    const kept = await focusedInView(tab);
+    assert.deepEqual({ ...kept, label: await tab.evaluate(() => globalThis.document.activeElement?.getAttribute('aria-label')) },
+      { inside: true, hit: true, label: 'Focus neighborhood' }, `Keyboard neighbourhood focus on a phone moved focus: ${JSON.stringify(kept)}`);
+    await fit();
+  });
+}
