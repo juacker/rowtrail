@@ -487,6 +487,56 @@ mod launch {
     }
 
     #[test]
+    fn unverifiable_xfce_and_flatpak_handlers_leave_the_printed_link_usable() {
+        let xfce = r#"mkdir -p "$XDG_CONFIG_HOME/xfce4"
+            echo 'WebBrowser=override' > "$XDG_CONFIG_HOME/xfce4/helpers.rc""#;
+        let cases = [
+            (
+                format!("{xfce}\nexport XDG_CURRENT_DESKTOP=XFCE"),
+                "",
+                "Xfce preferred WebBrowser",
+            ),
+            (
+                format!("{xfce}\nexport XDG_CURRENT_DESKTOP=GNOME:XFCE"),
+                "",
+                "Xfce preferred WebBrowser",
+            ),
+            (
+                format!("{xfce}\nunset XDG_CURRENT_DESKTOP\nexport DESKTOP_SESSION=xfce4"),
+                "",
+                "Xfce preferred WebBrowser",
+            ),
+            (
+                format!("{xfce}\nunset XDG_CURRENT_DESKTOP\nexport DISPLAY=:1"),
+                "",
+                "cannot determine the default web browser",
+            ),
+            (
+                String::new(),
+                "X-Flatpak=org.example.Browser\nDBusActivatable=true\n",
+                "Flatpak Documents portal",
+            ),
+        ];
+        for (prelude, entry, reason) in cases {
+            // Any redirect creation attempt would instead fail the private-directory check.
+            let prelude = format!("{prelude}\numask 0477");
+            let run = start(Setup {
+                browser: RECORD,
+                entry,
+                prelude: &prelude,
+                ..SETUP
+            });
+            let line = run.stderr.recv_timeout(DEADLINE).expect("manual fallback");
+            assert!(
+                line.contains(reason) && line.contains("open the link above yourself"),
+                "{line}"
+            );
+            assert!(entries(&run.path("tmp")).is_empty() && entries(&run.path("out")).is_empty());
+            assert!(run.connections_status().starts_with("HTTP/1.1 200"));
+        }
+    }
+
+    #[test]
     fn desktop_activation_preserves_metadata_arguments_and_the_working_directory() {
         let browser = r#"printf '%s\n' "$PWD" "${ROWTRAIL_DEV_TOKEN-unset}" "$@" > "$OUT/seen.part" && mv "$OUT/seen.part" "$OUT/seen""#;
         let prelude = r#"export ROWTRAIL_DEV_TOKEN=test-development-token

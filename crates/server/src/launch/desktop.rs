@@ -20,6 +20,19 @@ const UNAVAILABLE: &str = "cannot determine the default web browser";
 /// current desktop's own facility before handing a browser the private redirect.
 pub fn http_handler() -> Result<PathBuf, String> {
     let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    // Xfce's WebBrowser preference identifies a helper with its own commands.
+    // Even a helper sharing a GIO application's name can launch a different browser.
+    if desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("xfce"))
+        || (desktop.is_empty()
+            && matches!(
+                env::var("DESKTOP_SESSION").as_deref(),
+                Ok("xfce" | "xfce4" | "Xfce Session")
+            ))
+    {
+        return Err("cannot verify the Xfce preferred WebBrowser".into());
+    }
     let desktop = match desktop.as_str() {
         "" if env::var_os("KDE_FULL_SESSION").is_some()
             || env::var_os("KDE_SESSION_VERSION").is_some() =>
@@ -27,13 +40,17 @@ pub fn http_handler() -> Result<PathBuf, String> {
             "KDE"
         }
         "" if env::var_os("LXQT_SESSION_CONFIG").is_some() => "LXQt",
+        // An unlabeled graphical session can still use Xfce's preferred helper.
+        "" if env::var_os("DISPLAY").is_some() || env::var_os("WAYLAND_DISPLAY").is_some() => {
+            return Err(UNAVAILABLE.into());
+        }
         "" => "X-Generic",
         named => named,
     };
     for name in desktop.split(':') {
         let id = match name.to_ascii_lowercase().as_str() {
             "gnome" | "gnome-classic" | "gnome-flashback" | "cinnamon" | "x-cinnamon" | "mate"
-            | "xfce" | "lxde" | "x-generic" => {
+            | "lxde" | "x-generic" => {
                 let output = query("gio", &["mime", HTTP])?;
                 let first = output.lines().next().unwrap_or_default();
                 if first == "No default applications for “x-scheme-handler/http”" {
@@ -166,6 +183,7 @@ pub fn snap_dir(name: &str) -> Result<PathBuf, String> {
 
 pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
     let mut dbus = false;
+    let mut flatpak = false;
     let mut native_launch = false;
     let mut uses_entry_path = false;
     let (mut exec, mut snap) = (None, None);
@@ -177,6 +195,7 @@ pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
         } else if in_entry && let Some((key, value)) = line.split_once('=') {
             match key.trim_end() {
                 "DBusActivatable" => dbus = matches!(value.trim(), "true" | "1"),
+                "X-Flatpak" => flatpak = true,
                 "Path" if !value.trim().is_empty() => native_launch = true,
                 "Exec" => exec = Some(value.trim_start().to_owned()),
                 "X-SnapInstanceName" => snap = Some(value.trim_start().to_owned()),
@@ -185,6 +204,11 @@ pub fn parse(contents: &str, path: &Path) -> Result<Entry, String> {
         }
     }
     if dbus {
+        if flatpak {
+            return Err(
+                "cannot deliver the private file through the Flatpak Documents portal".into(),
+            );
+        }
         // The bus name is the desktop filename without its suffix. gapplication sends
         // Open and reports delivery errors without falling back to the compatibility Exec.
         let app = path
