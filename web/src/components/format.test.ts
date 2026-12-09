@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Semantic } from '../api';
-import { formatValue } from './format';
+import { formatCell, formatValue } from './format';
 
 it.each<[unknown, Semantic | undefined, string, string]>([
   [null, 'email', 'NULL', 'NULL'],
@@ -47,8 +47,34 @@ it('links only http and https URLs and plain email addresses', () => {
 it('shows binary size and preview, labels a truncated preview and copies the returned preview', () => {
   const short = formatValue({ $bytes: 'AAEC', len: 3 }, 'binary');
   expect([short.text, short.note, short.copy, short.preview]).toEqual(['3 bytes', 'AAEC', 'AAEC', undefined]);
-  const long = formatValue({ $bytes: 'QUJD', len: 4096 }, 'binary');
-  expect([long.text, long.note, long.copy, long.preview]).toEqual(['4,096 bytes', 'QUJD (first 64 bytes)', 'QUJD', true]);
+  const preview = `${'A'.repeat(86)}==`;
+  const long = formatValue({ $bytes: preview, len: 4096 }, 'binary');
+  expect([long.text, long.note, long.copy, long.preview]).toEqual(['4,096 bytes', `${preview} (first 64 bytes)`, preview, true]);
+});
+
+it.each([
+  [{ $bytes: 'AA==', len: 1, extra: true }],
+  [{ $bytes: '!!==', len: 1 }],
+  [{ $bytes: 'AR==', len: 1 }],
+  [{ $bytes: 'AAF=', len: 2 }],
+  [{ $bytes: 'AAE=', len: 3 }],
+  [{ $bytes: 'AAAA', len: 4096 }],
+  [{ $bytes: `${'A'.repeat(86)}==`, len: 100.5 }],
+  [{ $bytes: 'AA==', len: '1' }],
+])('formats %j, which the server never emits for binary, as JSON', value => {
+  expect(formatValue(value, 'json')).toEqual({ text: JSON.stringify(value, null, 2), copy: JSON.stringify(value), kind: 'json' });
+  expect(formatCell(value)).toBe(JSON.stringify(value));
+});
+
+it('formats every preview the server can encode as binary', () => {
+  const encode = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
+  const previews = [
+    ...Array.from({ length: 256 }, (_, b) => [b]),
+    ...Array.from({ length: 256 }, (_, b) => [255, b]),
+    ...Array.from({ length: 65 }, (_, n) => Array.from({ length: n }, (_, i) => (i * 37 + n) % 256)),
+  ];
+  for (const bytes of previews) expect(formatValue({ $bytes: encode(bytes), len: bytes.length }, 'binary').kind).toBe('mono');
+  expect(formatValue({ $bytes: encode(Array.from({ length: 64 }, () => 255)), len: 4096 }, 'binary').preview).toBe(true);
 });
 
 it('keeps the raw value for display when formatting changes it', () => {
