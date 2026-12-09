@@ -1,4 +1,5 @@
 /target
+/dist/
 node_modules/
 /web/.env*.local
 /web/dist/

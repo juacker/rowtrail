@@ -17,15 +17,21 @@ trap cleanup EXIT
 cd "$work"
 tar -xzf "$package/$archive"
 test -s notices/web.md
+test -s notices/vite.md
+test -s notices/rolldown.txt
+grep -Fq 'The Apache Software Foundation' notices/sqlparser-*/NOTICE*
 test -s notices/rust-dependencies.txt
 test -s notices/rust-standard-library.html
 ./rowtrail --version
 getconf GNU_LIBC_VERSION
 LC_ALL=C readelf --file-header rowtrail | grep -F 'Advanced Micro Devices X86-64'
-glibc_max=$(LC_ALL=C readelf --wide --version-info rowtrail | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
-printf 'Highest referenced glibc version: %s\n' "$glibc_max"
-printf '%s\n' "$glibc_max" GLIBC_2.39 | sort -VC
+glibc_required=$(LC_ALL=C readelf --wide --version-info rowtrail |
+  sed -nE 's/.*Name: (GLIBC_[0-9.]+) +Flags: none .*/\1/p' | sort -Vu | tail -1)
+: "${glibc_required:?ELF has no required glibc version}"
+printf 'Highest required glibc symbol version: %s\n' "$glibc_required"
+printf '%s\n' "$glibc_required" GLIBC_2.39 | sort -VC
 readelf --dynamic rowtrail
+: >server.log
 ./rowtrail --no-open >server.log &
 server=$!
 for ((i = 0; i < 100; i++)); do

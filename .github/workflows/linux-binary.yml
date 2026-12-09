@@ -10,6 +10,12 @@ on:
       - '.github/scripts/rust-licenses.hbs'
       - 'web/vite.config.ts'
       - 'deny.toml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/**/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'web/package*.json'
+      - 'web/.nvmrc'
 
 permissions:
   contents: read
