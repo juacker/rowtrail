@@ -22,7 +22,9 @@ python3 dev/make_sample.py --verify &&
 ./target/release/rowtrail --connect sqlite://dev/sample.db
 ```
 
-Rowtrail tries to open your default browser. If the page does not load, paste the complete session link from the terminal into your browser. Search for `juan.perez@example.com`, open the matching account and follow **Users** to see the linked user. Press **Ctrl+C** in the terminal to stop Rowtrail.
+On Plasma 6, Sway, Xfce and unrecognized Linux desktops, paste the complete session link from the terminal into your browser. Do the same if your default browser uses a D-Bus-activatable Flatpak desktop entry. On supported desktops Rowtrail tries to open the default HTTP browser automatically. If the page does not load, use the printed link. Keep it private because it grants access to your running session.
+
+Search for `juan.perez@example.com`, open the matching account and follow **Users** to see the linked user. Press **Ctrl+C** in the terminal to stop Rowtrail.
 
 ## Open your own SQLite database
 
@@ -40,6 +42,7 @@ Rowtrail serves the UI on `127.0.0.1`. If the browser does not open, copy the co
 ## First MVP release notes
 
 - This release opens SQLite databases read-only and lets you explore direct relationships. For the sample schema and more values to search, see the [sample guide](dev/README.md).
+- Linux uses the printed session link on Plasma 6, Sway, Xfce and unrecognized desktops, and for D-Bus-activatable Flatpak browser entries. On GNOME, automatic opening requires `gio`. If several desktop files match the browser ID reported by GIO or LXQt, open the printed link manually.
 - In UTF-16LE and UTF-16BE databases, a search result stays visible but cannot be opened if any text component of its selected primary or unique key contains a character above U+FFFF, such as 😀. This prevents opening the wrong row when different stored keys decode to the same text. An alternate integer key does not override the selected key.
 - Reading a column whose declared type contains invalid UTF-8 can cause a read to fail. An existing row may appear missing, or a related page may be empty even when its count is positive.
 
