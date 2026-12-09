@@ -39,12 +39,18 @@ function formatDateTime(value: string, withTime: boolean): string | null {
   const m = dateTimePattern.exec(value);
   if (!m || (m[4] === undefined) === withTime) return null;
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = m.slice(1, 7).map(part => part === undefined ? 0 : Number(part));
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  date.setUTCFullYear(year);
+  // Date.UTC maps years 0-99 to 1900-1999; setUTCFullYear keeps the stored year.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second);
   if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return null;
-  if (!withTime) return dateFormat.format(date);
+  // Intl numbers years by era, so ISO year 0 (1 BC) would print as 1; print the stored year instead.
+  const dateText = year === 0
+    ? dateFormat.formatToParts(date).map(part => part.type === 'year' ? '0' : part.value).join('')
+    : dateFormat.format(date);
+  if (!withTime) return dateText;
   const zone = m[8] === undefined ? '' : m[8] === 'Z' ? ' UTC' : ` ${m[8]}`;
-  return `${dateFormat.format(date)}, ${timeFormat.format(date)}${m[7] ?? ''}${zone}`;
+  return `${dateText}, ${timeFormat.format(date)}${m[7] ?? ''}${zone}`;
 }
 
 // Groups the integer digits of an exact decimal string without rounding or assuming a currency.
