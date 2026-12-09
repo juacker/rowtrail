@@ -68,7 +68,7 @@ pub fn http_handler() -> Result<PathBuf, String> {
         if id.is_empty() {
             return Err(NO_DEFAULT.to_owned());
         }
-        return find(&id).ok_or_else(|| format!("cannot find {id}"));
+        return find(&id);
     }
     Err(UNAVAILABLE.to_owned())
 }
@@ -126,38 +126,57 @@ fn kde_http_handler() -> Result<PathBuf, String> {
         .ok_or_else(|| UNAVAILABLE.to_owned())
 }
 
-/// The entry file for a desktop file ID, searched in the XDG data directories in order.
-pub fn find(id: &str) -> Option<PathBuf> {
+// GIO and qtxdg-mat print an ID, which can correspond to several filenames.
+// A resolver may skip an earlier entry (for example, because of TryExec).
+fn find(id: &str) -> Result<PathBuf, String> {
     if !id.ends_with(".desktop") || id.contains('/') {
-        return None;
+        return Err("invalid desktop file ID".into());
     }
     let home = env::var_os("XDG_DATA_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    let system = env::var("XDG_DATA_DIRS")
-        .ok()
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .ok_or(UNAVAILABLE)?;
+    let system = env::var_os("XDG_DATA_DIRS")
         .filter(|dirs| !dirs.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
-    home.into_iter()
-        .chain(system.split(':').map(PathBuf::from))
-        .find_map(|dir| lookup(&dir.join("applications"), id))
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut found = None;
+    for dir in std::iter::once(home).chain(env::split_paths(&system)) {
+        if !dir.is_absolute() {
+            return Err(UNAVAILABLE.into());
+        }
+        lookup(&dir.join("applications"), id, &mut found)?;
+    }
+    found.ok_or_else(|| format!("cannot find {id}"))
 }
 
 /// A desktop file ID is the entry's path below `applications`, with `/` replaced by `-`.
-fn lookup(dir: &Path, id: &str) -> Option<PathBuf> {
-    let path = dir.join(id);
-    if path.is_file() {
-        return Some(path);
+fn lookup(dir: &Path, id: &str, found: &mut Option<PathBuf>) -> Result<(), String> {
+    fn metadata(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+        match std::fs::metadata(path) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("cannot inspect {}: {e}", path.display())),
+        }
     }
-    id.match_indices('-').find_map(|(at, _)| {
+    let path = dir.join(id);
+    if metadata(&path)?.is_some_and(|m| m.is_file()) {
+        if found.as_ref().is_some_and(|other| other != &path) {
+            return Err("multiple files match the selected desktop ID".into());
+        }
+        *found = Some(path);
+    }
+    for (at, _) in id.match_indices('-') {
         let name = &id[..at];
         if matches!(name, "" | "." | "..") {
-            return None;
+            continue;
         }
         let sub = dir.join(name);
-        sub.is_dir().then(|| lookup(&sub, &id[at + 1..])).flatten()
-    })
+        if metadata(&sub)?.is_some_and(|m| m.is_dir()) {
+            lookup(&sub, &id[at + 1..], found)?;
+        }
+    }
+    Ok(())
 }
 
 /// A private-data directory that the snap can read, created if missing: snaps get a private
@@ -525,19 +544,29 @@ Exec = "/opt/My Browser/run" "a\\\\b" "q\\"t" "" 100%% --url=%U%f
         ] {
             std::fs::write(apps.join(file), "").unwrap();
         }
+        let select = |id| {
+            let mut found = None;
+            lookup(&apps, id, &mut found)?;
+            Ok::<_, String>(found)
+        };
         assert_eq!(
-            lookup(&apps, "vendor-sub-web.desktop"),
+            select("vendor-sub-web.desktop").unwrap(),
             Some(apps.join("vendor/sub/web.desktop"))
         );
-        assert_eq!(lookup(&apps, "top.desktop"), Some(apps.join("top.desktop")));
-        assert_eq!(lookup(&apps, "vendor-missing.desktop"), None);
-        assert_eq!(lookup(&apps, "..-outside.desktop"), None);
+        assert_eq!(
+            select("top.desktop").unwrap(),
+            Some(apps.join("top.desktop"))
+        );
+        assert_eq!(select("vendor-missing.desktop").unwrap(), None);
+        assert_eq!(select("..-outside.desktop").unwrap(), None);
+        std::fs::write(apps.join("vendor/sub-web.desktop"), "").unwrap();
+        assert!(select("vendor-sub-web.desktop").is_err());
     }
 
     #[test]
     fn rejects_unsafe_desktop_ids_and_snap_names() {
-        assert_eq!(find("../x.desktop"), None);
-        assert_eq!(find("browser"), None);
+        assert!(find("../x.desktop").is_err());
+        assert!(find("browser").is_err());
         assert!(snap_dir("../x").is_err());
         assert!(snap_dir("").is_err());
     }

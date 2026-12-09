@@ -487,6 +487,33 @@ mod launch {
     }
 
     #[test]
+    fn id_only_resolvers_refuse_duplicate_desktop_files_before_redirect_creation() {
+        let duplicate = r#"mkdir -p "$XDG_DATA_DIRS/applications"
+            cp "$XDG_DATA_HOME/applications/web.desktop" "$XDG_DATA_DIRS/applications/"
+            echo 'TryExec=/nonexistent-rowtrail-test-browser' >> "$XDG_DATA_HOME/applications/web.desktop"
+            umask 0477"#;
+        let lxqt = r#"export XDG_CURRENT_DESKTOP=LXQt
+            printf '#!/bin/sh\necho web.desktop\n' > "$HOME/../bin/qtxdg-mat"
+            chmod +x "$HOME/../bin/qtxdg-mat""#;
+        for resolver in ["", lxqt] {
+            let prelude = format!("{resolver}\n{duplicate}");
+            let run = start(Setup {
+                browser: RECORD,
+                prelude: &prelude,
+                ..SETUP
+            });
+            let line = run.stderr.recv_timeout(DEADLINE).expect("manual fallback");
+            assert!(
+                line.contains("multiple files match")
+                    && line.contains("open the link above yourself"),
+                "{line}"
+            );
+            assert!(entries(&run.path("tmp")).is_empty() && entries(&run.path("out")).is_empty());
+            assert!(run.connections_status().starts_with("HTTP/1.1 200"));
+        }
+    }
+
+    #[test]
     fn unverifiable_xfce_and_flatpak_handlers_leave_the_printed_link_usable() {
         let xfce = r#"mkdir -p "$XDG_CONFIG_HOME/xfce4"
             echo 'WebBrowser=override' > "$XDG_CONFIG_HOME/xfce4/helpers.rc""#;
