@@ -70,12 +70,15 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: 
       generation++;
       cancel();
     }
-    if (event.type !== 'selection' || !pending) return;
+    if (event.type !== 'selection') return;
+    generation++;
+    if (!pending) return;
     const chosen = pending.card !== undefined || pending.staying === true;
     if (!chosen && store.selected !== null && store.selected !== pending.source) pending.card = store.selected;
     else if (chosen && store.selected !== null && store.selected === pending.source) keep(pending);
     else if (pending.card !== store.selected) pending = null;
   });
+  const cameraInput = () => { generation++; cancel(); };
   const inputs = ['pointerdown', 'wheel'] as const;
   for (const type of inputs) document.addEventListener(type, cancel, true);
   document.addEventListener('keydown', key, true);
@@ -127,7 +130,7 @@ export function createFocusHandoff(store: GraphStore, layer: HTMLElement, stay: 
     document.removeEventListener('focusin', focusin, true);
   }
 
-  return { run, rendered, holding, dispose };
+  return { run, rendered, holding, cameraInput, dispose };
 }
 
 export type FocusHandoff = ReturnType<typeof createFocusHandoff>;

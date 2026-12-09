@@ -29,7 +29,13 @@ export function compactNeighborhood(cells: Point[], availableWidth: number, avai
         if (Math.abs(a.x - b.x) * spacing < width + 4) height = Math.min(height, Math.abs(a.y - b.y) * spacing - 4);
       }
     }
-    if (height >= 78) return { width, height: Math.floor(height), spacing };
+    if (height >= 78) return { width, height: Math.floor(height), spacing, outward: false };
+  }
+  // In a short viewport two cards can extend outwards from their nodes into separate columns.
+  const width = 176;
+  if (cells.length === 2 && columns > 0) {
+    const spacing = Math.min(maxSpacing, (availableWidth - 2 * width) / columns, rows ? (availableHeight - 78) / rows : maxSpacing);
+    if (spacing * columns >= 4) return { width, height: Math.floor(availableHeight - rows * spacing), spacing, outward: true };
   }
   return null;
 }

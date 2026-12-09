@@ -59,31 +59,29 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   renderer.on('clickNode', ({ node }) => store.select(node));
   renderer.on('enterNode', ({ node }) => store.hover(node));
   renderer.on('leaveNode', () => store.hover(null));
-  // Sigma pans a drag with camera updates that a running animation overwrites, so a press on the canvas ends a camera
-  // move that a keyboard relation open started (`keepCards`), its fit or the move to the card it selects, replacing it
-  // as any newer animation does, and a drag ends the framing of a search hit's card (`card`); other animations keep
-  // Sigma's behaviour. No pan boundaries are set, so the empty target leaves the camera be.
-  let active: { state: Target; until: number; keyboard: boolean; card: boolean; done: () => void } | null = null;
+  let active: { state: Target; until: number; keyboard: boolean; interruptOnDrag: boolean; done: () => void } | null = null;
   const camera = renderer.getCamera();
-  const hold = () => { if (active?.keyboard) void camera.animate({}, { duration: 1 }); };
+  // Replacing an animation with an empty target cancels its scheduled writes without moving the camera.
+  const interrupt = () => { if (active) void camera.animate({}, { duration: 1 }); };
   // Whether the latest camera input came from the pointer: a press, a wheel, a drag or a pinch on the canvas, but not
   // hovering, or a control clicked or tapped, which may change the canvas size. A keyboard action, Tab moving focus or a
   // key activating a control, hands the camera back; other keys leave it. A pinch or a settled wheel zoom leaves no
   // animation to tell by.
   let pointer = false;
   const point = () => { pointer = true; };
-  const press = () => { pointer = true; hold(); };
+  const press = () => { pointer = true; if (active?.keyboard) interrupt(); };
   const key = (event: KeyboardEvent) => { if (event.key === 'Tab') pointer = false; };
   // A control activated from the keyboard is clicked with no pointer detail.
   const activate = (event: MouseEvent) => { pointer = event.detail > 0; };
+  let onCameraInput = () => {};
   const mouse = renderer.getMouseCaptor(), touch = renderer.getTouchCaptor();
   // Sigma drags only with the primary button, and tracks that drag itself.
-  const drag = () => { if (mouse.isMouseDown) pointer = true; };
+  const pan = () => { point(); cardTarget = null; onCameraInput(); if (active?.interruptOnDrag) interrupt(); };
   mouse.on('mousedown', press);
-  mouse.on('mousemovebody', drag);
+  mouse.on('mousemovebody', () => { if (mouse.isMouseDown) pan(); });
   mouse.on('wheel', point);
   touch.on('touchdown', press);
-  touch.on('touchmove', point);
+  touch.on('touchmove', pan);
   document.addEventListener('keydown', key, true);
   document.addEventListener('click', activate, true);
 
@@ -114,7 +112,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
 
   // The camera framing a search hit's card, until the selection changes or the user zooms or drags the camera.
   let cardTarget: Target | null = null;
-  let compact: { ids: Set<string>; width: number; height: number } | null = null;
+  let compact: { width: number; height: number; left: Map<string, number> } | null = null;
   const compactLayout = () => compact;
   const unsubscribe = store.subscribe((event) => {
     if (event.type !== 'focus') {
@@ -131,7 +129,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     }
     const wasCompact = compact !== null;
     compact = null;
-    const cards = event.command && !event.showCard ? frameCards(event.nodes, !!event.keepCards) : null;
+    const cards = event.command && !event.showCard ? frameCards(event.nodes, !!event.keepCards, !!event.neighborhood) : null;
     let ratio = cards?.ratio ?? (event.preserveZoom ? camera.ratio : event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15));
     // On-screen spacing shrinks in proportion as the ratio grows. A command from the keyboard keeps full cards, so the
@@ -140,21 +138,23 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     if (event.showCard || (wasCompact && event.preserveZoom)) ratio = Math.min(ratio, cardLimit());
     const target = { ...(cards ?? { x: (left + right) / 2, y: (bottom + top) / 2 }), ratio };
     cardTarget = event.showCard ? target : null;
-    animate(target, motion.matches ? 1 : duration, event.keepCards === true, event.showCard === true);
+    animate(target, motion.matches ? 1 : duration, event.keepCards === true, !!(event.command || event.keepCards || event.showCard));
   });
 
   // Where each card shows, as the card layer measures it; cards it has not shown are taken to be as large as any it has.
-  let cardBox: (id: string) => CardBox | undefined = () => undefined;
+  let cardBoxes: () => ReadonlyMap<string, CardBox> = () => new Map();
   /**
    * A camera that shows the cards in full between the canvas edges and below the overlaid controls: the closest one, no
    * nearer than ratio 1, that shows them whole, or else the farthest one that still shows full cards, with every title
    * whole and the cards' tops at the top. Null when even the titles have no room there, or the cards were never measured.
    * Cards keep their size on screen as the camera zooms, so only the distances between their nodes scale.
    */
-  function frameCards(ids: string[], keyboard: boolean): Target | null {
-    const measured = ids.map(cardBox);
+  function frameCards(ids: string[], keyboard: boolean, neighborhood: boolean): Target | null {
+    if (ids.length > cardBudget) return null;
+    const boxes = cardBoxes();
+    const measured = ids.map(id => boxes.get(id));
     const known = measured.filter(box => box !== undefined);
-    if (!known.length || ids.length > cardBudget) return null;
+    if (!known.length) return null;
     const largest = { left: Math.min(...known.map(b => b.left)), right: Math.max(...known.map(b => b.right)),
       top: Math.min(...known.map(b => b.top)), bottom: Math.max(...known.map(b => b.bottom)), title: Math.max(...known.map(b => b.title)) };
     const limit = cardLimit();
@@ -189,7 +189,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     if (!fits(low, true)) {
       // On a short canvas a keyboard neighborhood can keep full controls with a smaller, scrollable card body.
       // Choose a grid spacing that shows the anchors and keeps the cards from covering one another.
-      if (keyboard && ids.length > 1 && ids.every(id => !graph.getNodeAttribute(id, 'collapsed'))) {
+      if (ids.length > 1 && (keyboard || (neighborhood && !fits(low, false)))) {
         const cells = ids.map(id => {
           const { x, y } = graph.getNodeAttribute(id, 'target');
           return { x: x / minimumSpacing, y: y / minimumSpacing };
@@ -197,8 +197,13 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
         const unit = spacing(state);
         const layout = compactNeighborhood(cells, width - 2 * revealMargin, height - inset - revealMargin, unit * low);
         if (layout) {
-          compact = { ids: new Set(ids), ...layout };
-          for (const p of points) p.box = { ...p.box, right: p.box.left + layout.width, bottom: p.box.top + layout.height };
+          const left = new Map<string, number>();
+          for (const [i, p] of points.entries()) {
+            const offset = layout.outward ? (cells[i]!.x < cells[1 - i]!.x ? -layout.width : 0) : -104;
+            left.set(ids[i]!, offset);
+            p.box = { ...p.box, left: offset, right: offset + layout.width, top: -18, bottom: -18 + layout.height };
+          }
+          compact = { left, ...layout };
           return target(layout.spacing / unit, e => (e.t + e.b) / 2 - (inset - revealMargin) / 2);
         }
       }
@@ -241,32 +246,19 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   // does not.
   const release = () => { cardTarget = null; };
   // The captors emit these before animating the zoom.
-  const zoom = () => { compact = null; release(); };
+  const zoom = () => { onCameraInput(); compact = null; release(); };
   mouse.on('wheel', zoom).on('doubleClick', zoom);
   touch.on('doubletap', zoom);
   touch.on('touchmove', () => { if (touch.touchMode > 1) compact = null; });
-  // The captors set isMoving just before a drag, pan or pinch moves the camera. The drag also stops
-  // a framing animation, which would otherwise keep moving the camera back; an empty animation
-  // replaces it without moving the camera. That holds only while cameraPanBoundaries is unset:
-  // with it, Sigma 3.0.3 fills the empty target with the full state and a zero-length animation
-  // can write NaN into the camera.
-  const dragged = () => {
-    if (!mouse.isMoving && !touch.isMoving) return;
-    release();
-    if (!active?.card) return;
-    void camera.animate({}, { duration: 0 });
-  };
-  camera.on('updated', dragged);
-
   /** On-screen distance between neighbouring grid cells for a camera state, at the canvas's current size. */
   function spacing(cameraState: CameraState) {
     return renderer.graphToViewport({ x: minimumSpacing, y: 0 }, { cameraState }).x - renderer.graphToViewport({ x: 0, y: 0 }, { cameraState }).x;
   }
   // Sigma calls an animation's callback when it ends or a newer one replaces it, which ends its ownership.
-  function animate(state: Target, ms: number, keyboard: boolean, card: boolean) {
+  function animate(state: Target, ms: number, keyboard: boolean, interruptOnDrag: boolean) {
     const done = () => { if (active?.done === done) active = null; };
     renderer.getCamera().animate(state, { duration: ms, easing: 'cubicOut' }, done);
-    active = { state, until: Date.now() + ms, keyboard, card, done };
+    active = { state, until: Date.now() + ms, keyboard, interruptOnDrag, done };
   }
   /** Whether the keyboard has the camera: not after pointer input, nor during a camera move the app did not start. */
   function keyboard() {
@@ -284,12 +276,13 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     const running = active;
     if (!keyboard()) return false;
     if (factor !== 1) camera.setState({ ratio: camera.ratio * factor });
-    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard, running.card);
+    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard, running.interruptOnDrag);
     return true;
   }
   if (store.selected) store.focus(store.selected, { showCard: store.selectedAsCard });
   function deferFraming(focused: () => boolean) { cardFocused = focused; }
-  function measureCards(measure: (id: string) => CardBox | undefined) { cardBox = measure; }
+  function cameraInput(listener: () => void) { onCameraInput = listener; }
+  function measureCards(measure: typeof cardBoxes) { cardBoxes = measure; }
 
   /** Pans just enough to bring a rectangle on screen, such as a focused control of a card that hangs past the edge. */
   function reveal(rect: DOMRect, card?: DOMRect, neighbors: DOMRect[] = []) {
@@ -332,7 +325,6 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     document.removeEventListener('click', activate, true);
     unsubscribe();
     resized.disconnect();
-    camera.off('updated', dragged);
     cancelAnimationFrame(tick);
     graph.off('nodeAdded', move);
     graph.off('nodeDropped', forget);
@@ -340,5 +332,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, compactLayout, reveal, deferFraming, measureCards, spacing, keyboard, destination, rescale };
+  return { renderer, moving, dispose, probeOnly, compactLayout, reveal, deferFraming, cameraInput, measureCards, spacing, keyboard, destination, rescale };
 }

@@ -2,6 +2,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { panFromCards } from './card-drag';
 
+// jsdom 26 supplies MouseEvent but lacks PointerEvent.
+function pointer(type: string, init: MouseEventInit) {
+  return Object.assign(new MouseEvent(type, init), { pointerId: 1, pointerType: 'mouse', isPrimary: true });
+}
+
 function setup() {
   const layer = document.createElement('div');
   layer.innerHTML = '<article><button class="row-title">Title</button><div class="row-entity">Accounts · id 1</div>'
@@ -16,9 +21,9 @@ function setup() {
   const stop = panFromCards(layer, () => canvas);
   /** Presses on `target` and moves the mouse by `distance` pixels, releasing over `release`. */
   const drag = (target: Element, distance: number, release: Element = target) => {
-    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
-    document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 10 + distance, clientY: 10 }));
-    release.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 10 + distance, clientY: 10 }));
+    target.dispatchEvent(pointer('pointerdown', { bubbles: true, button: 0, clientX: 10, clientY: 10 }));
+    document.dispatchEvent(pointer('pointermove', { bubbles: true, clientX: 10 + distance, clientY: 10 }));
+    release.dispatchEvent(pointer('pointerup', { bubbles: true, clientX: 10 + distance, clientY: 10 }));
     release.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
   };
   return { layer, title, subtitle: layer.querySelector('.row-entity')!, fields: layer.querySelector('dd')!, pressed, clicked, stop, drag };
@@ -50,8 +55,8 @@ it('keeps a click on a card control that moved less than the threshold, and a ke
 it('leaves drags in scrolling regions, and other buttons, to the page', () => {
   const { title, fields, pressed, stop, drag } = setup();
   drag(fields, 20);
-  title.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }));
-  document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40, clientY: 40 }));
+  title.dispatchEvent(pointer('pointerdown', { bubbles: true, button: 2 }));
+  document.dispatchEvent(pointer('pointermove', { bubbles: true, clientX: 40, clientY: 40 }));
   expect(pressed).not.toHaveBeenCalled();
   stop();
   drag(title, 20);

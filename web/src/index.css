@@ -188,6 +188,11 @@ button:disabled { opacity: 0.5; cursor: default; }
 .row-card > .row-actions { align-self: stretch; }
 .row-card[data-details=true], .group-card { width: 288px; }
 .card-layer[data-compact] .row-card { max-width: var(--compact-width); max-height: min(var(--compact-height), calc(100cqh - var(--tools-bottom, 0px) - 16px)); }
+.card-layer[data-compact] :is(.row-card, .row-chip:has(.row-actions)) {
+  transform-origin: 0 0;
+  transform: translate(calc(var(--compact-left) * var(--card-inverse)), calc(-18px * var(--card-inverse))) scale(var(--card-inverse));
+  max-width: var(--compact-width);
+}
 .card-layer[data-compact] .group-card > .card-body { display: block; }
 .row-anchor:has([data-details=true], .group-card) { z-index: 1; }
 .row-anchor:has([data-selected=true]) { z-index: 2; }
@@ -196,6 +201,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .row-card[data-selected=true], .row-chip[data-selected=true] { outline: 2px solid var(--accent); }
 .row-anchor:focus-within { z-index: 3; }
 .row-title, .row-actions button { background: transparent; border: 0; padding: 3px; color: var(--text); }
+.row-title, .row-entity { touch-action: none; }
 .row-title { display: block; max-width: 100%; font-weight: 700; }
 .row-title, .row-entity, .row-card dt, .row-card dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-entity, .row-card dt, .row-card small { color: var(--muted); }

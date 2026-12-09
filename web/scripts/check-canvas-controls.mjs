@@ -84,8 +84,8 @@ function nodesPlottedOutside(page) {
   });
 }
 
-async function inOwnPage(page, viewport, fn) {
-  const context = await page.context().browser().newContext({ viewport });
+async function inOwnPage(page, viewport, fn, hasTouch = false) {
+  const context = await page.context().browser().newContext({ viewport, hasTouch });
   try {
     const tab = await context.newPage();
     tab.setDefaultTimeout(15000);
@@ -258,6 +258,9 @@ export async function checkCanvasControls(page, url) {
   await page.setViewportSize({ width: 185, height: 844 });
   assert.ok((await actionsFit(page)).tools, 'Wrapped controls must fit within the narrow canvas');
   await checkCardDrag(page, url);
+  await checkTouchDrag(page, url);
+  for (const input of ['Escape', 'pan', 'search']) await checkLateAddresses(page, url, input);
+  await checkDragDuringFit(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/, false);
   await checkFitDuringOpen(page, url, /^Addresses/, true);
@@ -334,6 +337,116 @@ async function checkCardDrag(page, url) {
     await tab.waitForFunction(top => globalThis.document.querySelector('.field-list').scrollTop > top, top);
     await idle(tab);
     assert.deepEqual(await camera(), fixed, 'The wheel over the field list moved the camera');
+  });
+}
+
+async function checkTouchDrag(page, url) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
+    const { account, maria } = await openMaria(tab, url);
+    const cdp = await tab.context().newCDPSession(tab);
+    const neighbor = maria.locator('.row-title');
+    for (const part of ['.row-title', '.row-entity']) {
+      const before = await where(tab, account, neighbor);
+      const b = await account.locator(part).boundingBox();
+      const x = Math.round(b.x + 10), y = Math.round(b.y + b.height / 2);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + 40, y: y + 20 }] });
+      await tab.waitForTimeout(250);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await idle(tab);
+      const after = await where(tab, account, neighbor);
+      for (const el of ['card', 'control']) {
+        assert.deepEqual([Math.round(after[el].x - before[el].x), Math.round(after[el].y - before[el].y)], [40, 20], part);
+      }
+      assert.deepEqual(before.node, after.node);
+    }
+    await account.getByRole('button', { name: 'Collapse' }).tap();
+    await account.getByRole('button', { name: 'Expand' }).tap();
+    await maria.locator('.row-title').tap();
+    await idle(tab);
+    assert.equal(await maria.getAttribute('data-selected'), 'true');
+    await idle(tab);
+    await maria.getByRole('button', { name: /more$|Show all/ }).tap();
+    const list = maria.locator('.field-list');
+    const b = await list.boundingBox();
+    const x = Math.round(b.x + 30), y = Math.round(b.y + b.height - 8);
+    const fixed = await tab.evaluate(() => globalThis.graphView.camera().getState());
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - 65 }] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await tab.waitForFunction(() => globalThis.document.querySelector('.field-list').scrollTop > 0);
+    assert.deepEqual(await tab.evaluate(() => globalThis.graphView.camera().getState()), fixed);
+    await tab.getByRole('button', { name: 'Fit', exact: true }).tap();
+    await idle(tab);
+    await account.getByRole('button', { name: 'Close' }).tap();
+    await account.waitFor({ state: 'detached' });
+  }, true);
+}
+
+async function checkLateAddresses(page, url, input) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
+    const { maria } = await openMaria(tab, url);
+    await maria.locator('.row-title').click();
+    await idle(tab);
+    await tab.evaluate(() => {
+      const read = globalThis.Response.prototype.text;
+      globalThis.Response.prototype.text = async function () {
+        const body = await read.call(this);
+        if (JSON.parse(body).rows?.[0]?.entity.endsWith('addresses')) {
+          globalThis.Response.prototype.text = read;
+          await new Promise(resolve => { globalThis.releaseAddresses = resolve; });
+        }
+        return body;
+      };
+    });
+    await maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Addresses/ }).click();
+    await tab.waitForFunction(() => !!globalThis.releaseAddresses);
+    if (input === 'pan') {
+      const b = await maria.locator('.row-entity').boundingBox();
+      await drag(tab, { x: b.x + 12, y: b.y + 6 }, { x: 45, y: 30 });
+    } else if (input === 'Escape') await tab.keyboard.press('Escape');
+    else {
+      const search = tab.getByRole('searchbox');
+      await search.fill('juan.perez@example.com');
+      await search.press('Enter');
+      await tab.getByTestId('search-results').getByRole('button').first().click();
+    }
+    await idle(tab);
+    const before = await tab.evaluate(() => {
+      globalThis.beforeReplyFocus = globalThis.document.activeElement;
+      return { camera: globalThis.graphView.camera().getState(), count: globalThis.graphView.nodes(), selected: globalThis.graphView.selected() };
+    });
+    await tab.evaluate(() => globalThis.releaseAddresses());
+    await tab.waitForFunction(n => globalThis.graphView.nodes() > n, before.count);
+    await idle(tab);
+    assert.deepEqual(await tab.evaluate(() => [globalThis.graphView.camera().getState(), globalThis.graphView.selected(),
+      globalThis.document.activeElement === globalThis.beforeReplyFocus]), [before.camera, before.selected, true], input);
+  });
+}
+
+async function checkDragDuringFit(page, url) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
+    await openMaria(tab, url);
+    const canvas = await tab.getByTestId('graph-canvas').boundingBox();
+    const x = canvas.x + 8, y = canvas.y + canvas.height - 8;
+    await tab.mouse.move(x, y);
+    await tab.clock.install();
+    await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    await tab.keyboard.press('f');
+    await tab.clock.runFor(64);
+    assert.ok(await tab.evaluate(() => globalThis.graphView.camera().isAnimated()));
+    await tab.mouse.down();
+    const state = () => tab.evaluate(() => globalThis.graphView.camera().getState());
+    const before = await state();
+    await tab.mouse.move(x + 70, y - 45);
+    const moved = await state();
+    assert.notEqual(moved.x, before.x);
+    assert.notEqual(moved.y, before.y);
+    assert.equal(moved.ratio, before.ratio);
+    await tab.clock.runFor(500);
+    assert.deepEqual(await state(), moved, 'Fit continued moving the camera during the drag');
+    await tab.mouse.up();
+    await tab.clock.resume();
   });
 }
 
@@ -461,8 +574,34 @@ async function checkPhone(page, url) {
       });
       assert.ok(title, `${button} on a phone left ${name}'s title out of reach`);
     }
-    await maria.getByRole('button', { name: 'Focus neighborhood' }).focus();
-    await tab.keyboard.press('Enter');
+    const neighborhood = maria.getByRole('button', { name: 'Focus neighborhood' });
+    for (const collapsed of [false, true]) {
+      if (collapsed) {
+        await tools.getByRole('button', { name: 'Back' }).click();
+        await idle(tab);
+        await account.getByRole('button', { name: 'Collapse' }).click();
+        await tools.getByRole('button', { name: 'Forward' }).click();
+        await idle(tab);
+      }
+      for (const key of [false, true]) {
+        if (key) {
+          await tools.getByRole('button', { name: 'Back' }).click();
+          await idle(tab);
+          await tools.getByRole('button', { name: 'Forward' }).click();
+          await idle(tab);
+          await neighborhood.press('Enter');
+        } else await neighborhood.click();
+        await idle(tab);
+        for (const card of [account, maria]) {
+          const hit = await card.locator('.row-title').evaluate(el => {
+            const b = el.getBoundingClientRect();
+            return el.contains(globalThis.document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+          });
+          assert.ok(hit, `Phone neighborhood title missed (collapsed=${collapsed}, keyboard=${key})`);
+        }
+        if (key) assert.deepEqual(await focusedInView(tab), { inside: true, hit: true, label: 'Focus neighborhood' });
+      }
+    }
     await idle(tab);
     assert.equal((await cards(tab)).selected, 'María García');
     const kept = await focusedInView(tab);

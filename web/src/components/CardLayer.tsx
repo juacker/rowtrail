@@ -68,6 +68,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     const { renderer, moving } = view;
     const focus = createFocusHandoff(store, layer, (live, done) => { stay(live, done); });
     handoff.current = focus;
+    view.cameraInput(focus.cameraInput);
     const camera = renderer.getCamera();
     // The camera state the cards were last drawn for, and the on-screen grid spacing then.
     let drawn = camera.getState();
@@ -96,10 +97,10 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const held = focus.holding();
         const add = (id?: string | null, mounted?: Element | null) => {
           if (!id || ids.has(id) || !store.graph.hasNode(id) || cards.length >= cardBudget) return;
-          if (tier === 'dot' && !compact?.ids.has(id)) return;
+          if (tier === 'dot' && !compact?.left.has(id)) return;
           const node = store.graph.getNodeAttributes(id);
           const point = renderer.graphToViewport(node);
-          if (compact && !compact.ids.has(id) && (point.x < 0 || point.x > width || point.y < 0 || point.y > height) && !onCanvas(mounted)) return;
+          if (compact && !compact.left.has(id) && (point.x < 0 || point.x > width || point.y < 0 || point.y > height) && !onCanvas(mounted)) return;
           const away = point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad;
           if (away && id !== held && !onCanvas(mounted)) return;
           ids.add(id);
@@ -111,7 +112,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const active = document.activeElement?.closest<HTMLElement>('[data-card-id]');
         if (active && layer.contains(active)) add(active.dataset.cardId, active.firstElementChild);
         add(store.selected);
-        compact?.ids.forEach(id => add(id));
+        if (compact) for (const id of compact.left.keys()) add(id);
         for (const anchor of layer.children) {
           if (anchor instanceof HTMLElement) add(anchor.dataset.cardId, anchor.firstElementChild);
         }
@@ -292,9 +293,9 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     renderer.on('resize', keepTier);
     renderer.on('afterRender', draw);
     view.deferFraming(() => keyboardFocus() !== null);
-    view.measureCards((id) => {
+    view.measureCards(() => {
       if (committed.current?.tier === 'card' && !committed.current.compact) measure(layer);
-      return store.graph.hasNode(id) ? boxes.current.get(id) : undefined;
+      return boxes.current;
     });
     renderer.scheduleRender();
     return () => {
@@ -308,7 +309,8 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       renderer.off('resize', keepTier);
       renderer.off('afterRender', draw);
       view.deferFraming(() => false);
-      view.measureCards(() => undefined);
+      view.measureCards(() => new Map());
+      view.cameraInput(() => {});
       focus.dispose();
       handoff.current = null;
       keepInView.current = null;
@@ -328,7 +330,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     relations: new Map(schema.relations.map(relation => [relation.id, relation])),
   }), [schema]);
   function cardFor({ id, node, open, selected }: Card) {
-    const full = snapshot.tier === 'card' || !!snapshot.compact?.ids.has(id);
+    const full = snapshot.tier === 'card' || !!snapshot.compact?.left.has(id);
     const common = {
       select: () => store.select(id, { preserveZoom: true }), toggle: () => store.toggleCollapsed(id), close: () => { closeCard(store, host.current, id); },
       // As when opening a relation, a fit from the keyboard keeps a card to focus and the focused control in view.
@@ -364,7 +366,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
   return <div ref={host} className="card-layer" data-tier={snapshot.tier} data-compact={snapshot.compact ? true : undefined}
     style={snapshot.compact ? { '--compact-width': `${snapshot.compact.width}px`, '--compact-height': `${snapshot.compact.height}px` } as CSSProperties : undefined}>
     {snapshot.cards.map(card => <div key={card.id} ref={focusGraphOnRemoval} data-card-id={card.id} className="row-anchor"
-      style={{ left: card.node.x * units, top: -card.node.y * units, '--entity-color': card.node.color } as CSSProperties}>
+      style={{ left: card.node.x * units, top: -card.node.y * units, '--entity-color': card.node.color, '--compact-left': `${snapshot.compact?.left.get(card.id) ?? -104}px` } as CSSProperties}>
       {cardFor(card)}
     </div>)}
   </div>;

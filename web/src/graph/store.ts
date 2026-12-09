@@ -43,7 +43,7 @@ export interface FocusOptions { preserveZoom?: boolean; keepCards?: boolean; sho
  * `command` marks a camera move the user asked for as such (fit, history, neighbourhood): it supersedes a camera move an
  * earlier action still has to make, and, unless `showCard`, frames the cards themselves rather than their nodes.
  */
-type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[]; command?: boolean } & FocusOptions);
+type ViewEvent = { type: 'selection' | 'hover' | 'content' | 'data' } | ({ type: 'focus'; nodes: string[]; command?: boolean; neighborhood?: boolean } & FocusOptions);
 const origin = { x: 0, y: 0 };
 const palette = ['#70abff', '#64d5b1', '#eca46d', '#cc91ee', '#e88da5', '#e4ca72'];
 
@@ -206,7 +206,7 @@ export class GraphStore {
   focusNeighborhood(id: string, options?: FocusOptions) {
     if (!this.graph.hasNode(id)) return;
     this.choose(id);
-    this.emit({ type: 'focus', nodes: [id, ...this.graph.neighbors(id)], ...options, command: true });
+    this.emit({ type: 'focus', nodes: [id, ...this.graph.neighbors(id)], ...options, neighborhood: true, command: true });
   }
 
   /**

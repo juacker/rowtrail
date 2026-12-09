@@ -228,7 +228,7 @@ it('selects a card and frames it with its connected cards', () => {
   store.focusNeighborhood(b!, { keepCards: true });
   expect(store.selected).toBe(b);
   expect(focus).toHaveBeenCalledOnce();
-  expect(focus.mock.lastCall![0]).toEqual({ type: 'focus', nodes: [b, expect.anything(), expect.anything()], keepCards: true, command: true });
+  expect(focus.mock.lastCall![0]).toEqual({ type: 'focus', nodes: [b, expect.anything(), expect.anything()], keepCards: true, neighborhood: true, command: true });
   expect(new Set(focus.mock.lastCall![0].nodes)).toEqual(new Set([a, b, d]));
   expect(focus.mock.lastCall![0].nodes).not.toContain(c);
   store.focusNeighborhood('missing');
