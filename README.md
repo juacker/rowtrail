@@ -18,7 +18,7 @@ Keep the terminal open while exploring. If your browser does not open, paste the
 
 ## Install on Arch Linux
 
-On x86_64, install the release binary from the AUR and launch it from a terminal.
+On x86_64 with `yay` installed, install the release binary from the AUR and launch it from a terminal.
 
 ```sh
 yay -S rowtrail-bin

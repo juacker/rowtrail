@@ -2,26 +2,28 @@ name: Publish rowtrail-bin to AUR
 
 on:
   release:
-    types: [published]
+    types: [released]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/aur.yml'
+      - 'packaging/aur/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: publish-rowtrail-bin
-  cancel-in-progress: false
+env:
+  ARCH_IMAGE: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062
 
 jobs:
-  publish:
-    if: github.repository == 'juacker/rowtrail' && ((github.event_name == 'release' && !github.event.release.prerelease) || github.ref == 'refs/heads/main')
+  prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    environment: aur
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/heads/main
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'refs/heads/main' }}
           persist-credentials: false
       - name: Prepare the latest stable package
         env:
@@ -45,14 +47,39 @@ jobs:
             sed -i -e "s/^pkgver=.*/pkgver=${tag#v}/" -e 's/^pkgrel=.*/pkgrel=1/' \
               -e "s/^sha256sums=.*/sha256sums=('${digest#sha256:}')/" package/PKGBUILD
           fi
-          docker run --rm --user nobody --volume "$PWD/package:/package:ro" --workdir /package \
-            archlinux:base-devel makepkg --printsrcinfo > package/.SRCINFO
+          docker run --rm --network none --user nobody --volume "$PWD/package/PKGBUILD:/tmp/PKGBUILD:ro" --workdir /tmp \
+            "$ARCH_IMAGE" makepkg --printsrcinfo > package/.SRCINFO
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: aur-package
+          path: package/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    needs: prepare
+    if: github.repository == 'juacker/rowtrail' && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: aur
+    concurrency:
+      group: publish-rowtrail-bin
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aur-package
+          path: package
       - name: Publish package metadata
         env:
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
           set -eu -o pipefail
           : "${AUR_SSH_PRIVATE_KEY:?Configure the aur environment secret}"
+          : "${AUR_USERNAME:?Configure the AUR commit author}" "${AUR_EMAIL:?Configure the AUR commit email}"
           umask 077
           keydir=$(mktemp -d)
           trap 'rm -rf "$keydir"' EXIT
@@ -71,10 +98,10 @@ jobs:
           next=$(version < .SRCINFO)
           if git rev-parse --verify HEAD >/dev/null 2>&1; then
             prior=$(git show HEAD:.SRCINFO | version)
-            test "$prior" != "$next" && test "$(printf '%s\n' "$prior" "$next" | sort -V | tail -1)" = "$next" || {
+            test "$(docker run --rm --network none "$ARCH_IMAGE" vercmp "$next" "$prior")" = 1 || {
               echo "Package update requires a version newer than $prior (candidate $next)." >&2
               exit 1
             }
           fi
-          git -c user.name='Rowtrail release automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update rowtrail-bin to $next"
+          git -c user.name="$AUR_USERNAME" -c user.email="$AUR_EMAIL" commit -m "Update rowtrail-bin to $next"
           git push "$remote" HEAD:refs/heads/master
