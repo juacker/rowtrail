@@ -50,8 +50,9 @@ rowtrail/
 
 ## Local server — security
 - Listens only on `127.0.0.1` (random free port or `--port`).
-- A random 32-byte token is generated at startup; the app opens `http://127.0.0.1:PORT/#token=...`.
-  The frontend stores it in `sessionStorage` and sends it as `Authorization: Bearer <token>`.
+- At startup, the server generates a random 32-byte token and prints `http://127.0.0.1:PORT/#token=...`.
+  When automatic opening is enabled and supported, the launcher opens a private redirect file.
+  The frontend stores the token in `sessionStorage` and sends it as `Authorization: Bearer <token>`.
 - Any request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` is rejected (anti DNS-rebinding),
   as is any request with an `Origin` other than our own.
 - Connections: in memory only for the MVP. Later, connections and their sections are saved in a local settings
