@@ -1,0 +1,80 @@
+name: Publish rowtrail-bin to AUR
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-rowtrail-bin
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'juacker/rowtrail' && ((github.event_name == 'release' && !github.event.release.prerelease) || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: aur
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Prepare the latest stable package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er .tag_name <<< "$release")
+          [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          archive=rowtrail-linux-x86_64.tar.gz
+          digest=$(jq -er --arg name "$archive" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh release download "$tag" -p "$archive" -p "$archive.sha256"
+          printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
+          test "$(cat "$archive.sha256")" = "${digest#sha256:}  $archive"
+
+          mkdir package
+          cp packaging/aur/PKGBUILD package/
+          if grep -Fxq "pkgver=${tag#v}" package/PKGBUILD; then
+            grep -Fxq "sha256sums=('${digest#sha256:}')" package/PKGBUILD
+          else
+            sed -i -e "s/^pkgver=.*/pkgver=${tag#v}/" -e 's/^pkgrel=.*/pkgrel=1/' \
+              -e "s/^sha256sums=.*/sha256sums=('${digest#sha256:}')/" package/PKGBUILD
+          fi
+          docker run --rm --user nobody --volume "$PWD/package:/package:ro" --workdir /package \
+            archlinux:base-devel makepkg --printsrcinfo > package/.SRCINFO
+      - name: Publish package metadata
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -eu -o pipefail
+          : "${AUR_SSH_PRIVATE_KEY:?Configure the aur environment secret}"
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$keydir/id"
+          unset AUR_SSH_PRIVATE_KEY
+          ssh-keyscan -T 10 -t ed25519 aur.archlinux.org > "$keydir/known_hosts"
+          test "$(ssh-keygen -lf "$keydir/known_hosts" | awk '{print $2}' | sort -u)" = 'SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4'
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i $keydir/id -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$keydir/known_hosts"
+          remote=ssh://aur@aur.archlinux.org/rowtrail-bin.git
+          git clone "$remote" aur
+          cp package/{PKGBUILD,.SRCINFO} aur/
+          cd aur
+          git add PKGBUILD .SRCINFO
+          git diff --cached --quiet && exit 0
+          version() { awk '$1 == "pkgver" {v=$3} $1 == "pkgrel" {r=$3} END {print v "-" r}'; }
+          next=$(version < .SRCINFO)
+          if git rev-parse --verify HEAD >/dev/null 2>&1; then
+            prior=$(git show HEAD:.SRCINFO | version)
+            test "$prior" != "$next" && test "$(printf '%s\n' "$prior" "$next" | sort -V | tail -1)" = "$next" || {
+              echo "Package update requires a version newer than $prior (candidate $next)." >&2
+              exit 1
+            }
+          fi
+          git -c user.name='Rowtrail release automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Update rowtrail-bin to $next"
+          git push "$remote" HEAD:refs/heads/master

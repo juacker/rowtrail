@@ -16,6 +16,15 @@ tar -xzf rowtrail-linux-x86_64.tar.gz &&
 
 Keep the terminal open while exploring. If your browser does not open, paste the complete session link printed in the terminal into your browser. Keep the link private because it grants access to the running session. Press **Ctrl+C** to stop Rowtrail.
 
+## Install on Arch Linux
+
+On x86_64, install the release binary from the AUR and launch it from a terminal.
+
+```sh
+yay -S rowtrail-bin
+rowtrail
+```
+
 ## Install from source on Linux
 
 From the repository root, use a POSIX shell, rustup, a C compiler and linker, and Node.js with npm. Rust is pinned in `rust-toolchain.toml` and Node.js in `web/.nvmrc`. With [nvm](https://github.com/nvm-sh/nvm) installed, run the following. Build the production web UI before compiling Rust so the executable embeds the UI.
