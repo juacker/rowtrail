@@ -24,7 +24,14 @@ export function GraphCanvas({ store, schema, explorer }: { store: GraphStore; sc
         const { mountGraph } = await import('../graph/renderer');
         if (!disposed && host.current) {
           const mounted = mountGraph(host.current, store, () => tools.current?.getBoundingClientRect() ?? null);
-          cleanup = mounted.dispose;
+          const controls = tools.current;
+          const measure = () => {
+            if (controls) section.current?.style.setProperty('--tools-bottom', `${controls.offsetTop + controls.offsetHeight}px`);
+          };
+          const resized = controls ? new ResizeObserver(measure) : null;
+          if (controls) resized?.observe(controls);
+          measure();
+          cleanup = () => { resized?.disconnect(); mounted.dispose(); };
           setView(mounted);
         }
       } catch {

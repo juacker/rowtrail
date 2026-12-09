@@ -19,7 +19,7 @@ export function panFromCards(layer: HTMLElement, canvas: () => HTMLElement | und
   };
   const release = () => {
     press = null;
-    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mousemove', move, true);
     document.removeEventListener('mouseup', release);
   };
   const down = (event: MouseEvent) => {
@@ -27,7 +27,8 @@ export function panFromCards(layer: HTMLElement, canvas: () => HTMLElement | und
     if (event.button !== 0 || !(event.target instanceof Element) || event.target.closest('[data-scroll]')) return;
     release();
     press = event;
-    document.addEventListener('mousemove', move);
+    // Hand off before Sigma handles this same move in the document's bubble phase.
+    document.addEventListener('mousemove', move, true);
     document.addEventListener('mouseup', release);
   };
   // Only a click that a press on the layer started can end a drag; a key activating a control has no detail.

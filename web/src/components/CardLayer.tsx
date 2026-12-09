@@ -14,7 +14,7 @@ import { RowCard } from './row-card';
 
 /** `open` lists which rows of a group are open as cards, since closing one changes no group attribute. */
 interface Card { id: string; node: CanvasNode; open: boolean[]; selected: boolean }
-interface Snapshot { tier: Tier; cards: Card[] }
+interface Snapshot { tier: Tier; cards: Card[]; compact?: ReturnType<Props['view']['compactLayout']> }
 interface Props { view: ReturnType<typeof mountGraph>; store: GraphStore; schema: Schema; explorer: Explorer | null }
 const units = 64;
 // Cards hang below their node, so a node somewhat above the view can still show its card.
@@ -28,9 +28,12 @@ function sameCard(card: Card, other?: Card) {
 
 // Lets a scrollable list inside a card take the wheel until it reaches its end.
 function scrollsInside(target: EventTarget | null, deltaY: number) {
-  const region = target instanceof Element ? target.closest<HTMLElement>('[data-scroll]') : null;
-  if (!region || region.scrollHeight <= region.clientHeight) return false;
-  return deltaY < 0 ? region.scrollTop > 0 : region.scrollTop + region.clientHeight < region.scrollHeight - 1;
+  let el = target instanceof Element ? target.closest<HTMLElement>('[data-scroll], .card-body') : null;
+  while (el) {
+    if (deltaY < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1) return true;
+    el = el.parentElement?.closest<HTMLElement>('[data-scroll], .card-body') ?? null;
+  }
+  return false;
 }
 
 function focusGraphOnRemoval(anchor: HTMLDivElement | null) {
@@ -77,23 +80,26 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       const origin = renderer.graphToViewport({ x: 0, y: 0 });
       const spacing = renderer.graphToViewport({ x: minimumSpacing, y: 0 }).x - origin.x;
       drawnSpacing = spacing;
+      const compact = view.compactLayout();
       const tier = cardTier(spacing, last.tier);
-      if (tier === 'dot' && last.tier === 'dot') return;
+      if (!compact && !last.compact && tier === 'dot' && last.tier === 'dot') return;
       const cards: Card[] = [];
-      if (tier !== 'dot') {
+      if (tier !== 'dot' || compact) {
         const scale = spacing / (minimumSpacing * units);
         layer.style.transform = `matrix(${scale},0,0,${scale},${origin.x},${origin.y})`;
         layer.style.setProperty('--card-inverse', String(1 / scale));
         const { width, height } = renderer.getDimensions();
-        const pad = tier === 'card' ? 108 : 40;
-        const padTop = tier === 'card' ? cardOverhang : pad;
+        const pad = tier === 'card' || compact ? 108 : 40;
+        const padTop = tier === 'card' || compact ? cardOverhang : pad;
         const ids = new Set<string>();
         // The card of a control activated from the keyboard stays until the camera settles, so focus is not lost with it.
         const held = focus.holding();
         const add = (id?: string | null, mounted?: Element | null) => {
           if (!id || ids.has(id) || !store.graph.hasNode(id) || cards.length >= cardBudget) return;
+          if (tier === 'dot' && !compact?.ids.has(id)) return;
           const node = store.graph.getNodeAttributes(id);
           const point = renderer.graphToViewport(node);
+          if (compact && !compact.ids.has(id) && (point.x < 0 || point.x > width || point.y < 0 || point.y > height) && !onCanvas(mounted)) return;
           const away = point.x < -pad || point.x > width + pad || point.y < -padTop || point.y > height + pad;
           if (away && id !== held && !onCanvas(mounted)) return;
           ids.add(id);
@@ -105,6 +111,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const active = document.activeElement?.closest<HTMLElement>('[data-card-id]');
         if (active && layer.contains(active)) add(active.dataset.cardId, active.firstElementChild);
         add(store.selected);
+        compact?.ids.forEach(id => add(id));
         for (const anchor of layer.children) {
           if (anchor instanceof HTMLElement) add(anchor.dataset.cardId, anchor.firstElementChild);
         }
@@ -120,9 +127,9 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       }
       // Keep keyed DOM nodes in a stable order when selection or focus changes priority.
       cards.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-      if (tier === last.tier && cards.length === last.cards.length && cards.every((c, i) => sameCard(c, last.cards[i]))) return;
+      if (compact === last.compact && tier === last.tier && cards.length === last.cards.length && cards.every((c, i) => sameCard(c, last.cards[i]))) return;
       const wasDot = last.tier === 'dot';
-      last = { tier, cards };
+      last = { tier, cards, compact };
       sent = last;
       setSnapshot(last);
       if (wasDot !== (tier === 'dot')) renderer.setSettings({ hideEdgesOnMove: tier === 'dot', renderLabels: tier === 'dot' });
@@ -167,19 +174,45 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
         const target = moved && !hold ? null : pick();
         const settled = !camera.isAnimated() && moving.size === 0 && same(camera.getState(), drawn)
           && (sent === null || committed.current === sent);
-        if (target && !settled) {
+        if (!settled && (target || (!moved && !hold))) {
           frame = requestAnimationFrame(reveal);
           return;
         }
         end();
         if (!target) return;
-        view.reveal(target.getBoundingClientRect());
+        const article = target.closest('article');
+        const framed = article?.matches('.group-card, [data-compact] article, [data-history] [data-selected=true]')
+          || target.matches('.row-actions [aria-label]');
+        if (framed) {
+          // The details panel can shrink the list after the browser scrolled to the focused row.
+          let region = target.parentElement?.closest<HTMLElement>('[data-scroll], .card-body');
+          while (region) {
+            const item = target.getBoundingClientRect(), box = region.getBoundingClientRect();
+            if (item.top < box.top) region.scrollTop -= box.top - item.top;
+            else if (item.bottom > box.bottom) region.scrollTop += item.bottom - box.bottom;
+            region = region.parentElement?.closest<HTMLElement>('[data-scroll], .card-body');
+          }
+        }
+        const anchor = article?.closest<HTMLElement>('[data-card-id]');
+        const id = anchor?.dataset.cardId;
+        const neighbors = id && store.graph.hasNode(id) && (article?.matches('.group-card') || target.closest('.row-actions'))
+          ? store.graph.neighbors(id) : [];
+        const nearby = Array.from(layer.children).filter(el => el instanceof HTMLElement && neighbors.includes(el.dataset.cardId ?? ''))
+          .flatMap(el => el.firstElementChild ? [el.firstElementChild.getBoundingClientRect()] : []);
+        view.reveal(target.getBoundingClientRect(), framed ? article?.getBoundingClientRect() : undefined, framed ? nearby : []);
         shown = camera.getState();
       };
       camera.on('updated', watch);
       frame = requestAnimationFrame(reveal);
       stop = end;
     };
+    const unsubscribe = store.subscribe(event => {
+      if (event.type !== 'focus') return;
+      layer.toggleAttribute('data-history', !!(event.command && event.showCard));
+      if (!event.command || !event.showCard) return;
+      const [id] = event.nodes;
+      if (id) schedule(() => layer.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(id)}"] .row-title`));
+    });
     // Focus in the card of an action under way is brought into view by `stay` once that action settles.
     const waiting = (target: HTMLElement) => {
       const held = focus.holding();
@@ -208,7 +241,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     // card of an action under way is brought into view by `stay`.
     const keepTier = () => {
       const target = keyboardFocus();
-      if (last.tier === 'dot' || !target) return;
+      if (!target || last.compact || last.tier === 'dot') return;
       const state = camera.getState();
       const spacing = view.spacing(state);
       const entry = last.tier === 'card' ? cardSpacing : chipSpacing;
@@ -260,12 +293,13 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     renderer.on('afterRender', draw);
     view.deferFraming(() => keyboardFocus() !== null);
     view.measureCards((id) => {
-      if (committed.current?.tier === 'card') measure(layer);
+      if (committed.current?.tier === 'card' && !committed.current.compact) measure(layer);
       return store.graph.hasNode(id) ? boxes.current.get(id) : undefined;
     });
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
+      unsubscribe();
       stopPanning();
       layer.removeEventListener('focusin', focusin);
       layer.removeEventListener('keydown', keydown);
@@ -282,7 +316,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
   }, [store, view]);
   useLayoutEffect(() => {
     committed.current = snapshot;
-    if (snapshot.tier === 'card' && host.current) measure(host.current);
+    if (snapshot.tier === 'card' && !snapshot.compact && host.current) measure(host.current);
     handoff.current?.rendered();
   }, [snapshot]);
   function opening(action: (current: () => boolean, follows: () => boolean) => unknown, byPointer: boolean) {
@@ -294,7 +328,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     relations: new Map(schema.relations.map(relation => [relation.id, relation])),
   }), [schema]);
   function cardFor({ id, node, open, selected }: Card) {
-    const full = snapshot.tier === 'card';
+    const full = snapshot.tier === 'card' || !!snapshot.compact?.ids.has(id);
     const common = {
       select: () => store.select(id, { preserveZoom: true }), toggle: () => store.toggleCollapsed(id), close: () => { closeCard(store, host.current, id); },
       // As when opening a relation, a fit from the keyboard keeps a card to focus and the focused control in view.
@@ -327,7 +361,8 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       },
     }} />;
   }
-  return <div ref={host} className="card-layer" data-tier={snapshot.tier}>
+  return <div ref={host} className="card-layer" data-tier={snapshot.tier} data-compact={snapshot.compact ? true : undefined}
+    style={snapshot.compact ? { '--compact-width': `${snapshot.compact.width}px`, '--compact-height': `${snapshot.compact.height}px` } as CSSProperties : undefined}>
     {snapshot.cards.map(card => <div key={card.id} ref={focusGraphOnRemoval} data-card-id={card.id} className="row-anchor"
       style={{ left: card.node.x * units, top: -card.node.y * units, '--entity-color': card.node.color } as CSSProperties}>
       {cardFor(card)}

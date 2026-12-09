@@ -255,9 +255,12 @@ export async function checkCanvasControls(page, url) {
   await page.setViewportSize({ width: 390, height: 844 });
   await openMaria(page, url);
   assert.deepEqual(await actionsFit(page), { tools: true, actions: true });
+  await page.setViewportSize({ width: 185, height: 844 });
+  assert.ok((await actionsFit(page)).tools, 'Wrapped controls must fit within the narrow canvas');
   await checkCardDrag(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
-  await checkFitDuringOpen(page, url, /^Addresses/);
+  await checkFitDuringOpen(page, url, /^Addresses/, false);
+  await checkFitDuringOpen(page, url, /^Addresses/, true);
   await checkDeleteFromDetails(page, url);
   await checkFitCrowd(page, url);
   await checkPhone(page, url);
@@ -275,10 +278,10 @@ async function where(page, card, control) {
 }
 
 /** Presses at `from`, moves by `by` in steps and holds still past Sigma's drag timeout, so the release adds no inertia. */
-async function drag(page, from, by) {
+async function drag(page, from, by, steps = 10) {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  for (let i = 1; i <= 10; i++) await page.mouse.move(from.x + by.x * i / 10, from.y + by.y * i / 10);
+  for (let i = 1; i <= steps; i++) await page.mouse.move(from.x + by.x * i / steps, from.y + by.y * i / steps);
   await page.waitForTimeout(250);
   await page.mouse.up();
   await idle(page);
@@ -295,7 +298,7 @@ async function checkCardDrag(page, url) {
       const before = await where(tab, account, neighbour);
       const box = await account.locator(part).boundingBox();
       const by = { x: 60, y: 40 };
-      await drag(tab, { x: box.x + 20, y: box.y + box.height / 2 }, by);
+      await drag(tab, { x: box.x + 20, y: box.y + box.height / 2 }, by, 1);
       const after = await where(tab, account, neighbour);
       const moved = (a, b) => ({ x: Math.round(b.x - a.x), y: Math.round(b.y - a.y) });
       assert.deepEqual([moved(before.card, after.card), moved(before.control, after.control)], [by, by], `A drag from the card ${part} did not pan by the drag`);
@@ -334,10 +337,10 @@ async function checkCardDrag(page, url) {
   });
 }
 
-// F pressed while a relation opened with Enter from María's card is still loading: the fit is the newest camera move,
+// F pressed while a relation opened by click or Enter from María's card is still loading: the fit is the newest camera move,
 // so the rows that arrive after it stay where they open, and neither the camera nor the selection moves to them. The
 // mock answers on a timer, so the paused page clock holds the response.
-async function checkFitDuringOpen(page, url, relation) {
+async function checkFitDuringOpen(page, url, relation, byPointer) {
   await inOwnPage(page, { width: 1440, height: 900 }, async (tab) => {
     const { maria } = await openMaria(tab, url);
     await maria.getByRole('button', { name: 'María García', exact: true }).click();
@@ -357,12 +360,16 @@ async function checkFitDuringOpen(page, url, relation) {
         return animate(...args);
       };
     }, nodes);
+    const box = await opener.boundingBox();
+    const fitButton = await tab.getByRole('group', { name: 'Graph controls' }).getByRole('button', { name: 'Fit' }).boundingBox();
     await tab.clock.install();
     await tab.clock.pauseAt(new Date(Date.now() + 1000));
     try {
-      await tab.keyboard.press('Enter');
+      if (byPointer) await tab.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      else await tab.keyboard.press('Enter');
       assert.equal(await tab.evaluate(() => globalThis.graphView.nodes()), nodes, `${relation}: the response was not held`);
-      await tab.keyboard.press('f');
+      if (byPointer) await tab.mouse.click(fitButton.x + fitButton.width / 2, fitButton.y + fitButton.height / 2);
+      else await tab.keyboard.press('f');
       await tab.clock.runFor(3000);
     } finally {
       await tab.clock.resume();
