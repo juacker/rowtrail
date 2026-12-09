@@ -168,7 +168,10 @@ button:disabled { opacity: 0.5; cursor: default; }
   position: absolute; pointer-events: auto; transform: translate(-50%, -50%) scale(var(--card-inverse));
   background: var(--panel); border: 1px solid var(--border); border-inline-start: 3px solid var(--entity-color);
   border-radius: 4px; padding: 6px 8px; width: 208px; line-height: 1.3;
+  /* A drag on a card pans the canvas; scrolling regions keep their text selectable. */
+  -webkit-user-select: none; user-select: none;
 }
+.card-layer [data-scroll] { -webkit-user-select: text; user-select: text; }
 /* A card hangs from its title, which sits on the node, so growing it never moves the title or its neighbours.
    The offsets keep a 208px card centred on the node horizontally; wider cards grow to the right. */
 .row-card {

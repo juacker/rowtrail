@@ -255,12 +255,83 @@ export async function checkCanvasControls(page, url) {
   await page.setViewportSize({ width: 390, height: 844 });
   await openMaria(page, url);
   assert.deepEqual(await actionsFit(page), { tools: true, actions: true });
+  await checkCardDrag(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/);
   await checkDeleteFromDetails(page, url);
   await checkFitCrowd(page, url);
   await checkPhone(page, url);
-  console.log('Canvas controls: neighbourhood, history, F, Delete, Escape, Clear and phone framing passed');
+  console.log('Canvas controls: neighbourhood, history, F, Delete, Escape, Clear, card drags and phone framing passed');
+}
+
+/** A card's graph position, a card's and a control's place on screen, and the camera. */
+async function where(page, card, control) {
+  const [cardBox, controlBox, graph] = await Promise.all([card.boundingBox(), control.boundingBox(), page.evaluate((name) => {
+    const node = globalThis.graphView.plotted().find(({ label }) => label === name);
+    const { x, y, ratio } = globalThis.graphView.camera().getState();
+    return { node: node.graph, camera: { x, y, ratio } };
+  }, await card.getAttribute('aria-label'))]);
+  return { card: { x: cardBox.x, y: cardBox.y }, control: { x: controlBox.x, y: controlBox.y }, ...graph };
+}
+
+/** Presses at `from`, moves by `by` in steps and holds still past Sigma's drag timeout, so the release adds no inertia. */
+async function drag(page, from, by) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i++) await page.mouse.move(from.x + by.x * i / 10, from.y + by.y * i / 10);
+  await page.waitForTimeout(250);
+  await page.mouse.up();
+  await idle(page);
+}
+
+// A drag from a card's title or subtitle pans the canvas as one from bare canvas does: the card and a control on another
+// card move by the drag, and the card keeps its graph position. A click on a card button runs it without moving the
+// camera; a press on one that travels pans instead. A drag in a scrolling list selects text there, and the wheel scrolls it.
+async function checkCardDrag(page, url) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async (tab) => {
+    const { account, maria } = await openMaria(tab, url);
+    const neighbour = maria.getByRole('button', { name: 'Close' });
+    for (const part of ['.row-title', '.row-entity']) {
+      const before = await where(tab, account, neighbour);
+      const box = await account.locator(part).boundingBox();
+      const by = { x: 60, y: 40 };
+      await drag(tab, { x: box.x + 20, y: box.y + box.height / 2 }, by);
+      const after = await where(tab, account, neighbour);
+      const moved = (a, b) => ({ x: Math.round(b.x - a.x), y: Math.round(b.y - a.y) });
+      assert.deepEqual([moved(before.card, after.card), moved(before.control, after.control)], [by, by], `A drag from the card ${part} did not pan by the drag`);
+      assert.deepEqual(after.node, before.node, `A drag from the card ${part} moved the row in the graph`);
+      assert.equal(await account.getAttribute('data-selected'), 'true', `A drag from the card ${part} changed the selection`);
+      assert.equal(await tab.evaluate(() => globalThis.getSelection().toString()), '', `A drag from the card ${part} selected text`);
+    }
+    const camera = () => tab.evaluate(() => globalThis.graphView.camera().getState());
+    const still = await camera();
+    await account.getByRole('button', { name: 'Collapse' }).click();
+    await account.getByRole('button', { name: 'Expand' }).waitFor();
+    await idle(tab);
+    assert.deepEqual(await camera(), still, 'A click on Collapse moved the camera');
+    await account.getByRole('button', { name: 'Expand' }).click();
+    await idle(tab);
+    const close = await account.getByRole('button', { name: 'Close' }).boundingBox();
+    await drag(tab, { x: close.x + close.width / 2, y: close.y + close.height / 2 }, { x: 40, y: 0 });
+    assert.equal(await account.count(), 1, 'A drag from Close closed the card');
+    assert.notDeepEqual(await camera(), still, 'A drag from Close did not pan');
+    // The full field list scrolls; a drag in it selects its text and leaves the camera.
+    await maria.getByRole('button', { name: /more$|Show all/ }).click();
+    const list = maria.locator('.field-list');
+    await list.waitFor();
+    await idle(tab);
+    const fixed = await camera();
+    const value = await list.locator('dd').first().boundingBox();
+    await drag(tab, { x: value.x + 2, y: value.y + value.height / 2 }, { x: 60, y: 0 });
+    assert.deepEqual(await camera(), fixed, 'A drag in the field list moved the camera');
+    assert.notEqual(await tab.evaluate(() => globalThis.getSelection().toString()), '', 'A drag in the field list selected no text');
+    const top = await list.evaluate(el => el.scrollTop);
+    await tab.mouse.move(value.x + 10, value.y + value.height / 2);
+    await tab.mouse.wheel(0, 80);
+    await tab.waitForFunction(top => globalThis.document.querySelector('.field-list').scrollTop > top, top);
+    await idle(tab);
+    assert.deepEqual(await camera(), fixed, 'The wheel over the field list moved the camera');
+  });
 }
 
 // F pressed while a relation opened with Enter from María's card is still loading: the fit is the newest camera move,

@@ -6,6 +6,7 @@ import type { CardBox, mountGraph } from '../graph/renderer';
 import { cardBudget, cardSpacing, cardTier, chipSpacing, type Tier } from '../graph/card-tier';
 import type { Explorer } from '../graph/explore';
 import { minimumSpacing, type CanvasNode, type GraphStore, type RowNode } from '../graph/store';
+import { panFromCards } from './card-drag';
 import { closeCard, createFocusHandoff, type FocusHandoff } from './card-focus';
 import type { SchemaIndex } from './card-relations';
 import { GroupCard } from './group-card';
@@ -252,6 +253,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
     keepInView.current = (target) => { if (!waiting(target)) schedule(focused(target)); };
     layer.addEventListener('wheel', wheel, { passive: false });
+    const stopPanning = panFromCards(layer, () => renderer.getCanvases().mouse);
     layer.addEventListener('focusin', focusin);
     layer.addEventListener('keydown', keydown);
     renderer.on('resize', keepTier);
@@ -264,6 +266,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
+      stopPanning();
       layer.removeEventListener('focusin', focusin);
       layer.removeEventListener('keydown', keydown);
       resized.disconnect();
