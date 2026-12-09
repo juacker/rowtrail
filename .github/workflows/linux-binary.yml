@@ -1,0 +1,58 @@
+name: Linux binary
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/linux-binary.yml'
+      - '.github/scripts/*linux-binary.sh'
+      - '.github/scripts/rust-licenses.hbs'
+      - 'web/vite.config.ts'
+      - 'deny.toml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/**/Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'web/package*.json'
+      - 'web/.nvmrc'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          package-manager-cache: false
+      - name: Build production UI
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npm run check:no-mock
+          mkdir -p ../target
+          mv dist/THIRD-PARTY-WEB.md ../target/
+      - name: Build optimized executable
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p rowtrail-server
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-about@0.9.3
+      - name: Package Linux x86_64 archive with dependency notices
+        run: bash .github/scripts/package-linux-binary.sh
+      - name: Verify the archive on Ubuntu 24.04
+        run: bash .github/scripts/smoke-linux-binary.sh dist web/dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rowtrail-linux-x86_64-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

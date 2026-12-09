@@ -2,6 +2,20 @@
 
 **Follow the trail through your data.** Rowtrail is a local, read-only visual explorer for SQLite. Search for a value, open a matching row as a card and follow its relationships to other records.
 
+## Download for Linux
+
+For an x86_64 Linux desktop with glibc, check the **Assets** list on [GitHub Releases](https://github.com/juacker/rowtrail/releases). When a release includes the Linux binary, download `rowtrail-linux-x86_64.tar.gz` and `rowtrail-linux-x86_64.tar.gz.sha256` into the same empty directory. The build and smoke test use Ubuntu 24.04 (glibc 2.39). It includes the web UI and runs without Rust or Node.js.
+
+From the download directory, verify the archive, extract it, and start Rowtrail:
+
+```sh
+sha256sum --check rowtrail-linux-x86_64.tar.gz.sha256 &&
+tar -xzf rowtrail-linux-x86_64.tar.gz &&
+./rowtrail
+```
+
+Keep the terminal open while exploring. If your browser does not open, paste the complete session link printed in the terminal into your browser. Keep the link private because it grants access to the running session. Press **Ctrl+C** to stop Rowtrail.
+
 ## Install from source on Linux
 
 From the repository root, use a POSIX shell, rustup, a C compiler and linker, and Node.js with npm. Rust is pinned in `rust-toolchain.toml` and Node.js in `web/.nvmrc`. With [nvm](https://github.com/nvm-sh/nvm) installed, run the following. Build the production web UI before compiling Rust so the executable embeds the UI.

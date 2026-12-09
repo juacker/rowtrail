@@ -23,6 +23,7 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: 'dist',
+    license: { fileName: 'THIRD-PARTY-WEB.md' },
     sourcemap: false,
   },
   test: {
