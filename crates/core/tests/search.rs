@@ -111,7 +111,7 @@ async fn limits_and_empty_query() {
 }
 
 #[tokio::test]
-async fn isolates_stale_table_and_invalid_text() {
+async fn isolates_stale_table_and_reads_invalid_text() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("private.db");
     execute(&path,"CREATE TABLE a(email TEXT); CREATE TABLE b(email TEXT, name TEXT); INSERT INTO b VALUES ('secret@example.com',cast(x'ff' as text)); CREATE TABLE c(email TEXT); INSERT INTO c VALUES ('secret@example.com');").await;
@@ -121,12 +121,93 @@ async fn isolates_stale_table_and_invalid_text() {
         .await
         .unwrap();
     assert_eq!(r.searched, 3);
-    assert_eq!(r.hits.len(), 1);
-    assert_eq!(r.hits[0].entity, "db:main.c");
+    assert_eq!(r.hits.len(), 2);
+    assert_eq!(r.hits[0].entity, "db:main.b");
+    assert_eq!(
+        r.hits[0].row.row["name"],
+        json!({"$bytes": "/w==", "len": 1})
+    );
+    assert_eq!(r.hits[0].row.label, "B");
+    assert_eq!(r.hits[1].entity, "db:main.c");
     assert_eq!(
         to_value(r.errors).unwrap(),
-        json!([{"entity":"db:main.a","column":"email","message":"query failed"},{"entity":"db:main.b","column":"email","message":"query failed"}])
+        json!([{"entity":"db:main.a","column":"email","message":"query failed"}])
     );
+}
+
+#[tokio::test]
+async fn invalid_utf8_text_is_returned_as_binary() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("utf8.db");
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    let long = "ff".repeat(70);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE t (code TEXT PRIMARY KEY, name TEXT, note TEXT);
+         INSERT INTO t VALUES ('ok', 'héllo', CAST(x'{long}' AS TEXT));
+         INSERT INTO t VALUES (CAST(x'ff' AS TEXT), 'héllo', 'fine');
+         CREATE TABLE f (code TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT);
+         INSERT INTO f VALUES (CAST(x'ff' AS TEXT), 'a@example.com', 'héllo');
+         CREATE TABLE ab (a TEXT, b TEXT, email TEXT NOT NULL UNIQUE, name TEXT, PRIMARY KEY (a, b));
+         CREATE TABLE ba (a TEXT, b TEXT, email TEXT NOT NULL UNIQUE, name TEXT, PRIMARY KEY (b, a));
+         INSERT INTO ab VALUES (NULL, CAST(x'ff' AS TEXT), 'bad@example.com', 'héllo'),
+           (NULL, 'x', 'null@example.com', 'héllo');
+         INSERT INTO ba SELECT * FROM ab;"
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let (s, sc) = open(&path, "db").await;
+    let r = search(&[(&s, &sc)], "héllo", None).await.unwrap();
+    assert!(r.errors.is_empty());
+    assert_eq!(r.hits.len(), 7);
+    // The invalid primary key is the chosen key, so the valid unique key does not replace it.
+    let fallback = r.hits.iter().find(|h| h.entity == "db:main.f").unwrap();
+    assert_eq!(fallback.row.key, None);
+    // In either column order, a NULL beside invalid text does not hand the row its unique key.
+    for entity in ["db:main.ab", "db:main.ba"] {
+        let key = |email: &str| {
+            let hit = r
+                .hits
+                .iter()
+                .find(|h| h.entity == entity && h.row.row["email"] == email)
+                .unwrap();
+            to_value(&hit.row.key).unwrap()
+        };
+        assert_eq!(key("bad@example.com"), json!(null), "{entity}");
+        assert_eq!(
+            key("null@example.com"),
+            json!({"email": "null@example.com"}),
+            "{entity}"
+        );
+    }
+    let valid = &r
+        .hits
+        .iter()
+        .find(|h| h.entity == "db:main.t" && h.row.row["code"] == "ok")
+        .unwrap()
+        .row;
+    assert_eq!(to_value(&valid.key).unwrap(), json!({"code": "ok"}));
+    assert_eq!(valid.row["name"], "héllo");
+    assert_eq!(
+        valid.row["note"],
+        json!({"$bytes": "/".repeat(85) + "w==", "len": 70})
+    );
+    let invalid = &r
+        .hits
+        .iter()
+        .find(|h| h.entity == "db:main.t" && h.row.row["code"] != "ok")
+        .unwrap()
+        .row;
+    assert_eq!(invalid.key, None);
+    assert_eq!(invalid.row["code"], json!({"$bytes": "/w==", "len": 1}));
+    assert_eq!(invalid.row["name"], "héllo");
+    assert_eq!(invalid.row["note"], "fine");
 }
 
 #[tokio::test]

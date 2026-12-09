@@ -18,6 +18,7 @@ fn table(name: &str, columns: &[(&str, &str)], pk: &[&str]) -> RawTable {
         unique_constraints: vec![],
         foreign_keys: vec![],
         row_estimate: None,
+        utf16_text: false,
     }
 }
 
@@ -111,7 +112,7 @@ fn real_fk_takes_precedence_and_matches_wire_shape() {
     assert_eq!(
         to_value(schema.relations).unwrap(),
         json!([{
-            "id":"c1:fk:orders.user_id->users.id", "kind":"fk", "confidence":1.0,
+            "id":"c1:fk:orders.user_id->users.id", "kind":"fk", "navigable":true, "confidence":1.0,
             "from":{"entity":"c1:main.orders","columns":["user_id"]},"to":{"entity":"c1:main.users","columns":["id"]},"name":"orders.user_id → users"
         }])
     );

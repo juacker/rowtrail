@@ -21,6 +21,42 @@ it('reselects canonical composite keys, distinguishing entities, arrays, value t
   expect(store.addRelated(anonymous, relation, 'incoming', [row(3)])).toEqual([]);
 });
 
+it('reselects an open keyless hit and gives every other keyless hit its own node', () => {
+  const store = new GraphStore();
+  const keyless = { entity: 'events', column: 'event', row: { entity: 'events', key: null, label: 'login', row: { event: 'login' } } };
+  const focus = vi.fn();
+  store.subscribe((event) => { if (event.type === 'focus') focus(event); });
+  const id = store.openHit(keyless);
+  expect(focus).toHaveBeenLastCalledWith({ type: 'focus', nodes: [id], showCard: true });
+  expect(store.selectedAsCard).toBe(true);
+  store.select(id);
+  expect(store.selectedAsCard).toBe(false);
+  const version = store.version;
+  expect([store.openHit(keyless), store.version, store.selected]).toEqual([id, version, id]);
+  const identical = structuredClone(keyless);
+  expect(store.hitNode(identical)).toBeNull();
+  const other = store.openHit(identical);
+  expect(other).not.toBe(id);
+  expect(store.hitNode(keyless)).toBe(id);
+  store.remove(id);
+  expect(store.hitNode(keyless)).toBeNull();
+  expect(store.openHit(keyless)).not.toBe(id);
+  expect(store.graph.order).toBe(2);
+});
+
+it('reports keyed hits opened by any path and reuses their node from fresh hits', () => {
+  const store = new GraphStore();
+  const parent = store.addRow(row(1));
+  const child = store.addRelated(parent, relation, 'incoming', [row(2)])[0]!;
+  const hit = { entity: 'people', column: 'name', row: row(2) };
+  expect(store.hitNode(hit)).toBe(child);
+  expect(store.openHit(structuredClone(hit))).toBe(child);
+  expect(store.hitNode({ ...hit, row: row(3) })).toBeNull();
+  const before = store.version;
+  store.clear();
+  expect([store.hitNode(hit), store.version > before]).toEqual([null, true]);
+});
+
 it('starts at the parent and reserves distinct final positions across interleaved expansions', () => {
   const store = new GraphStore();
   const root = store.addRow(row(0));

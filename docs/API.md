@@ -2,6 +2,10 @@
 
 All routes live under `/api` and require `Authorization: Bearer <token>` (401 if missing/wrong), except `/api/health`.
 Errors: status 4xx/5xx with body `{"error": {"code": string, "message": string}}`.
+Error codes: `bad_request` (400, malformed body or invalid value), `invalid_key` (400), `unsupported_url` (400),
+`unauthorized` (401), `forbidden` (403), `not_found` (404, unknown route, connection, entity, relation or row),
+`method_not_allowed` (405), `navigation_unavailable` (422), `connect_failed` (502), `cannot_open_readonly` (502),
+`query_failed` (502), `timeout` (504) and `internal` (500). Error messages do not repeat the connection URL.
 Ordinary numeric cells serialize as JSON numbers. Integers with magnitude greater than 2^53 serialize
 as decimal strings. JSON cells contain parsed JSON values. The same integer rule applies to
 integer literals anywhere in parsed JSON cells, including nested objects and arrays. Fractional and
@@ -9,7 +13,8 @@ exponential JSON numbers remain numbers when representable. If the JSON is inval
 unrepresentable number such as `1e400`, the entire document is returned as stored text.
 
 Text serializes as a string, NULL as `null`, and binary values as `{"$bytes": <base64 preview>, "len": n}`.
-The preview contains at most 64 bytes. A longer binary component disqualifies a candidate row key.
+The preview contains at most 64 bytes, and `n` is the full byte length. A longer binary component disqualifies
+a candidate row key. Stored text that is not valid UTF-8 serializes like a binary value.
 Finite decimal values serialize as strings. Stored REAL infinities in float and decimal columns serialize
 as `"Infinity"` or `"-Infinity"`. In other column families they serialize as `null`.
 
@@ -26,6 +31,9 @@ suffixes, and numeric Unix or Julian times are returned as stored. Keys retain t
   For example, the table `we.ird-na,me>` has entity ID `c1:main.we%2Eird%2Dna%2Cme%3E` on SQLite connection `c1`.
 - `RowKey`: object `{ <pk_col>: value, ... }` with the primary key values (or the columns of a unique
   constraint used as key; if the table has no usable key, `null` and the row is not expandable).
+  A row whose key holds text that is not valid UTF-8 gets `key: null`; the rest of the row is still returned.
+  In a SQLite database that stores text as UTF-16, a key text value with a character above U+FFFF (an emoji,
+  for example) also gets `key: null`, because SQLite can read a malformed value as that same text.
 
 ## Types (TypeScript)
 ```ts
@@ -64,6 +72,7 @@ interface Relation {
   from: RelationEnd;                // "many" side (holds the FK), e.g. orders.user_id
   to: RelationEnd;                  // "one" side (referenced), e.g. users.id
   kind: "fk" | "inferred";
+  navigable: boolean;               // false disables both directions
   confidence: number;               // 1.0 for fk
   name: string;                     // readable, e.g. "orders.user_id → users"
 }
@@ -81,7 +90,13 @@ interface RowRef { entity: string; key: Record<string, unknown> | null; label: s
 Body `{ "name"?: string, "url": string }`. Supported URLs:
 `postgres://…`, `postgresql://…`, `mysql://…`, `mariadb://…`, `sqlite:///abs/path.db` or `sqlite://relative.db`,
 `mssql://user:pass@host:1433/db` or `sqlserver://…`. Connects, applies read-only mode, introspects.
-→ `201 ConnectionInfo`. Errors: `400 unsupported_url`, `502 connect_failed`.
+→ `201 ConnectionInfo`. Errors: `400 unsupported_url`, `502 connect_failed`, `502 cannot_open_readonly`.
+Only SQLite connects in this version; other supported schemes return `unsupported_url`.
+
+`cannot_open_readonly` means SQLite could not open the file read-only: the file or its folder is not
+readable, or a WAL database's `-wal` or `-shm` file is missing and its folder is not writable. Opening
+can succeed and the first read fail, so `POST /api/connections/{id}/refresh` and the row endpoints can
+also return it, and a search reports it per column as `database could not be opened read-only`.
 
 ### `GET /api/connections` → `ConnectionInfo[]`
 ### `DELETE /api/connections/{id}` → `204`
@@ -118,7 +133,7 @@ Email and UUID queries use equality on compatible columns.
 Body `{ "entity": string, "key": object }` → `RowRef` (404 if not found).
 
 ### `POST /api/neighbors`
-Body `{ "entity": string, "key": object }` → for each relation touching the entity:
+Body `{ "entity": string, "key": object }` → for each navigable relation touching the entity:
 ```ts
 {
   groups: {
@@ -136,6 +151,10 @@ Body `{ "entity": string, "key": object }` → for each relation touching the en
 Body `{ "entity": string, "key": object, "relation": string, "direction": "outgoing"|"incoming",
         "limit"?: number (default 25, max 1000), "offset"?: number }`
 → `{ "rows": RowRef[], "total": number }` (total = -1 if unknown).
+
+SQLite compares declared references using the stored columns and the parent column's collation. Each component of a composite reference must have the same SQLite affinity on both sides. A mismatch, or an empty catalog type whose affinity is ambiguous, sets `navigable` to `false`. The relation remains in the schema, `/api/neighbors` omits it, and a direct `/api/related` request returns `422 navigation_unavailable`. A supported reference with a NULL component or no matching row has count zero. Inferred text links require an exact, case-sensitive match in both directions. An inferred link is navigable only when its column has the same SQLite affinity as the target key; otherwise, for example `SERIAL` (NUMERIC) against `INTEGER`, it has `navigable: false` and behaves like an unavailable declared reference.
+
+Counts and pages are separate live reads and may differ during concurrent edits. SQLite query-width limits on wide keys and page ordering surface as query errors.
 
 ## Server security
 - Bind `127.0.0.1`. Validate `Host` ∈ {`127.0.0.1:PORT`, `localhost:PORT`} → otherwise 403.

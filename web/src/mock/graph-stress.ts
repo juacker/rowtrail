@@ -1,5 +1,5 @@
 import type Sigma from 'sigma';
-import { minimumSpacing, type GraphStore, type RowNode, type RelationEdge } from '../graph/store';
+import { minimumSpacing, type GraphStore, type CanvasNode, type RelationEdge } from '../graph/store';
 import type { RowRef } from '../api';
 
 export function populateStressGraph(store: GraphStore, rowCount = 10_000) {
@@ -16,7 +16,7 @@ export function populateStressGraph(store: GraphStore, rowCount = 10_000) {
   return root;
 }
 
-export function stressGraph(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>) {
+export function stressGraph(store: GraphStore, renderer: Sigma<CanvasNode, RelationEdge>) {
   const params = new URLSearchParams(location.search);
   if (params.has('tiers')) {
     populateStressGraph(store, params.get('tiers') === 'narrow' ? 2 : 1500);

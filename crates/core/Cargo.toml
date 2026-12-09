@@ -11,7 +11,8 @@ publish = false
 [dependencies]
 base64 = "=0.22.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
-serde_json = "=1.0.157"
+# Keys come back as JSON numbers; they must parse to the exact double that was serialized.
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 # SQLx exposes a semver-exempt raw SQLite connection handle that we pass to
 # libsqlite3-sys. Pin both crates to exact versions and upgrade them together.
 libsqlite3-sys = { version = "=0.40.0", default-features = false }

@@ -1,8 +1,9 @@
 # Rowtrail — Architecture
 
-Rowtrail is a **read-only** visual database explorer. A single Rust binary starts a local web server
-and opens the user's browser; the web UI shows rows as cards on a canvas, with a GPU-rendered (WebGL)
-overview when zoomed out.
+Rowtrail is a **read-only** visual database explorer. A single Rust binary starts a local web server,
+prints a private session link, and opens the default browser when supported and enabled. If the browser
+doesn't open, use the complete printed link. The web UI shows rows as cards on a canvas, with a
+GPU-rendered (WebGL) overview when zoomed out.
 
 ## Key requirements
 - **READ-ONLY (critical).** It must be impossible to modify data, enforced by several independent layers.
@@ -49,8 +50,9 @@ rowtrail/
 
 ## Local server — security
 - Listens only on `127.0.0.1` (random free port or `--port`).
-- A random 32-byte token is generated at startup; the app opens `http://127.0.0.1:PORT/#token=...`.
-  The frontend stores it in `sessionStorage` and sends it as `Authorization: Bearer <token>`.
+- At startup, the server generates a random 32-byte token and prints `http://127.0.0.1:PORT/#token=...`.
+  When automatic opening is enabled and supported, the launcher opens a private redirect file.
+  The frontend stores the token in `sessionStorage` and sends it as `Authorization: Bearer <token>`.
 - Any request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` is rejected (anti DNS-rebinding),
   as is any request with an `Origin` other than our own.
 - Connections: in memory only for the MVP. Later, connections and their sections are saved in a local settings
@@ -74,10 +76,9 @@ rowtrail/
 - **Grouping:** when a relation has more than 25 rows, or an unknown count (counting timed out), the UI shows a
   group card ("1,243 orders", or "count unavailable") that pages through the rows 25 at a time, instead of
   1,243 cards.
-- **Link tables:** a table whose primary key is exactly its two declared foreign keys (`kind: "fk"`) is a link
-  table; inferred relations do not count. The UI detects link tables from the schema (`primary_key` and
-  `relations`) and can hop through one in a single step (accounts → space members → spaces) using the
-  existing endpoints, showing the link row's other fields on the connector between the two cards.
+- **Link tables.** Follow the ordinary relation to a link row, inspect its fields on the card, then
+  follow its relation to the target row. For example, from a product, open a `product_categories`
+  row and follow its category relation. The one-step shortcut is deferred beyond the first SQLite MVP.
 
 ## Frontend
 - React + TypeScript + Vite. Canvas: **graphology** holds the graph state, the placement code computes the

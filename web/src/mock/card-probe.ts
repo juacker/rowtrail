@@ -1,5 +1,5 @@
 import type Sigma from 'sigma';
-import type { GraphStore, RelationEdge, RowNode } from '../graph/store';
+import type { GraphStore, RelationEdge, CanvasNode } from '../graph/store';
 import { populateStressGraph } from './graph-stress';
 
 const nextFrame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
@@ -9,7 +9,7 @@ function hostCanvasOnly(host: HTMLElement) {
   if (canvas) canvas.style.cssText = 'position:fixed;inset:0;z-index:10';
 }
 
-export async function probeCards(store: GraphStore, renderer: Sigma<RowNode, RelationEdge>, count: number) {
+export async function probeCards(store: GraphStore, renderer: Sigma<CanvasNode, RelationEdge>, count: number) {
   const params = new URLSearchParams(location.search);
   const light = params.has('light');
   const lightNodes = Number(params.get('nodes') ?? 500);
@@ -41,7 +41,7 @@ export async function probeCards(store: GraphStore, renderer: Sigma<RowNode, Rel
     const origin = renderer.graphToViewport(node);
     const card = document.createElement('article');
     card.style.cssText = `position:absolute;left:${origin.x}px;top:${origin.y}px;transform:translate(-50%,-50%);width:210px;padding:8px;background:#1f2937;color:white;border:1px solid #718096;border-radius:4px;font:14px/1.3 system-ui`;
-    for (const [tag, value] of [['strong', `Record ${node.label}`], ['div', node.row.entity], ['div', 'Status · Active'], ['div', 'Updated · 2026-01-01'], ['small', '+1 more']] as const) {
+    for (const [tag, value] of [['strong', `Record ${node.label}`], ['div', node.kind === 'row' ? node.row.entity : node.group.entity], ['div', 'Status · Active'], ['div', 'Updated · 2026-01-01'], ['small', '+1 more']] as const) {
       const field = document.createElement(tag);
       field.textContent = value;
       card.append(field);

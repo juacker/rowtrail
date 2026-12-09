@@ -4,7 +4,7 @@ use crate::{
     query::{Predicate, ReadQuery, Value},
     row::RowRef,
     schema::{Column, Entity, Schema, Semantic},
-    source::{Row, Source, SourceError},
+    source::{DatabaseErrorKind, Row, Source, SourceError},
 };
 use futures_util::future::join_all;
 use serde::Serialize;
@@ -160,7 +160,7 @@ impl ColumnSearch<'_> {
     ) -> Result<Vec<Row>, SourceError> {
         // LIKE can stop at an embedded NUL and match an unrelated shorter value.
         if matches!(&predicate, Predicate::Prefix(_, text) if text.contains('\0')) {
-            return Err(SourceError::Query(crate::source::DatabaseErrorKind::Other));
+            return Err(SourceError::Query(DatabaseErrorKind::Other));
         }
         let columns = self.entity.columns.iter().map(|c| c.name.clone()).collect();
         let query = ReadQuery::rows(&self.entity.schema, &self.entity.table, columns, limit)
@@ -282,10 +282,12 @@ async fn search_with(
                         result.errors.push(ColumnError {
                             entity: job.entity.id.clone(),
                             column: job.column.name.clone(),
-                            message: if e == SourceError::Timeout {
-                                "query timed out"
-                            } else {
-                                "query failed"
+                            message: match e {
+                                SourceError::Timeout => "query timed out",
+                                SourceError::Query(DatabaseErrorKind::CannotOpen) => {
+                                    "database could not be opened read-only"
+                                }
+                                _ => "query failed",
                             },
                         });
                     }

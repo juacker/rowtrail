@@ -89,6 +89,7 @@ function relation(
     from: { entity: from.entity.id, columns: fromCols },
     to: { entity: to.entity.id, columns: toCols },
     kind,
+    navigable: true,
     confidence: kind === 'fk' ? 1 : confidence,
     name: `${from.entity.table}.${fromCols.join(', ')} → ${to.entity.table}`,
   };

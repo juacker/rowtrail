@@ -34,10 +34,10 @@ impl Session {
     ) -> Result<Self, SourceError> {
         // An absolute path also prevents SQLite interpreting a filename as a file: URI.
         let path = path.canonicalize().map_err(|err| {
-            SourceError::Connect(if err.kind() == std::io::ErrorKind::NotFound {
-                DatabaseErrorKind::MissingFile
-            } else {
-                DatabaseErrorKind::Other
+            SourceError::Connect(match err.kind() {
+                std::io::ErrorKind::NotFound => DatabaseErrorKind::MissingFile,
+                std::io::ErrorKind::PermissionDenied => DatabaseErrorKind::CannotOpen,
+                _ => DatabaseErrorKind::Other,
             })
         })?;
         let options = SqliteConnectOptions::new()
@@ -107,6 +107,9 @@ impl CheckedRead {
     fn rows(query: &ReadQuery) -> Result<Self, SourceError> {
         let (sql, values) = query.render(Engine::Sqlite);
         assert_select(&sql, Engine::Sqlite)?;
+        if values.iter().any(|v| matches!(v, Value::NonUtf8Text(_))) {
+            return Err(SourceError::Query(DatabaseErrorKind::Other));
+        }
         Ok(Self { sql, values })
     }
 
@@ -143,11 +146,10 @@ impl CheckedRead {
         start: Instant,
         timeout: Duration,
     ) -> Result<Vec<SqliteRow>, SourceError> {
-        connection
-            .lock_handle()
-            .await
-            .map_err(query_error)?
-            .set_progress_handler(1000, move || start.elapsed() < timeout);
+        fetch_interruptible(self.statement(), connection, start, timeout).await
+    }
+
+    fn statement(self) -> Statement {
         let mut statement = sqlx::query(AssertSqlSafe(self.sql));
         for v in self.values {
             statement = match v {
@@ -155,17 +157,45 @@ impl CheckedRead {
                 Value::Integer(i) => statement.bind(i),
                 Value::Float(x) => statement.bind(x),
                 Value::Text(s) => statement.bind(s),
-                Value::Bytes(b) => statement.bind(b),
+                // Non-UTF-8 text is rejected when the read is checked.
+                Value::Bytes(b) | Value::NonUtf8Text(b) => statement.bind(b),
             };
         }
-        statement.fetch_all(connection).await.map_err(|err| {
-            if start.elapsed() >= timeout {
-                SourceError::Timeout
-            } else {
-                query_error(err)
-            }
-        })
+        statement
     }
+}
+
+type Statement = sqlx::query::Query<'static, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>;
+
+/// SQLite calls the progress handler roughly every 1,000 virtual-machine instructions, and can
+/// call it while preparing a statement that loads the schema. The statement fails at the first
+/// call after the budget is spent. Work between calls runs on, so the worker can outlast the
+/// budget; callers bound their own wait with a timer. A failure after the budget is a timeout.
+async fn fetch_interruptible(
+    statement: Statement,
+    connection: &mut SqliteConnection,
+    start: Instant,
+    timeout: Duration,
+) -> Result<Vec<SqliteRow>, SourceError> {
+    let mut handle = connection.lock_handle().await.map_err(query_error)?;
+    #[cfg(test)]
+    let trace = tests::Trace::of(&mut handle);
+    handle.set_progress_handler(1000, move || {
+        let proceed = start.elapsed() < timeout;
+        #[cfg(test)]
+        if !proceed && let Some(trace) = trace {
+            trace.record(tests::Trace::STOP_REQUESTED);
+        }
+        proceed
+    });
+    drop(handle);
+    statement.fetch_all(connection).await.map_err(|err| {
+        if start.elapsed() >= timeout {
+            SourceError::Timeout
+        } else {
+            query_error(err)
+        }
+    })
 }
 
 #[expect(unsafe_code)]
@@ -186,12 +216,14 @@ fn database_error_kind(error: &sqlx::Error) -> DatabaseErrorKind {
     let Some(database) = error.as_database_error() else {
         return DatabaseErrorKind::Other;
     };
-    let code = database
-        .code()
-        .and_then(|code| code.parse::<i32>().ok())
-        .map(|code| code & 0xff);
-    match code {
+    let code = database.code().and_then(|code| code.parse::<i32>().ok());
+    // SQLITE_READONLY_DIRECTORY: a missing WAL side file cannot be created next to the database.
+    if code == Some(1544) {
+        return DatabaseErrorKind::CannotOpen;
+    }
+    match code.map(|code| code & 0xff) {
         Some(5 | 6) => DatabaseErrorKind::Busy,
+        Some(14) => DatabaseErrorKind::CannotOpen,
         Some(1) if database.message().starts_with("no such table: ") => {
             DatabaseErrorKind::MissingTable
         }
@@ -218,7 +250,10 @@ fn decode(row: &SqliteRow) -> Result<Row, SourceError> {
                 match raw.type_info().name() {
                     "INTEGER" => Value::Integer(row.try_get(i).map_err(query_error)?),
                     "REAL" => Value::Float(row.try_get(i).map_err(query_error)?),
-                    "TEXT" => Value::Text(row.try_get(i).map_err(query_error)?),
+                    "TEXT" => match String::from_utf8(row.try_get(i).map_err(query_error)?) {
+                        Ok(text) => Value::Text(text),
+                        Err(invalid) => Value::NonUtf8Text(invalid.into_bytes()),
+                    },
                     "BLOB" => Value::Bytes(row.try_get(i).map_err(query_error)?),
                     _ => return Err(SourceError::Query(DatabaseErrorKind::Other)),
                 }
@@ -236,7 +271,7 @@ mod tests {
         source::DEFAULT_TIMEOUT,
     };
     use sqlx::{Connection, Executor, SqliteConnection};
-    use std::{fs, path::PathBuf};
+    use std::{ffi::CStr, fs, path::PathBuf};
     use tempfile::{TempDir, tempdir};
     async fn fixture() -> (TempDir, PathBuf, SqliteConnection) {
         let dir = tempdir().unwrap();
@@ -499,6 +534,243 @@ mod tests {
         );
     }
 
+    /// Events on one connection: each statement that starts running, the authorization of
+    /// `PRAGMA encoding` during its preparation, and each stop the progress handler requests.
+    pub(super) struct Trace {
+        encoding_delay: Duration,
+        events: std::sync::Mutex<Vec<String>>,
+    }
+    impl Trace {
+        const CLIENT_DATA: &CStr = c"rowtrail-test-trace";
+        const ENCODING_AUTHORIZED: &str = "<authorized PRAGMA encoding>";
+        pub(super) const STOP_REQUESTED: &str = "<progress handler requested stop>";
+
+        /// The trace registered on this connection, if any.
+        #[expect(unsafe_code)]
+        pub(super) fn of(
+            handle: &mut sqlx::sqlite::LockedSqliteHandle<'_>,
+        ) -> Option<&'static Self> {
+            // SAFETY: the guard holds the connection exclusively. Only `trace_statements` sets
+            // this name, to a leaked Trace.
+            let data = unsafe {
+                libsqlite3_sys::sqlite3_get_clientdata(
+                    handle.as_raw_handle().as_ptr(),
+                    Self::CLIENT_DATA.as_ptr(),
+                )
+            };
+            // SAFETY: as above, a non-null pointer is a leaked, never freed Trace.
+            unsafe { data.cast::<Self>().as_ref() }
+        }
+
+        pub(super) fn record(&self, event: &str) {
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(event.into());
+        }
+
+        fn started(&self, sql: &str) -> bool {
+            self.events.lock().unwrap().iter().any(|s| s == sql)
+        }
+
+        fn events_since(&self, event: &str) -> Vec<String> {
+            let events = self.events.lock().unwrap();
+            let at = events.iter().position(|e| e == event).expect(event);
+            events[at + 1..].to_vec()
+        }
+    }
+
+    /// Registers a Trace on the connection, which also delays `PRAGMA encoding` when it starts.
+    #[expect(unsafe_code)]
+    async fn trace_statements(
+        conn: &mut SqliteConnection,
+        encoding_delay: Duration,
+    ) -> &'static Trace {
+        use libsqlite3_sys::{SQLITE_OK, SQLITE_PRAGMA};
+        use std::ffi::{c_char, c_int, c_uint, c_void};
+
+        extern "C" fn record(
+            _: c_uint,
+            context: *mut c_void,
+            _: *mut c_void,
+            sql: *mut c_void,
+        ) -> c_int {
+            // SAFETY: SQLITE_TRACE_STMT passes the statement's NUL-terminated SQL text, and the
+            // context is the leaked Trace below.
+            let (sql, trace) = unsafe {
+                (
+                    CStr::from_ptr(sql as *const c_char),
+                    &*(context as *const Trace),
+                )
+            };
+            trace.record(&sql.to_string_lossy());
+            if sql.to_bytes() == b"PRAGMA encoding" {
+                std::thread::sleep(trace.encoding_delay);
+            }
+            0
+        }
+
+        extern "C" fn authorize(
+            context: *mut c_void,
+            action: c_int,
+            name: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+            _: *const c_char,
+        ) -> c_int {
+            if action != SQLITE_PRAGMA {
+                return SQLITE_OK;
+            }
+            // SAFETY: the context is the leaked Trace below. For SQLITE_PRAGMA the first argument
+            // is the pragma's NUL-terminated name.
+            let (trace, name) = unsafe { (&*(context as *const Trace), CStr::from_ptr(name)) };
+            if name.to_bytes() == b"encoding" {
+                trace.record(Trace::ENCODING_AUTHORIZED);
+            }
+            SQLITE_OK
+        }
+
+        let trace: &'static Trace = Box::leak(Box::new(Trace {
+            encoding_delay,
+            events: Default::default(),
+        }));
+        let context = std::ptr::from_ref(trace).cast_mut().cast();
+        let mut handle = conn.lock_handle().await.unwrap();
+        let db = handle.as_raw_handle().as_ptr();
+        // SAFETY: the guard holds the connection exclusively. The context is leaked, so it outlives
+        // the connection, and no destructor is registered for it.
+        let rcs = unsafe {
+            [
+                libsqlite3_sys::sqlite3_trace_v2(
+                    db,
+                    libsqlite3_sys::SQLITE_TRACE_STMT,
+                    Some(record),
+                    context,
+                ),
+                libsqlite3_sys::sqlite3_set_authorizer(db, Some(authorize), context),
+                libsqlite3_sys::sqlite3_set_clientdata(
+                    db,
+                    Trace::CLIENT_DATA.as_ptr(),
+                    context,
+                    None,
+                ),
+            ]
+        };
+        assert_eq!(rcs, [SQLITE_OK; 3]);
+        trace
+    }
+
+    /// The connection's identity and the bytes its parsed schema occupies.
+    #[expect(unsafe_code)]
+    async fn schema_memory(conn: &mut SqliteConnection) -> (usize, i32) {
+        let mut handle = conn.lock_handle().await.unwrap();
+        let db = handle.as_raw_handle().as_ptr();
+        let (mut used, mut highwater) = (0, 0);
+        // SAFETY: the guard holds the connection exclusively for the call.
+        let rc = unsafe {
+            libsqlite3_sys::sqlite3_db_status(
+                db,
+                libsqlite3_sys::SQLITE_DBSTATUS_SCHEMA_USED,
+                &mut used,
+                &mut highwater,
+                0,
+            )
+        };
+        assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+        (db as usize, used)
+    }
+
+    #[tokio::test]
+    async fn slow_encoding_read_times_out_at_the_statement_budget() {
+        let (_dir, path, _writer) = fixture().await;
+        let delay = Duration::from_millis(400);
+        let mut session = Session::open_pool(&path, Duration::from_millis(100), 1)
+            .await
+            .unwrap();
+        session.schema_timeout = Duration::from_secs(3);
+        let mut conn = session.pool.acquire().await.unwrap();
+        let trace = trace_statements(&mut conn, delay).await;
+        drop(conn);
+        let start = Instant::now();
+        let result = session.introspect().await;
+        let elapsed = start.elapsed();
+        assert!(trace.started("PRAGMA encoding"));
+        session.timeout = Duration::from_secs(2);
+        assert!(matches!(result, Err(SourceError::Timeout)), "{result:?}");
+        assert!(elapsed < delay, "{elapsed:?}");
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_schema_load_is_interrupted_at_the_statement_budget() {
+        // SQLite parses the schema while preparing a connection's first statement that needs it,
+        // here `PRAGMA encoding`.
+        const TABLES: usize = 400;
+        const COLUMNS: usize = 100;
+        let (_dir, path, mut writer) = fixture().await;
+        let columns: Vec<_> = (0..COLUMNS)
+            .map(|c| format!("c{c} INTEGER CHECK (c{c} BETWEEN {c} AND {c} + 100)"))
+            .collect();
+        let columns = columns.join(", ");
+        let ddl: String = (0..TABLES)
+            .map(|n| format!("CREATE TABLE w{n} ({columns});"))
+            .collect();
+        writer
+            .execute(AssertSqlSafe(format!("BEGIN; {ddl} COMMIT;")))
+            .await
+            .unwrap();
+        writer.close().await.unwrap();
+        let mut session = Session::open_pool(&path, Duration::from_millis(10), 1)
+            .await
+            .unwrap();
+        session.schema_timeout = Duration::from_secs(10);
+        let mut conn = session.pool.acquire().await.unwrap();
+        let trace = trace_statements(&mut conn, Duration::ZERO).await;
+        let (worker, unloaded) = schema_memory(&mut conn).await;
+        drop(conn);
+        let result = session.introspect().await;
+        assert!(
+            matches!(result, Err(SourceError::Timeout)),
+            "{:?}",
+            result.map(|t| t.len())
+        );
+        // The checkout waits for the worker, so this observes where the worker stopped, whatever
+        // the caller's timers did.
+        let mut conn = session.pool.acquire().await.unwrap();
+        assert_eq!(schema_memory(&mut conn).await, (worker, unloaded));
+        // Between BEGIN and the rollback the worker only prepared the encoding read, and its
+        // progress handler, not a caller timer or another error, stopped that preparation.
+        assert_eq!(
+            trace.events_since("BEGIN"),
+            [
+                Trace::ENCODING_AUTHORIZED,
+                Trace::STOP_REQUESTED,
+                "ROLLBACK"
+            ]
+        );
+        drop(conn);
+        session.timeout = Duration::from_secs(5);
+        assert_eq!(
+            session
+                .execute(&ReadQuery::count("main", "t"))
+                .await
+                .unwrap()[0][0]
+                .1,
+            Value::Integer(3)
+        );
+        let mut conn = session.pool.acquire().await.unwrap();
+        let (recovered, loaded) = schema_memory(&mut conn).await;
+        assert_eq!(recovered, worker);
+        assert!(trace.started("SELECT COUNT(*) FROM `main`.`t` LIMIT ?"));
+        assert!(loaded > unloaded, "{loaded} <= {unloaded}");
+    }
     #[tokio::test]
     async fn blocked_catalog_statement_times_out_before_schema_deadline() {
         let (_dir, path, mut writer) = fixture().await;
@@ -586,6 +858,14 @@ mod tests {
             s.execute(&ReadQuery::count("main", "a\0b")).await,
             Err(SourceError::Guard(_))
         ));
+        let unbindable = ReadQuery::count("main", "t").filter(Predicate::Equal(
+            "name".into(),
+            Value::NonUtf8Text(vec![0xff]),
+        ));
+        assert_eq!(
+            s.execute(&unbindable).await,
+            Err(SourceError::Query(DatabaseErrorKind::Other))
+        );
     }
 
     #[tokio::test]
@@ -731,5 +1011,62 @@ mod tests {
         assert_eq!(s.execute(&count).await.unwrap()[0][0].1, Value::Integer(4));
         s.pool.close().await;
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unopenable_files_and_missing_wal_side_files_report_cannot_open() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore<'a>(&'a Path);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let (dir, path, mut writer) = fixture().await;
+        writer.execute("PRAGMA journal_mode=WAL").await.unwrap();
+        writer.close().await.unwrap();
+        let _restore = Restore(dir.path());
+        let wal = dir.path().join("fixture.db-wal");
+        assert!(!wal.exists());
+        let read = ReadQuery::rows("main", "t", vec![], 1);
+        let first_read = async || {
+            let session = Session::open(&path, DEFAULT_TIMEOUT).await.unwrap();
+            session.execute(&read).await.unwrap_err()
+        };
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(dir.path().join("probe"), b"").is_ok() {
+            return; // Permissions are not enforced for this user (root).
+        }
+        // SQLITE_READONLY_DIRECTORY: neither side file exists and neither can be created.
+        assert_eq!(
+            first_read().await,
+            SourceError::Query(DatabaseErrorKind::CannotOpen)
+        );
+
+        // SQLITE_CANTOPEN: the -wal file exists but the -shm file cannot be created.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&wal, b"").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(
+            first_read().await,
+            SourceError::Query(DatabaseErrorKind::CannotOpen)
+        );
+
+        // An unreadable main file fails while connecting.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            Session::open(&path, DEFAULT_TIMEOUT).await.err(),
+            Some(SourceError::Connect(DatabaseErrorKind::CannotOpen))
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        // A folder the user cannot search hides the file itself.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(
+            Session::open(&path, DEFAULT_TIMEOUT).await.err(),
+            Some(SourceError::Connect(DatabaseErrorKind::CannotOpen))
+        );
     }
 }

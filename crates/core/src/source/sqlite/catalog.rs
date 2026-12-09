@@ -1,4 +1,4 @@
-use super::{CheckedRead, Session};
+use super::{CheckedRead, Session, Statement};
 use crate::query::sqlite_catalog::CatalogPage;
 use crate::query::{Direction, MAX_ROWS, Predicate, ReadQuery, Value};
 use crate::schema::{RawColumn, RawForeignKey, RawTable};
@@ -38,11 +38,19 @@ struct Snapshot<'a> {
 }
 impl Snapshot<'_> {
     async fn fetch_raw(&mut self, query: CheckedRead) -> Result<Vec<SqliteRow>, SourceError> {
+        self.fetch_statement(query.statement()).await
+    }
+
+    async fn fetch_statement(
+        &mut self,
+        statement: Statement,
+    ) -> Result<Vec<SqliteRow>, SourceError> {
         let start = Instant::now();
         let timeout = self
             .timeout
             .min(self.deadline.saturating_duration_since(start));
-        let result = tokio::time::timeout(timeout, query.fetch_raw(self.conn, start, timeout))
+        let fetch = super::fetch_interruptible(statement, self.conn, start, timeout);
+        let result = tokio::time::timeout(timeout, fetch)
             .await
             .map_err(|_| SourceError::Timeout)?;
         if start.elapsed() >= timeout {
@@ -77,6 +85,15 @@ impl Snapshot<'_> {
     }
     async fn read(&mut self) -> Result<Vec<RawTable>, SourceError> {
         let mut tables = Vec::new();
+        // A fixed statement outside the generated-read guard, like the session's busy_timeout.
+        let encoding: String = self
+            .fetch_statement(sqlx::query("PRAGMA encoding"))
+            .await?
+            .first()
+            .ok_or_else(invalid_catalog)?
+            .try_get(0)
+            .map_err(super::query_error)?;
+        let utf16_text = encoding.starts_with("UTF-16");
         let entries = self
             .pages(0, |offset| {
                 CheckedRead::rows(
@@ -149,6 +166,7 @@ impl Snapshot<'_> {
                     columns,
                     stats.remove(name).unwrap_or_default(),
                     strict_names.contains(name),
+                    utf16_text,
                 )
                 .await?
             {
@@ -206,6 +224,7 @@ impl Snapshot<'_> {
         columns: Vec<SqliteRow>,
         mut stats: HashMap<Option<String>, u64>,
         strict: bool,
+        utf16_text: bool,
     ) -> Result<Option<RawTable>, SourceError> {
         let mut table = RawTable {
             schema: "main".into(),
@@ -215,6 +234,7 @@ impl Snapshot<'_> {
             unique_constraints: vec![],
             foreign_keys: vec![],
             row_estimate: stats.remove(&None),
+            utf16_text,
         };
         let mut pk = BTreeMap::new();
         for row in columns {

@@ -10,6 +10,8 @@ pub enum Value {
     Float(f64),
     Text(String),
     Bytes(Vec<u8>),
+    /// Stored text that is not valid UTF-8. It cannot be bound as a parameter.
+    NonUtf8Text(Vec<u8>),
 }
 
 pub const MAX_ROWS: u32 = 1000;
@@ -21,8 +23,26 @@ pub enum Direction {
 #[derive(Clone)]
 pub enum Predicate {
     Equal(String, Value),
+    /// Equal, and also identical: on SQLite a scalar subquery has no collation, so text compares
+    /// byte for byte even when the column's collation is looser than its key index.
+    Identical(String, Value),
     Prefix(String, String),
     DatetimePrefix(String, String),
+}
+
+/// Restricts a read to rows related to the joined table's rows that match `key`, which are
+/// predicates on the joined table.
+#[derive(Clone)]
+pub struct Join {
+    pub schema: String,
+    pub table: String,
+    /// Pairs of read-table and joined-table columns that must be equal.
+    pub columns: Vec<(String, String)>,
+    /// Put the joined column on the left of each `=`, so its collation applies.
+    pub joined_left: bool,
+    /// Require binary equality as well for inferred links, irrespective of column collations.
+    pub exact: bool,
+    pub key: Vec<Predicate>,
 }
 
 pub struct ReadQuery {
@@ -30,6 +50,7 @@ pub struct ReadQuery {
     table: String,
     selection: Selection,
     predicates: Vec<Predicate>,
+    join: Option<Join>,
 }
 enum Selection {
     Count,
@@ -48,6 +69,7 @@ impl ReadQuery {
             schema: schema.into(),
             table: table.into(),
             predicates: vec![],
+            join: None,
             selection: Selection::Rows {
                 columns,
                 limit: limit.min(MAX_ROWS),
@@ -61,6 +83,7 @@ impl ReadQuery {
             schema: schema.into(),
             table: table.into(),
             predicates: vec![],
+            join: None,
             selection: Selection::Count,
         }
     }
@@ -69,6 +92,11 @@ impl ReadQuery {
         self.predicates.push(predicate);
         self
     }
+    pub fn join(mut self, join: Join) -> Self {
+        self.join = Some(join);
+        self
+    }
+    /// Rows that tie under the column's collation are then ordered as `Identical` compares them.
     pub fn order_by(mut self, column: &str, direction: Direction) -> Self {
         if let Selection::Rows { order, .. } = &mut self.selection {
             order.push((column.into(), direction));
@@ -94,6 +122,11 @@ impl ReadQuery {
                 name.replace(close, &format!("{close}{close}"))
             )
         };
+        let (read, joined) = (quote("t"), quote("s"));
+        let column = |name: &str| match self.join {
+            Some(_) => format!("{read}.{}", quote(name)),
+            None => quote(name),
+        };
         let mut values = Vec::new();
         let mut bind = |value| {
             values.push(value);
@@ -116,7 +149,7 @@ impl ReadQuery {
                 } else {
                     columns
                         .iter()
-                        .map(|c| quote(c))
+                        .map(|c| column(c))
                         .collect::<Vec<_>>()
                         .join(", ")
                 },
@@ -137,18 +170,55 @@ impl ReadQuery {
             quote(&self.schema),
             quote(&self.table)
         );
-        for (i, p) in self.predicates.iter().enumerate() {
+        let joined_column = |name: &str| format!("{joined}.{}", quote(name));
+        let mut predicates: Vec<_> = self.predicates.iter().map(|p| (false, p)).collect();
+        if let Some(join) = &self.join {
+            sql.push_str(&format!(
+                " AS {read} JOIN {}.{} AS {joined} ON ",
+                quote(&join.schema),
+                quote(&join.table)
+            ));
+            let on = join.columns.iter().map(|(r, j)| {
+                let (r, j) = (column(r), joined_column(j));
+                let equal = if join.joined_left {
+                    format!("{j} = {r}")
+                } else {
+                    format!("{r} = {j}")
+                };
+                if join.exact {
+                    format!("{equal} AND (SELECT {r}) = (SELECT {j})")
+                } else {
+                    equal
+                }
+            });
+            sql.push_str(&on.collect::<Vec<_>>().join(" AND "));
+            predicates.extend(join.key.iter().map(|p| (true, p)));
+        }
+        for (i, (on_joined, p)) in predicates.into_iter().enumerate() {
+            let name = |c: &str| match on_joined {
+                true => joined_column(c),
+                false => column(c),
+            };
             sql.push_str(if i == 0 { " WHERE " } else { " AND " });
             match p {
-                Predicate::Equal(column, Value::Null) => {
-                    sql.push_str(&format!("{} IS NULL", quote(column)))
+                Predicate::Equal(column, Value::Null)
+                | Predicate::Identical(column, Value::Null) => {
+                    sql.push_str(&format!("{} IS NULL", name(column)))
                 }
                 Predicate::Equal(column, value) => {
-                    sql.push_str(&format!("{} = {}", quote(column), bind(value.clone())))
+                    sql.push_str(&format!("{} = {}", name(column), bind(value.clone())))
+                }
+                Predicate::Identical(column, value) => {
+                    let column = name(column);
+                    let equal = bind(value.clone());
+                    let identical = bind(value.clone());
+                    sql.push_str(&format!(
+                        "{column} = {equal} AND (SELECT {column}) = {identical}"
+                    ))
                 }
                 Predicate::Prefix(column, text) | Predicate::DatetimePrefix(column, text) => {
                     if engine == Engine::Sqlite && matches!(p, Predicate::DatetimePrefix(..)) {
-                        sql.push_str(&format!("typeof({}) = 'text' AND ", quote(column)));
+                        sql.push_str(&format!("typeof({}) = 'text' AND ", name(column)));
                     }
                     let mut pattern = String::new();
                     for c in text.chars() {
@@ -160,7 +230,7 @@ impl ReadQuery {
                     pattern.push('%');
                     sql.push_str(&format!(
                         "LOWER({}) LIKE LOWER({}) ESCAPE '!'",
-                        quote(column),
+                        name(column),
                         bind(Value::Text(pattern))
                     ));
                 }
@@ -168,22 +238,17 @@ impl ReadQuery {
         }
         if !order.is_empty() {
             sql.push_str(" ORDER BY ");
-            sql.push_str(
-                &order
-                    .iter()
-                    .map(|(c, d)| {
-                        format!(
-                            "{} {}",
-                            quote(c),
-                            match d {
-                                Direction::Asc => "ASC",
-                                Direction::Desc => "DESC",
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
+            let direction = |d: &Direction| match d {
+                Direction::Asc => "ASC",
+                Direction::Desc => "DESC",
+            };
+            let plain = order
+                .iter()
+                .map(|(c, d)| format!("{} {}", column(c), direction(d)));
+            let identical = order
+                .iter()
+                .map(|(c, d)| format!("(SELECT {}) {}", column(c), direction(d)));
+            sql.push_str(&plain.chain(identical).collect::<Vec<_>>().join(", "));
         } else if fetch_page {
             sql.push_str(" ORDER BY (SELECT NULL)");
         }
