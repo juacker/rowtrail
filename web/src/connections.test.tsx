@@ -786,7 +786,7 @@ it.each([
   expect(document.body.textContent).not.toContain('/private/location');
 });
 
-it('reconciles an interrupted picker response without reopening the chooser', async () => {
+it('keeps the first connection draft open when an interrupted picker response recovers a connection', async () => {
   let added = false;
   const { user, fetch } = open((path) => {
     if (path === pickerPath) {
@@ -796,7 +796,24 @@ it('reconciles an interrupted picker response without reopening the chooser', as
     if (path === '/api/schema') return added ? new Response(null, { status: 503 }) : Response.json(schema);
     return Response.json(added ? [info] : []);
   });
-  await user.click(await screen.findByRole('button', { name: pickerLabel }));
-  await screen.findByRole('button', { name: 'Books' });
+  await screen.findByRole('heading', { name: 'Connect your first database' });
+  const name = screen.getByLabelText<HTMLInputElement>('Connection name (optional)');
+  const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  await user.type(name, 'Books');
+  await user.type(url, 'sqlite://draft.db');
+  const picker = screen.getByRole('button', { name: pickerLabel });
+  await user.click(picker);
+  const recovered = await screen.findByRole('button', { name: 'Books' });
+  const form = within(screen.getByRole('main'));
+  expect(form.getByRole('alert').textContent).toContain('Could not confirm whether the database opened');
+  expect(form.getByLabelText('Connection name (optional)')).toBe(name);
+  expect(form.getByLabelText('Connection URL')).toBe(url);
+  expect(name.value).toBe('Books');
+  expect(url.value).toBe('sqlite://draft.db');
+  expect(document.activeElement).toBe(picker);
+  await user.click(form.getByRole('button', { name: 'Cancel' }));
+  expect(form.queryByLabelText('Connection URL')).toBeNull();
+  expect(form.queryByRole('alert')).toBeNull();
+  expect(document.activeElement).toBe(recovered);
   expect(fetch.mock.calls.slice(3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema']);
 });
