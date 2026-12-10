@@ -5,7 +5,7 @@ Errors: status 4xx/5xx with body `{"error": {"code": string, "message": string}}
 Error codes: `bad_request` (400, malformed body or invalid value), `invalid_key` (400), `unsupported_url` (400),
 `unauthorized` (401), `forbidden` (403), `not_found` (404, unknown route, connection, entity, relation or row),
 `method_not_allowed` (405), `navigation_unavailable` (422), `connect_failed` (502), `cannot_open_readonly` (502),
-`query_failed` (502), `timeout` (504) and `internal` (500). Error messages do not repeat the connection URL.
+`query_failed` (502), `picker_busy` (409), `picker_unavailable` (503), `picker_timeout` (504), `timeout` (504) and `internal` (500). Error messages do not repeat the connection URL.
 Ordinary numeric cells serialize as JSON numbers. Integers with magnitude greater than 2^53 serialize
 as decimal strings. JSON cells contain parsed JSON values. The same integer rule applies to
 integer literals anywhere in parsed JSON cells, including nested objects and arrays. Fractional and
@@ -97,6 +97,12 @@ Only SQLite connects in this version; other supported schemes return `unsupporte
 readable, or a WAL database's `-wal` or `-shm` file is missing and its folder is not writable. Opening
 can succeed and the first read fail, so `POST /api/connections/{id}/refresh` and the row endpoints can
 also return it, and a search reports it per column as `database could not be opened read-only`.
+
+### `POST /api/connections/pick-sqlite`
+
+Body `{ "name"?: string }`. Opens a single-file chooser on the Linux desktop running Rowtrail. Selecting Open connects to the original database using the same read-only settings and schema introspection as manual entry. Returns `201 ConnectionInfo` on success or `204` with no body when the user cancels. The file path stays between the desktop portal and Rowtrail. The connection metadata includes the database basename.
+
+A second request while a chooser is active returns `409 picker_busy`. An unavailable desktop chooser returns `503 picker_unavailable`. An expired dialog returns `504 picker_timeout`. The manual connection route remains available in each case.
 
 ### `GET /api/connections` → `ConnectionInfo[]`
 ### `DELETE /api/connections/{id}` → `204`

@@ -709,3 +709,76 @@ it('plots no relation rows of a connection unknown to the schema while DELETE is
   await act(() => explorer.loadMore(booksGroup));
   expect((store.graph.getNodeAttributes(booksGroup) as GroupNode).group.rows).toHaveLength(50);
 });
+
+const pickerLabel = 'Open SQLite file…';
+const pickerPath = '/api/connections/pick-sqlite';
+
+it('opens the first SQLite connection from the keyboard with an empty URL', async () => {
+  let added = false;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) {
+      added = true;
+      return Response.json(info, { status: 201 });
+    }
+    return Response.json(path === '/api/schema' ? schema : added ? [info] : []);
+  });
+  const picker = await screen.findByRole('button', { name: pickerLabel });
+  await user.tab();
+  expect(document.activeElement).toBe(picker);
+  await user.keyboard('{Enter}');
+  await screen.findByRole('button', { name: 'Books' });
+  expect(screen.queryByLabelText('Connection URL')).toBeNull();
+  expect(fetch.mock.calls.slice(-3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema']);
+});
+
+it('keeps the add form draft, error and keyboard focus after native cancellation', async () => {
+  const { user, fetch } = open((path, init) => {
+    if (path === pickerPath) return new Response(null, { status: 204 });
+    if (init.method === 'POST') return Response.json({ error: { code: 'connect_failed', message: 'Connection refused' } }, { status: 502 });
+    return Response.json(path === '/api/schema' ? schema : [info]);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  const name = screen.getByLabelText<HTMLInputElement>('Connection name (optional)');
+  const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  await user.type(name, ' Movies ');
+  await user.type(url, 'sqlite://old.db{Enter}');
+  await screen.findByText('Connection refused');
+  await user.type(url, 'sqlite://draft.db');
+  const picker = screen.getByRole('button', { name: pickerLabel });
+  await user.click(picker);
+  expect(fetch.mock.calls.at(-1)).toMatchObject([pickerPath, { body: '{"name":"Movies"}' }]);
+  expect(document.activeElement).toBe(picker);
+  expect(screen.getByRole('alert').textContent).toBe('Connection refused');
+  expect(name.value).toBe(' Movies ');
+  expect(url.value).toBe('sqlite://draft.db');
+});
+
+it.each([
+  [502, 'cannot_open_readonly', /read-only.*file and its folder are readable.*-wal and -shm.*SQLite can create them/],
+  [400, 'unsupported_url', /Choose a local SQLite file with a UTF-8 path/],
+  [409, 'picker_busy', /already open/],
+  [503, 'picker_unavailable', /Enter a SQLite connection URL/],
+  [504, 'picker_timeout', /timed out/],
+] as const)('shows safe guidance for picker HTTP %s', async (status, code, guidance) => {
+  const { user } = open((path) => path === pickerPath
+    ? Response.json({ error: { code, message: '/private/location/books.db' } }, { status })
+    : Response.json(path === '/api/schema' ? schema : []));
+  await user.click(await screen.findByRole('button', { name: pickerLabel }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(guidance);
+  expect(document.body.textContent).not.toContain('/private/location');
+});
+
+it('reconciles an interrupted picker response without reopening the chooser', async () => {
+  let added = false;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) {
+      added = true;
+      return new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('Disconnected')); } }), { status: 201 });
+    }
+    if (path === '/api/schema') return added ? new Response(null, { status: 503 }) : Response.json(schema);
+    return Response.json(added ? [info] : []);
+  });
+  await user.click(await screen.findByRole('button', { name: pickerLabel }));
+  await screen.findByRole('button', { name: 'Books' });
+  expect(fetch.mock.calls.slice(3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema']);
+});

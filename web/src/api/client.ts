@@ -28,6 +28,7 @@ export interface ApiClient {
   health(): Promise<HealthResponse>;
   listConnections(): Promise<ConnectionInfo[]>;
   addConnection(body: AddConnectionRequest): Promise<ConnectionInfo>;
+  pickSqlite(name?: string): Promise<ConnectionInfo | undefined>;
   deleteConnection(id: string): Promise<void>;
   refreshConnection(id: string): Promise<ConnectionInfo>;
   schema(): Promise<Schema>;
@@ -53,16 +54,16 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     if (body !== undefined) init.body = JSON.stringify(body);
 
     let res: Response;
+    let text: string;
     try {
       res = await opts.fetchFn(`${base}${path}`, init);
+      if (res.status === 204) return undefined as T;
+      text = await res.text();
     } catch (e) {
       throw new ApiError(0, CLIENT_ERROR_CODES.network, e instanceof Error ? e.message : String(e));
     }
 
-    if (res.status === 204) return undefined as T;
-
     let parsed: unknown;
-    const text = await res.text();
     try {
       parsed = text ? JSON.parse(text) : undefined;
     } catch {
@@ -86,6 +87,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     health: () => request<HealthResponse>('GET', '/api/health', undefined, { auth: false }),
     listConnections: () => request<ConnectionInfo[]>('GET', '/api/connections'),
     addConnection: (body) => request<ConnectionInfo>('POST', '/api/connections', body),
+    pickSqlite: (name) => request<ConnectionInfo | undefined>('POST', '/api/connections/pick-sqlite', { name }),
     deleteConnection: (id) => request<void>('DELETE', conn(id)),
     refreshConnection: (id) => request<ConnectionInfo>('POST', `${conn(id)}/refresh`),
     schema: () => request<Schema>('GET', '/api/schema'),

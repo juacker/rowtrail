@@ -235,7 +235,7 @@ async fn run(args: Args) -> ExitCode {
         dev_cors: args.dev_cors,
     };
     let (stopping, stopped) = tokio::sync::oneshot::channel::<()>();
-    let serve = axum::serve(listener, app(config, state))
+    let serve = axum::serve(listener, app(config, state.clone()))
         .with_graceful_shutdown(async move {
             let _ = stopped.await;
         })
@@ -245,6 +245,7 @@ async fn run(args: Args) -> ExitCode {
         served = serve => served,
         () = async {
             stop.wait().await;
+            state.stop_picker();
             let _ = stopping.send(());
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => Ok(()),

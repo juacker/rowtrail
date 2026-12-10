@@ -7,18 +7,24 @@ interface Props {
   busy: boolean;
   error: string | null;
   onSubmit: (connection: AddConnectionRequest) => void;
+  onPick: (name?: string) => void;
   onCancel: () => void;
 }
 
-export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props) {
+export function ConnectionForm({ first, busy, error, onSubmit, onPick, onCancel }: Props) {
   const s = strings.connections;
   const heading = useId();
   const urlInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLButtonElement>(null);
+  const restorePickerFocus = useRef(false);
   const needsFocus = useRef(true);
   useEffect(() => {
     if (busy) return;
-    if (error) {
+    if (restorePickerFocus.current) {
+      picker.current?.focus();
+      restorePickerFocus.current = false;
+    } else if (error) {
       urlInput.current?.focus();
     } else if (needsFocus.current) {
       nameInput.current?.focus();
@@ -40,6 +46,10 @@ export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props
         onSubmit(name ? { name, url } : { url });
       }}>
         <label>{s.name}<input ref={nameInput} name="name" disabled={busy} /></label>
+        <button ref={picker} type="button" className="pick-sqlite" disabled={busy} onClick={() => {
+          restorePickerFocus.current = true;
+          onPick(nameInput.current?.value.trim() || undefined);
+        }}>{s.pickSqlite}</button>
         <label>{s.url}<input ref={urlInput} type="text" required disabled={busy} spellCheck={false} autoComplete="off" /></label>
         {error && <div role="alert" className="banner-error banner">{error}</div>}
         <div className="form-actions">

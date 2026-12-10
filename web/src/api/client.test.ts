@@ -51,3 +51,17 @@ describe('createApiClient', () => {
     await expect(down.schema()).rejects.toMatchObject({ status: 0, code: 'network_error' });
   });
 });
+
+it('posts only the optional picker name and treats 204 as cancellation', async () => {
+  const { calls, fetchFn } = recorder(() => new Response(null, { status: 204 }));
+  const api = createApiClient({ baseUrl: '', getToken: () => 't', fetchFn });
+  await expect(api.pickSqlite()).resolves.toBeUndefined();
+  await expect(api.pickSqlite('Books')).resolves.toBeUndefined();
+  expect(calls.map(({ init }) => init.body)).toEqual(['{}', '{"name":"Books"}']);
+  for (const { url, init } of calls) {
+    expect(url).toBe('/api/connections/pick-sqlite');
+    expect(init.method).toBe('POST');
+    expect(header(init, 'Content-Type')).toBe('application/json');
+    expect(header(init, 'Authorization')).toBe('Bearer t');
+  }
+});
