@@ -259,7 +259,11 @@ export async function checkCanvasControls(page, url) {
   assert.ok((await actionsFit(page)).tools, 'Wrapped controls must fit within the narrow canvas');
   await checkCardDrag(page, url);
   await checkTouchDrag(page, url);
-  for (const input of ['Escape', 'pan', 'search']) await checkLateAddresses(page, url, input);
+  for (const initiallySelected of [true, false]) {
+    for (const trigger of ['click', 'Enter']) await checkLateAddresses(page, url, 'Escape', initiallySelected, trigger);
+  }
+  for (const input of ['pan', 'search']) await checkLateAddresses(page, url, input);
+  await checkFitMount(page, url);
   await checkDragDuringFit(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/, false);
@@ -383,23 +387,31 @@ async function checkTouchDrag(page, url) {
   }, true);
 }
 
-async function checkLateAddresses(page, url, input) {
+async function checkLateAddresses(page, url, input, initiallySelected = true, trigger = 'click') {
   await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
     const { maria } = await openMaria(tab, url);
     await maria.locator('.row-title').click();
     await idle(tab);
+    if (!initiallySelected) {
+      await tab.keyboard.press('Escape');
+      await idle(tab);
+    }
+    assert.equal(await tab.evaluate(() => globalThis.graphView.selected()), initiallySelected ? 'María García' : null);
     await tab.evaluate(() => {
       const read = globalThis.Response.prototype.text;
       globalThis.Response.prototype.text = async function () {
         const body = await read.call(this);
         if (JSON.parse(body).rows?.[0]?.entity.endsWith('addresses')) {
+          globalThis.addressLabels = JSON.parse(body).rows.map(row => row.label);
           globalThis.Response.prototype.text = read;
           await new Promise(resolve => { globalThis.releaseAddresses = resolve; });
         }
         return body;
       };
     });
-    await maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Addresses/ }).click();
+    const opener = maria.getByRole('region', { name: 'Relations' }).getByRole('button', { name: /^Addresses/ });
+    if (trigger === 'click') await opener.click();
+    else await opener.press('Enter');
     await tab.waitForFunction(() => !!globalThis.releaseAddresses);
     if (input === 'pan') {
       const b = await maria.locator('.row-entity').boundingBox();
@@ -416,11 +428,44 @@ async function checkLateAddresses(page, url, input) {
       globalThis.beforeReplyFocus = globalThis.document.activeElement;
       return { camera: globalThis.graphView.camera().getState(), count: globalThis.graphView.nodes(), selected: globalThis.graphView.selected() };
     });
+    if (input === 'Escape') assert.equal(before.selected, null);
     await tab.evaluate(() => globalThis.releaseAddresses());
-    await tab.waitForFunction(n => globalThis.graphView.nodes() > n, before.count);
+    await tab.waitForFunction(n => globalThis.graphView.nodes() === n + globalThis.addressLabels.length
+      && globalThis.addressLabels.every(label => globalThis.graphView.plotted().some(node => node.label === label)), before.count);
     await idle(tab);
     assert.deepEqual(await tab.evaluate(() => [globalThis.graphView.camera().getState(), globalThis.graphView.selected(),
       globalThis.document.activeElement === globalThis.beforeReplyFocus]), [before.camera, before.selected, true], input);
+  });
+}
+
+// Follow the same Fit from its first measurements through the render that mounts the offscreen neighbor.
+async function checkFitMount(page, url) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
+    const { account, maria } = await openMaria(tab, url);
+    await tab.getByTestId('graph-canvas').focus();
+    const box = await account.boundingBox(), neighbor = await maria.boundingBox();
+    const canvas = await tab.getByTestId('graph-canvas').boundingBox();
+    const direction = Math.sign(neighbor.x - box.x);
+    const from = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height - 8 };
+    for (let i = 0; i < 10 && await maria.count(); i++) await drag(tab, from, { x: direction * 80, y: 0 });
+    await account.waitFor();
+    assert.equal(await maria.count(), 0, 'Fit needs to start with the neighbor offscreen');
+    await tab.evaluate(() => {
+      const rect = globalThis.Element.prototype.getBoundingClientRect;
+      const reads = [];
+      globalThis.Element.prototype.getBoundingClientRect = function () {
+        if (this.matches('.row-anchor')) reads.push(this.dataset.cardId);
+        return rect.call(this);
+      };
+      globalThis.finishReads = () => { globalThis.Element.prototype.getBoundingClientRect = rect; return reads; };
+    });
+    await tab.getByRole('button', { name: 'Fit', exact: true }).click();
+    await maria.waitFor();
+    await idle(tab);
+    const reads = await tab.evaluate(() => globalThis.finishReads());
+    const ids = await tab.locator('.row-anchor').evaluateAll(nodes => nodes.map(node => node.dataset.cardId));
+    assert.equal(ids.length, 2);
+    assert.deepEqual(reads.sort(), ids.sort(), 'Fit must measure each card once through neighbor mount and layout');
   });
 }
 

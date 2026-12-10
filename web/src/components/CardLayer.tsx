@@ -20,10 +20,10 @@ const units = 64;
 // Cards hang below their node, so a node somewhat above the view can still show its card.
 const cardOverhang = 480;
 
-function sameCard(card: Card, other?: Card) {
+function sameCard(card: Card, other?: Card, ignorePosition = false) {
   if (!other || card.id !== other.id || card.selected !== other.selected || card.open.join() !== other.open.join()) return false;
   const keys = Object.keys(card.node) as (keyof CanvasNode)[];
-  return keys.length === Object.keys(other.node).length && keys.every(key => card.node[key] === other.node[key]);
+  return keys.length === Object.keys(other.node).length && keys.every(key => (ignorePosition && (key === 'x' || key === 'y')) || card.node[key] === other.node[key]);
 }
 
 // Lets a scrollable list inside a card take the wheel until it reaches its end.
@@ -48,14 +48,12 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
   const handoff = useRef<FocusHandoff | null>(null);
   // Each full card's extent from its node, kept once it leaves the screen: a card keeps its size on screen at any zoom.
   const boxes = useRef(new Map<string, CardBox>());
-  function measure(layer: HTMLElement) {
-    for (const anchor of layer.children) {
-      const card = anchor.firstElementChild, title = card?.querySelector('.row-title');
-      if (!(anchor instanceof HTMLElement) || !anchor.dataset.cardId || !card || !title) continue;
-      const at = anchor.getBoundingClientRect(), box = card.getBoundingClientRect();
-      boxes.current.set(anchor.dataset.cardId, { left: box.left - at.left, right: box.right - at.left, top: box.top - at.top,
-        bottom: box.bottom - at.top, title: title.getBoundingClientRect().bottom - at.top });
-    }
+  function measure(anchor: Element) {
+    const card = anchor.firstElementChild, title = card?.querySelector('.row-title');
+    if (!(anchor instanceof HTMLElement) || !anchor.dataset.cardId || !card || !title) return;
+    const at = anchor.getBoundingClientRect(), box = card.getBoundingClientRect();
+    boxes.current.set(anchor.dataset.cardId, { left: box.left - at.left, right: box.right - at.left, top: box.top - at.top,
+      bottom: box.bottom - at.top, title: title.getBoundingClientRect().bottom - at.top });
   }
   /** Brings a focused control into view once the camera move under way settles, unless newer input moves the camera. */
   const keepInView = useRef<((target: HTMLElement) => void) | null>(null);
@@ -293,10 +291,14 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     renderer.on('resize', keepTier);
     renderer.on('afterRender', draw);
     view.deferFraming(() => keyboardFocus() !== null);
-    view.measureCards(() => {
-      if (committed.current?.tier === 'card' && !committed.current.compact) measure(layer);
+    const measureMounted = () => {
+      if (committed.current?.tier === 'card' && !committed.current.compact) {
+        for (const anchor of layer.children) measure(anchor);
+      }
       return boxes.current;
-    });
+    };
+    view.measureCards(measureMounted);
+    renderer.on('resize', measureMounted);
     renderer.scheduleRender();
     return () => {
       layer.removeEventListener('wheel', wheel);
@@ -307,6 +309,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       resized.disconnect();
       stop();
       renderer.off('resize', keepTier);
+      renderer.off('resize', measureMounted);
       renderer.off('afterRender', draw);
       view.deferFraming(() => false);
       view.measureCards(() => new Map());
@@ -317,8 +320,16 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     };
   }, [store, view]);
   useLayoutEffect(() => {
+    const previous = committed.current;
     committed.current = snapshot;
-    if (snapshot.tier === 'card' && !snapshot.compact && host.current) measure(host.current);
+    if (snapshot.tier === 'card' && !snapshot.compact && host.current) {
+      const prior = new Map(previous?.tier === 'card' && !previous.compact ? previous.cards.map(card => [card.id, card]) : []);
+      // A newly visible neighbor does not change the extents of the cards already on screen.
+      snapshot.cards.forEach((card, i) => {
+        const anchor = host.current?.children[i];
+        if (anchor && !sameCard(card, prior.get(card.id), true)) measure(anchor);
+      });
+    }
     handoff.current?.rendered();
   }, [snapshot]);
   function opening(action: (current: () => boolean, follows: () => boolean) => unknown, byPointer: boolean) {

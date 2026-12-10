@@ -16,7 +16,7 @@ export function CanvasControls({ store, canvas, ref }: Props) {
       if (!shortcutKey(event)) return;
       const key = event.key;
       if (key === 'Escape') {
-        if (store.selected === null) return;
+        // An explicit deselection also supersedes any relation still opening on an unselected card.
         // The selected row's details go away with the selection.
         if (document.activeElement?.closest('[data-testid=row-details]')) canvas.current?.focus({ preventScroll: true });
         store.select(null);
