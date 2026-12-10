@@ -2,6 +2,11 @@ name: Linux binary
 
 on:
   workflow_call:
+    inputs:
+      release_sha:
+        description: Versioned child to load from this release run
+        type: string
+        required: false
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -29,6 +34,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/release-source
+        if: inputs.release_sha != ''
+        with:
+          sha: ${{ inputs.release_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: web/.nvmrc
@@ -54,6 +63,6 @@ jobs:
         run: bash .github/scripts/smoke-linux-binary.sh dist web/dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rowtrail-linux-x86_64-${{ github.sha }}
+          name: rowtrail-linux-x86_64-${{ inputs.release_sha || github.sha }}
           path: dist/
           if-no-files-found: error
