@@ -264,7 +264,7 @@ export async function checkCanvasControls(page, url) {
   }
   for (const input of ['pan', 'search']) await checkLateAddresses(page, url, input);
   await checkFitMount(page, url);
-  for (const interrupt of [false, true]) await checkPagedFit(page, url, interrupt);
+  for (const scenario of ['keys', 'error', 'drag']) await checkPagedFit(page, url, scenario);
   await checkDragDuringFit(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/, false);
@@ -474,8 +474,8 @@ async function checkFitMount(page, url) {
   });
 }
 
-// The group grows from an empty loading card to a full page while it is outside the card layer.
-async function checkPagedFit(page, url, interrupt) {
+// The loading group receives its rows or an error alert while it is outside the card layer.
+async function checkPagedFit(page, url, scenario) {
   await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
     await tab.goto(url);
     const search = tab.getByRole('searchbox');
@@ -484,17 +484,18 @@ async function checkPagedFit(page, url, interrupt) {
     await tab.getByTestId('search-results').getByRole('region', { name: /^users/i }).getByRole('button').first().click();
     const maria = tab.getByRole('article', { name: 'María García', exact: true });
     const group = tab.getByRole('article', { name: '300 orders', exact: true });
-    await tab.evaluate(() => {
+    await tab.evaluate(fail => {
       const read = globalThis.Response.prototype.text;
       globalThis.Response.prototype.text = async function () {
         const body = await read.call(this);
         if (JSON.parse(body).rows?.[0]?.entity.endsWith('orders')) {
           globalThis.Response.prototype.text = read;
           await new Promise(resolve => { globalThis.releaseOrders = resolve; });
+          if (fail) throw new Error('Orders temporarily unavailable');
         }
         return body;
       };
-    });
+    }, scenario === 'error');
     await maria.getByRole('button', { name: /^Orders/ }).press('Enter');
     await tab.waitForFunction(() => !!globalThis.releaseOrders);
     await group.getByRole('button', { name: 'Loading…' }).waitFor();
@@ -509,13 +510,21 @@ async function checkPagedFit(page, url, interrupt) {
     await tab.evaluate(() => globalThis.releaseOrders());
     await idle(tab);
     assert.equal(await group.count(), 0);
-    if (interrupt) {
+    if (scenario !== 'error') {
       await tab.clock.install();
       await tab.clock.pauseAt(new Date(Date.now() + 1000));
     }
     await trackCardMeasurements(tab);
-    await tab.keyboard.press('f');
-    if (interrupt) {
+    await tab.keyboard.down('f');
+    if (scenario === 'keys') {
+      await tab.keyboard.down('f'); // Holding F sends a repeat before the group remounts.
+      await tab.keyboard.press('Shift');
+      await tab.keyboard.press('z');
+      await tab.clock.runFor(500);
+      await tab.clock.resume();
+    }
+    await tab.keyboard.up('f');
+    if (scenario === 'drag') {
       // Stop after layout has mounted and measured the populated group, while the corrected Fit is moving.
       for (let i = 0; i < 18 && !await group.locator('.group-row').count(); i++) await tab.clock.runFor(16);
       assert.equal(await group.locator('.group-row').count(), 25);
@@ -533,7 +542,9 @@ async function checkPagedFit(page, url, interrupt) {
       await tab.clock.resume();
     } else {
       await idle(tab);
-      assert.equal(await group.locator('.group-row').count(), 25);
+      const failed = scenario === 'error';
+      assert.equal(await group.locator('.group-row').count(), failed ? 0 : 25);
+      if (failed) await group.getByRole('alert').waitFor();
       const buttons = await group.locator('.group-foot button, .row-actions button').evaluateAll(nodes => nodes.map(node => {
         const b = node.getBoundingClientRect();
         const x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -543,8 +554,16 @@ async function checkPagedFit(page, url, interrupt) {
       assert.equal(new Set(reads).size, reads.length, 'Correcting Fit must reuse the committed measurements');
       assert.equal(buttons.length, 4);
       assert.ok(buttons.every(button => button.hit), 'The first Fit must put the pager and all actions within pointer reach');
+      if (failed) {
+        const first = await group.boundingBox();
+        await tab.keyboard.press('f');
+        await idle(tab);
+        const second = await group.boundingBox();
+        assert.ok(Math.abs(first.y - second.y) < 1 && Math.abs(first.x - second.x) < 1,
+          `Fit moved the error card from ${JSON.stringify(first)} to ${JSON.stringify(second)}`);
+      }
       await tab.mouse.click(buttons[0].x, buttons[0].y);
-      await group.getByText('Showing 50 of 300', { exact: true }).waitFor();
+      await group.getByText(failed ? 'Showing 25 of 300' : 'Showing 50 of 300', { exact: true }).waitFor();
     }
   });
 }

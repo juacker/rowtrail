@@ -4,7 +4,7 @@ import type { CameraState } from 'sigma/types';
 import { createNormalizationFunction, cubicOut } from 'sigma/utils';
 import { cardRatio, compactNeighborhood, focusRatio } from './focus-ratio';
 import { cardBudget, chipSpacing } from './card-tier';
-import { minimumSpacing, type GraphStore, type Point, type RelationEdge, type CanvasNode } from './store';
+import { minimumSpacing, type Group, type GraphStore, type Point, type RelationEdge, type CanvasNode } from './store';
 
 // A constant frame keeps Sigma from rescaling existing nodes after each insertion.
 const frame = { x: [-4, 4], y: [-4, 4] } satisfies { x: [number, number]; y: [number, number] };
@@ -16,7 +16,7 @@ interface Target { x: number; y: number; ratio: number }
  * A card's on-screen extent in pixels from its node: `left` and `top` are negative when it reaches past the node, and
  * `title` is where its title ends.
  */
-export interface CardBox { left: number; right: number; top: number; bottom: number; title: number; groupRows?: number }
+export interface CardBox { left: number; right: number; top: number; bottom: number; title: number; group?: WeakRef<Group> }
 
 /** Pan as little as possible, keeping each successive (higher priority) span visible. */
 function revealShift(spans: [number, number][], min: number, max: number) {
@@ -68,7 +68,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   // key activating a control, hands the camera back; other keys leave it. A pinch or a settled wheel zoom leaves no
   // animation to tell by.
   // A group paged offscreen may first remount during Fit. Its committed box can refine that command only.
-  let pagedFit: { nodes: string[]; stale: Map<string, number>; boxes: ReadonlyMap<string, CardBox> } | null = null;
+  let pagedFit: { nodes: string[]; stale: Set<string>; boxes: ReadonlyMap<string, CardBox> } | null = null;
   const endFit = () => {
     if (pagedFit || active?.correction) interrupt();
     pagedFit = null;
@@ -76,7 +76,9 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   let pointer = false;
   const point = () => { pointer = true; };
   const press = () => { endFit(); pointer = true; if (active?.keyboard) interrupt(); };
-  const key = (event: KeyboardEvent) => { endFit(); if (event.key === 'Tab') pointer = false; };
+  const key = (event: KeyboardEvent) => {
+    if (event.key === 'Tab') { endFit(); pointer = false; }
+  };
   // A control activated from the keyboard is clicked with no pointer detail.
   const activate = (event: MouseEvent) => { endFit(); pointer = event.detail > 0; };
   let onCameraInput = () => {};
@@ -148,10 +150,10 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     cardTarget = event.showCard ? target : null;
     animate(target, motion.matches ? 1 : duration, event.keepCards === true, !!(event.command || event.keepCards || event.showCard));
     if (boxes && cards && !event.neighborhood && !event.keepCards) {
-      const stale = new Map<string, number>();
+      const stale = new Set<string>();
       for (const id of event.nodes) {
-        const node = graph.getNodeAttributes(id), measured = boxes.get(id)?.groupRows;
-        if (node.kind === 'group' && measured !== undefined && measured !== node.group.rows.length) stale.set(id, node.group.rows.length);
+        const node = graph.getNodeAttributes(id), measured = boxes.get(id)?.group;
+        if (node.kind === 'group' && measured !== undefined && measured.deref() !== node.group) stale.add(id);
       }
       if (stale.size) pagedFit = { nodes: event.nodes, stale, boxes };
     }
@@ -237,8 +239,9 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     const fit = pagedFit;
     if (!fit) return;
     const waiting = fit.stale.size;
-    for (const [id, count] of fit.stale) {
-      if (fit.boxes.get(id)?.groupRows === count) fit.stale.delete(id);
+    for (const id of fit.stale) {
+      const node = graph.getNodeAttributes(id);
+      if (node.kind === 'group' && fit.boxes.get(id)?.group?.deref() === node.group) fit.stale.delete(id);
     }
     if (fit.stale.size === waiting) return;
     if (!fit.stale.size) pagedFit = null;

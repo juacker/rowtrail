@@ -54,7 +54,7 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     const at = anchor.getBoundingClientRect(), box = card.getBoundingClientRect();
     boxes.current.set(anchor.dataset.cardId, { left: box.left - at.left, right: box.right - at.left, top: box.top - at.top,
       bottom: box.bottom - at.top, title: title.getBoundingClientRect().bottom - at.top,
-      groupRows: node.kind === 'group' ? node.group.rows.length : undefined });
+      group: node.kind === 'group' ? new WeakRef(node.group) : undefined });
   }
   /** Brings a focused control into view once the camera move under way settles, unless newer input moves the camera. */
   const keepInView = useRef<((target: HTMLElement) => void) | null>(null);
