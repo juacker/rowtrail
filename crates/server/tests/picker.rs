@@ -1,0 +1,195 @@
+//! Picker lifecycle over HTTP and a private session bus, without a desktop.
+#![cfg(target_os = "linux")]
+
+use rowtrail_server::{Config, State, Token, app};
+use std::{collections::HashMap, env, process::Command, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, oneshot},
+    time,
+};
+use zbus::{OwnedObjectPath, OwnedVariant, connection::Builder, interface, message::Header};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const DESKTOP: &str = "/org/freedesktop/portal/desktop";
+
+struct Open {
+    expected: String,
+    reply: oneshot::Sender<OwnedObjectPath>,
+}
+
+struct Chooser(mpsc::UnboundedSender<Open>);
+
+#[interface(name = "org.freedesktop.portal.FileChooser")]
+impl Chooser {
+    async fn open_file(
+        &self,
+        _parent: &str,
+        _title: &str,
+        mut options: HashMap<String, OwnedVariant>,
+        #[zbus(header)] header: Header<'_>,
+    ) -> OwnedObjectPath {
+        let token = String::try_from(options.remove("handle_token").unwrap()).unwrap();
+        let sender = header.sender().unwrap().as_str()[1..].replace('.', "_");
+        let expected = format!("{DESKTOP}/request/{sender}/{token}");
+        let (reply, result) = oneshot::channel();
+        self.0.send(Open { expected, reply }).unwrap();
+        result.await.unwrap()
+    }
+}
+
+struct Requests(mpsc::UnboundedSender<String>);
+
+#[interface(name = "org.freedesktop.portal.Request")]
+impl Requests {
+    fn close(&self, #[zbus(header)] header: Header<'_>) {
+        self.0.send(header.path().unwrap().to_string()).unwrap();
+    }
+}
+
+async fn pick(port: u16) -> TcpStream {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "POST /api/connections/pick-sqlite HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer picker-test\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    socket
+}
+
+async fn assert_error(mut socket: TcpStream, status: u16, code: &str) {
+    let mut response = String::new();
+    socket.read_to_string(&mut response).await.unwrap();
+    assert!(
+        response.starts_with(&format!("HTTP/1.1 {status} ")),
+        "{response}"
+    );
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["error"]["code"],
+        code
+    );
+}
+
+async fn handle(opened: &mut mpsc::UnboundedReceiver<Open>, mismatch: bool) -> String {
+    let open = opened.recv().await.unwrap();
+    let path = if mismatch {
+        format!("{}_actual", open.expected)
+    } else {
+        open.expected
+    };
+    open.reply.send(path.clone().try_into().unwrap()).unwrap();
+    path
+}
+
+async fn lifecycle() {
+    let (opens, mut opened) = mpsc::unbounded_channel();
+    let (closes, mut closed) = mpsc::unbounded_channel();
+    let portal = Builder::session()
+        .name(PORTAL)
+        .serve_at(DESKTOP, Chooser(opens))
+        .serve_at_fallback(format!("{DESKTOP}/request"), Requests(closes))
+        .build()
+        .await
+        .unwrap();
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(State::default());
+    let config = Config {
+        port,
+        token: Token::fixed("picker-test".into()).unwrap(),
+        dev_cors: false,
+    };
+    tokio::spawn(axum::serve(listener, app(config, state.clone())).into_future());
+
+    let client = pick(port).await;
+    let path = handle(&mut opened, true).await;
+    assert_error(client, 503, "picker_unavailable").await;
+    assert_eq!(
+        closed
+            .try_recv()
+            .expect("missing Close on mismatched handle"),
+        path,
+        "close the returned handle"
+    );
+
+    let client = pick(port).await;
+    let path = handle(&mut opened, false).await;
+    assert_error(pick(port).await, 409, "picker_busy").await;
+    // Jump over the real deadline after OpenFile, then use real time for bus I/O.
+    time::pause();
+    time::advance(Duration::from_secs(120)).await;
+    time::resume();
+    assert_error(client, 504, "picker_timeout").await;
+    assert_eq!(closed.try_recv().expect("missing Close on timeout"), path);
+
+    let client = pick(port).await;
+    handle(&mut opened, false).await;
+    portal.release_name(PORTAL).await.unwrap();
+    assert_error(client, 503, "picker_unavailable").await;
+    portal.request_name(PORTAL).await.unwrap();
+
+    let client = pick(port).await;
+    let path = handle(&mut opened, false).await;
+    drop(client);
+    assert_eq!(
+        closed.recv().await.unwrap(),
+        path,
+        "close on HTTP disconnect"
+    );
+
+    // Close has reached the portal, but its reply may still be in flight.
+    let (client, path) = loop {
+        let client = pick(port).await;
+        tokio::select! {
+            path = handle(&mut opened, false) => break (client, path),
+            _ = client.readable() => assert_error(client, 409, "picker_busy").await,
+        }
+    };
+    state.stop_picker();
+    assert_error(client, 503, "picker_unavailable").await;
+    assert_eq!(closed.try_recv().expect("missing Close on shutdown"), path);
+}
+
+#[tokio::test]
+async fn picker_lifecycle() {
+    // Isolate both the app and the portal service from the user's session bus.
+    if let Ok(address) = env::var("ROWTRAIL_PRIVATE_PICKER_TEST") {
+        assert_eq!(
+            env::var("DBUS_SESSION_BUS_ADDRESS")
+                .unwrap()
+                .split(',')
+                .next(),
+            Some(address.as_str())
+        );
+        // This bound includes the 120 seconds deliberately advanced inside the test.
+        time::timeout(Duration::from_secs(135), lifecycle())
+            .await
+            .expect("picker lifecycle stalled");
+    } else {
+        let dir = tempfile::tempdir().unwrap();
+        let address = format!("unix:path={}/bus", dir.path().display());
+        let config = dir.path().join("bus.conf");
+        // Omit service directories so losing the name cannot activate a host desktop portal.
+        std::fs::write(
+            &config,
+            format!(
+                r#"<busconfig><type>session</type><listen>{address}</listen>
+            <policy context="default"><allow own="*"/><allow send_destination="*"/>
+            <allow receive_sender="*"/></policy></busconfig>"#
+            ),
+        )
+        .unwrap();
+        let status = Command::new("dbus-run-session")
+            .arg(format!("--config-file={}", config.display()))
+            .arg("--")
+            .arg(env::current_exe().unwrap())
+            .args(["--exact", "picker_lifecycle", "--nocapture"])
+            .env("ROWTRAIL_PRIVATE_PICKER_TEST", address)
+            .env("DISPLAY", ":test")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+}
