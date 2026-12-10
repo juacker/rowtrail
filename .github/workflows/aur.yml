@@ -13,9 +13,15 @@ on:
       tag:
         description: Published stable tag (leave empty for latest)
         type: string
+      archive_digest:
+        description: Archive sha256 digest from the release run (required with tag)
+        type: string
   workflow_call:
     inputs:
       tag:
+        required: true
+        type: string
+      archive_digest:
         required: true
         type: string
 
@@ -37,8 +43,17 @@ jobs:
       - name: Build and verify the stable Arch package
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          EXPECTED_DIGEST: ${{ inputs.archive_digest }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
+          if [[ -n $REQUESTED_TAG || -n $EXPECTED_DIGEST ]]; then
+            [[ -n $REQUESTED_TAG && $EXPECTED_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || {
+              echo 'Supply both the stable tag and the archive digest from its release run.' >&2
+              exit 1
+            }
+          fi
+          REQUESTED_TAG=${REQUESTED_TAG:-$RELEASE_EVENT_TAG}
           if [[ -n $REQUESTED_TAG ]]; then
             [[ $REQUESTED_TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
             release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$REQUESTED_TAG")
@@ -52,6 +67,7 @@ jobs:
           archive=rowtrail-linux-x86_64.tar.gz
           digest=$(jq -er --arg name "$archive" '.assets[] | select(.name == $name) | .digest' <<< "$release")
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ -z $EXPECTED_DIGEST || $EXPECTED_DIGEST == "$digest" ]] || { echo "Archive differs from the release run." >&2; exit 1; }
           gh release download "$tag" -p "$archive" -p "$archive.sha256"
           printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
           test "$(cat "$archive.sha256")" = "${digest#sha256:}  $archive"

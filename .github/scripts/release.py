@@ -55,7 +55,16 @@ def publish(tag, sha):
     draft = api("releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
                 "-f", f"name={tag}", "-F", "draft=true", "-F", "generate_release_notes=true")
     path = f"releases/{draft['id']}"
-    subprocess.run(["gh", "release", "upload", tag, str(archive), str(checksum), "--repo", REPO], check=True)
+    upload_url = draft["upload_url"].split("{", 1)[0]
+    require(upload_url == f"https://uploads.github.com/repos/{REPO}/{path}/assets",
+            "Unexpected draft upload URL.")
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+        print(f"Draft `{draft['id']}` for `{tag}` at `{sha}`.\n", file=summary)
+        for name, digest in expected.items():
+            print(f"- `{name}` `{digest}`", file=summary)
+    for asset in (archive, checksum):
+        output("gh", "api", "-X", "POST", f"{upload_url}?name={asset.name}",
+               "-H", "Content-Type: application/octet-stream", "--input", str(asset))
     staged = api(path)
     require(staged["draft"] and not staged["prerelease"] and staged["tag_name"] == tag
             and staged["target_commitish"] == sha, "Draft target changed.")
@@ -66,6 +75,8 @@ def publish(tag, sha):
     require(ref["object"]["sha"] == sha, "Tag target differs.")
     released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
     require(not released["draft"] and released["tag_name"] == tag, "Release did not publish.")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+        print(f"archive_digest={expected[ARCHIVE]}", file=outputs)
     print(released["html_url"])
 
 
