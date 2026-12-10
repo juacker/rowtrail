@@ -296,7 +296,8 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       if (committed.current?.tier === 'card' && !committed.current.compact) {
         committed.current.cards.forEach((card, i) => {
           const anchor = layer.children[i];
-          if (anchor) measure(anchor, card.node);
+          // Neighborhood focus selects its source before React commits it. The layout effect measures that change.
+          if (anchor && card.selected === (store.selected === card.id)) measure(anchor, card.node);
         });
       }
       return boxes.current;

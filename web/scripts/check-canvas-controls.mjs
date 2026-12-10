@@ -264,7 +264,8 @@ export async function checkCanvasControls(page, url) {
   }
   for (const input of ['pan', 'search']) await checkLateAddresses(page, url, input);
   await checkFitMount(page, url);
-  for (const scenario of ['keys', 'error', 'drag']) await checkPagedFit(page, url, scenario);
+  for (const scenario of ['keys', 'error', 'drag', 'Tab', 'Shift+Tab', 'neighborhood', 'keyboard neighborhood']) await checkPagedFit(page, url, scenario);
+  await checkPagedFit(page, url, 'keyboard neighborhood', 700);
   await checkDragDuringFit(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/, false);
@@ -475,8 +476,8 @@ async function checkFitMount(page, url) {
 }
 
 // The loading group receives its rows or an error alert while it is outside the card layer.
-async function checkPagedFit(page, url, scenario) {
-  await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
+async function checkPagedFit(page, url, scenario, height = 900) {
+  await inOwnPage(page, { width: 1440, height }, async tab => {
     await tab.goto(url);
     const search = tab.getByRole('searchbox');
     await search.fill('María García');
@@ -510,20 +511,31 @@ async function checkPagedFit(page, url, scenario) {
     await tab.evaluate(() => globalThis.releaseOrders());
     await idle(tab);
     assert.equal(await group.count(), 0);
-    if (scenario !== 'error') {
+    const tabbing = scenario === 'Tab' || scenario === 'Shift+Tab';
+    const paused = tabbing || scenario === 'keys' || scenario === 'drag';
+    if (paused) {
       await tab.clock.install();
       await tab.clock.pauseAt(new Date(Date.now() + 1000));
     }
     await trackCardMeasurements(tab);
-    await tab.keyboard.down('f');
-    if (scenario === 'keys') {
+    if (scenario === 'neighborhood') await maria.getByRole('button', { name: 'Focus neighborhood' }).click();
+    else if (scenario === 'keyboard neighborhood') await maria.getByRole('button', { name: 'Focus neighborhood' }).press('Enter');
+    else if (scenario === 'keys') {
+      await tab.keyboard.down('f');
       await tab.keyboard.down('f'); // Holding F sends a repeat before the group remounts.
+      await tab.keyboard.up('f');
       await tab.keyboard.press('Shift');
       await tab.keyboard.press('z');
+    } else await tab.keyboard.press('f');
+    if (tabbing) {
+      await tab.clock.runFor(40);
+      assert.ok(await tab.evaluate(() => globalThis.graphView.camera().isAnimated()));
+      await tab.keyboard.press(scenario);
+    }
+    if (paused && scenario !== 'drag') {
       await tab.clock.runFor(500);
       await tab.clock.resume();
     }
-    await tab.keyboard.up('f');
     if (scenario === 'drag') {
       // Stop after layout has mounted and measured the populated group, while the corrected Fit is moving.
       for (let i = 0; i < 18 && !await group.locator('.group-row').count(); i++) await tab.clock.runFor(16);
@@ -545,6 +557,8 @@ async function checkPagedFit(page, url, scenario) {
       const failed = scenario === 'error';
       assert.equal(await group.locator('.group-row').count(), failed ? 0 : 25);
       if (failed) await group.getByRole('alert').waitFor();
+      if (tabbing) assert.deepEqual(await focusedInView(tab),
+        { inside: true, hit: true, label: scenario === 'Tab' ? 'María García' : 'Clear' });
       const buttons = await group.locator('.group-foot button, .row-actions button').evaluateAll(nodes => nodes.map(node => {
         const b = node.getBoundingClientRect();
         const x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -553,7 +567,15 @@ async function checkPagedFit(page, url, scenario) {
       const reads = await tab.evaluate(() => globalThis.finishReads());
       assert.equal(new Set(reads).size, reads.length, 'Correcting Fit must reuse the committed measurements');
       assert.equal(buttons.length, 4);
-      assert.ok(buttons.every(button => button.hit), 'The first Fit must put the pager and all actions within pointer reach');
+      if (scenario === 'keyboard neighborhood') {
+        assert.deepEqual(await focusedInView(tab), { inside: true, hit: true, label: 'Focus neighborhood' });
+        if (height < 900) {
+          assert.deepEqual(await cardsOutside(tab), [], 'The compact keyboard neighborhood must show both cards');
+          assert.ok(buttons.slice(1).every(button => button.hit), 'The group actions must remain reachable');
+          return;
+        }
+      }
+      assert.ok(buttons.every(button => button.hit), 'The first framing command must put the pager and all actions within pointer reach');
       if (failed) {
         const first = await group.boundingBox();
         await tab.keyboard.press('f');

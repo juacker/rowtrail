@@ -68,7 +68,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   // key activating a control, hands the camera back; other keys leave it. A pinch or a settled wheel zoom leaves no
   // animation to tell by.
   // A group paged offscreen may first remount during Fit. Its committed box can refine that command only.
-  let pagedFit: { nodes: string[]; stale: Set<string>; boxes: ReadonlyMap<string, CardBox> } | null = null;
+  let pagedFit: { nodes: string[]; keyboard: boolean; neighborhood: boolean; stale: Set<string>; boxes: ReadonlyMap<string, CardBox> } | null = null;
   const endFit = () => {
     if (pagedFit || active?.correction) interrupt();
     pagedFit = null;
@@ -77,7 +77,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   const point = () => { pointer = true; };
   const press = () => { endFit(); pointer = true; if (active?.keyboard) interrupt(); };
   const key = (event: KeyboardEvent) => {
-    if (event.key === 'Tab') { endFit(); pointer = false; }
+    if (event.key === 'Tab') pointer = false;
   };
   // A control activated from the keyboard is clicked with no pointer detail.
   const activate = (event: MouseEvent) => { endFit(); pointer = event.detail > 0; };
@@ -149,13 +149,13 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     const target = { ...(cards ?? { x: (left + right) / 2, y: (bottom + top) / 2 }), ratio };
     cardTarget = event.showCard ? target : null;
     animate(target, motion.matches ? 1 : duration, event.keepCards === true, !!(event.command || event.keepCards || event.showCard));
-    if (boxes && cards && !event.neighborhood && !event.keepCards) {
+    if (boxes && cards && !compactLayout()) {
       const stale = new Set<string>();
       for (const id of event.nodes) {
         const node = graph.getNodeAttributes(id), measured = boxes.get(id)?.group;
         if (node.kind === 'group' && measured !== undefined && measured.deref() !== node.group) stale.add(id);
       }
-      if (stale.size) pagedFit = { nodes: event.nodes, stale, boxes };
+      if (stale.size) pagedFit = { nodes: event.nodes, keyboard: !!event.keepCards, neighborhood: !!event.neighborhood, stale, boxes };
     }
   });
 
@@ -245,8 +245,8 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     }
     if (fit.stale.size === waiting) return;
     if (!fit.stale.size) pagedFit = null;
-    const target = frameCards(fit.nodes, false, false, fit.boxes);
-    if (target) animate(target, Math.max(1, (active?.until ?? 0) - Date.now()), false, true, true);
+    const target = frameCards(fit.nodes, fit.keyboard, fit.neighborhood, fit.boxes);
+    if (target) animate(target, Math.max(1, (active?.until ?? 0) - Date.now()), fit.keyboard, true, true);
   }
   /** The largest ratio that shows full cards. */
   function cardLimit() {
