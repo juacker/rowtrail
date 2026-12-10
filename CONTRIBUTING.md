@@ -65,3 +65,9 @@ need maintainer approval.
 
 Rowtrail must never modify a user's data. Changes that touch the read-only guarantees described in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) need maintainer approval.
+
+## Release
+
+Merge the intended stable version (workspace manifest, dependent crates and lockfile) to `main` and wait for its push CI to pass. With an authenticated GitHub CLI, run `make release VERSION=0.1.1`. Follow **Release Rowtrail** in Actions for the build, GitHub publication and AUR results. The command dispatches on `juacker/rowtrail` main. The run pins that commit, checks the packaged executable's version and publishes `v0.1.1` after GitHub confirms the archive and checksum digests.
+
+An existing release, draft or equal/newer stable tag stops a new release. If publication stops before the release is public, inspect the run, draft and tag together before manually recovering. If only AUR failed, retry the published version with `gh workflow run aur.yml -R juacker/rowtrail --ref main -f tag=v0.1.1`. This uses the existing public assets. See the [AUR maintenance notes](packaging/aur/README.md).

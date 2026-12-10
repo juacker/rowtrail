@@ -1,0 +1,93 @@
+"""Publish the checked Linux artifact for the commit selected by the main dispatch."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+
+REPO = "juacker/rowtrail"
+ARCHIVE = "rowtrail-linux-x86_64.tar.gz"
+STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def api(path, *args):
+    return json.loads(output("gh", "api", f"repos/{REPO}/{path}", *args))
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def available(tag):
+    refs = output("git", "ls-remote", "--refs", "--tags", f"https://github.com/{REPO}.git", "v*")
+    for line in refs.splitlines():
+        existing = line.split("\t")[1].removeprefix("refs/tags/v")
+        if STABLE.fullmatch(existing):
+            require(tuple(map(int, existing.split("."))) < tuple(map(int, tag[1:].split("."))),
+                    f"Tag v{existing} already exists at or above {tag}.")
+    pages = api("releases?per_page=100", "--paginate", "--slurp")
+    require(all(r["tag_name"] != tag for page in pages for r in page),
+            f"Release {tag} already exists. Inspect it before retrying.")
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def publish(tag, sha):
+    archive = Path("dist", ARCHIVE)
+    checksum = archive.with_suffix(".gz.sha256")
+
+    expected = {p.name: "sha256:" + sha256(p) for p in (archive, checksum)}
+    require(checksum.read_bytes() == f"{expected[ARCHIVE][7:]}  {ARCHIVE}\n".encode(),
+            "Checksum does not match the archive.")
+    draft = api("releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
+                "-f", f"name={tag}", "-F", "draft=true", "-F", "generate_release_notes=true")
+    path = f"releases/{draft['id']}"
+    subprocess.run(["gh", "release", "upload", tag, str(archive), str(checksum), "--repo", REPO], check=True)
+    staged = api(path)
+    require(staged["draft"] and not staged["prerelease"] and staged["tag_name"] == tag
+            and staged["target_commitish"] == sha, "Draft target changed.")
+    assets = {a["name"]: a["digest"] for a in staged["assets"] if a["state"] == "uploaded"}
+    require(assets == expected and len(staged["assets"]) == 2, "Draft asset digests differ.")
+    # Creating the ref fails if another publisher took this tag during the build.
+    ref = api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+    require(ref["object"]["sha"] == sha, "Tag target differs.")
+    released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
+    require(not released["draft"] and released["tag_name"] == tag, "Release did not publish.")
+    print(released["html_url"])
+
+
+def main():
+    version = os.environ["VERSION"]
+    sha = os.environ["GITHUB_SHA"]
+    require(STABLE.fullmatch(version), "Expected a stable MAJOR.MINOR.PATCH version.")
+    with open("Cargo.toml", "rb") as manifest:
+        require(tomllib.load(manifest)["workspace"]["package"]["version"] == version,
+                "The version must match workspace.package.version on main.")
+    require(output("git", "rev-parse", "HEAD") == sha, "Checkout differs from dispatch SHA.")
+    tag = "v" + version
+    available(tag)
+    if sys.argv[1] == "check":
+        runs = api(f"actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1")
+        require(any(r["head_sha"] == sha and r["conclusion"] == "success" for r in runs["workflow_runs"]),
+                f"A successful CI push run on main is required for {sha}.")
+    elif sys.argv[1] == "publish":
+        publish(tag, sha)
+    else:
+        raise SystemExit("Expected check or publish.")
+
+
+if __name__ == "__main__":
+    main()
