@@ -24,7 +24,7 @@ rowtrail 0.1.2
 
 Chromium 158.0.8127.107 opened the printed session link, cleared the URL fragment and retained authentication after reload. With `sample.db` connected, the script performed these checks:
 
-1. Search for `RT-GRO-00001` and open product `1` (Max Green Tea).
+1. Search for `RT-GRO-00001` and open product `1` (Fjell Max Green Tea).
 2. Open its Product categories link row `(1, 45)` and follow Categories to **Black Friday** (`45`).
 3. Open Black Friday’s incoming Product categories group. Choose **Load 25 more** at 25 of 31. The group showed 31 of 31. Both pages matched SQLite in key order. Opening the first row on page two displayed `(156, 45)`.
 
