@@ -150,6 +150,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .connection-editor form { display: grid; gap: .75rem; margin-block: 1rem 1.5rem; }
 .connection-editor label { display: grid; gap: .25rem; }
 .connection-editor input { width: 100%; padding: .5rem; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 4px; font: inherit; }
+.pick-sqlite { justify-self: start; color: var(--bg); }
 .form-actions { display: flex; gap: 1rem; }
 .form-actions button:first-child { color: var(--bg); }
 .url-examples { margin: 0; }

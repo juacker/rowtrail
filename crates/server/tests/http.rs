@@ -73,6 +73,28 @@ fn sqlite_url(path: &Path) -> String {
 }
 
 #[tokio::test]
+async fn picker_checks_access_and_rejects_browser_supplied_paths() {
+    let app = server();
+    let path = "/api/connections/pick-sqlite";
+    for (header, value, expected) in [
+        (header::HOST, "remote.example", StatusCode::FORBIDDEN),
+        (
+            header::ORIGIN,
+            "https://remote.example",
+            StatusCode::FORBIDDEN,
+        ),
+        (header::AUTHORIZATION, "", StatusCode::UNAUTHORIZED),
+    ] {
+        let mut req = request(Method::POST, path, Some(json!({})));
+        req.headers_mut().insert(header, value.parse().unwrap());
+        assert_eq!(send(&app, req).await.0, expected);
+    }
+    let (status, error) = post(&app, path, json!({"url": "/private/db"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!error.to_string().contains("/private/db"));
+}
+
+#[tokio::test]
 async fn host_origin_and_token_checks() {
     let app = server();
     let health = |host: &str| {

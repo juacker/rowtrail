@@ -116,3 +116,9 @@ describe('mock endpoints', () => {
     expect((await local.listConnections()).map((c) => c.id)).not.toContain(info.id);
   });
 });
+
+it('provides a manual fallback for the picker in the offline demo', async () => {
+  const before = await api.listConnections();
+  await expect(api.pickSqlite()).rejects.toMatchObject({ status: 503, code: 'picker_unavailable' });
+  await expect(api.listConnections()).resolves.toEqual(before);
+});

@@ -7,23 +7,24 @@ interface Props {
   busy: boolean;
   error: string | null;
   onSubmit: (connection: AddConnectionRequest) => void;
+  onPick: (name?: string) => void;
   onCancel: () => void;
 }
 
-export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props) {
+export function ConnectionForm({ first, busy, error, onSubmit, onPick, onCancel }: Props) {
   const s = strings.connections;
   const heading = useId();
+  const pickerHint = useId();
   const urlInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
-  const needsFocus = useRef(true);
+  const picker = useRef<HTMLButtonElement>(null);
+  const nextFocus = useRef<'name' | 'picker' | 'url' | null>('name');
   useEffect(() => {
     if (busy) return;
-    if (error) {
-      urlInput.current?.focus();
-    } else if (needsFocus.current) {
-      nameInput.current?.focus();
-      needsFocus.current = false;
-    }
+    if (nextFocus.current === 'name') nameInput.current?.focus();
+    if (nextFocus.current === 'picker') picker.current?.focus();
+    if (nextFocus.current === 'url') urlInput.current?.focus();
+    nextFocus.current = null;
   }, [busy, error]);
   return (
     <section className="connection-editor" aria-labelledby={heading}>
@@ -36,10 +37,16 @@ export function ConnectionForm({ first, busy, error, onSubmit, onCancel }: Props
         const field = new FormData(event.currentTarget).get('name');
         const name = typeof field === 'string' ? field.trim() : '';
         const url = input.value;
+        nextFocus.current = 'url';
         input.value = '';
         onSubmit(name ? { name, url } : { url });
       }}>
         <label>{s.name}<input ref={nameInput} name="name" disabled={busy} /></label>
+        <button ref={picker} type="button" className="pick-sqlite" aria-describedby={pickerHint} disabled={busy} onClick={() => {
+          nextFocus.current = 'picker';
+          onPick(nameInput.current?.value.trim() || undefined);
+        }}>{s.pickSqlite}</button>
+        <span className="muted" id={pickerHint}>{s.pickerHint}</span>
         <label>{s.url}<input ref={urlInput} type="text" required disabled={busy} spellCheck={false} autoComplete="off" /></label>
         {error && <div role="alert" className="banner-error banner">{error}</div>}
         <div className="form-actions">

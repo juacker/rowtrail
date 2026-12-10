@@ -22,6 +22,20 @@ function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function pickerError(e: unknown): string {
+  const s = strings.connections;
+  if (!(e instanceof ApiError)) return s.pickerFailed;
+  if (e.status === 401) return errorMessage(e);
+  switch (e.code) {
+    case 'cannot_open_readonly': return s.pickerReadOnly;
+    case 'unsupported_url': return s.pickerUnsupported;
+    case 'picker_busy': return s.pickerBusy;
+    case 'picker_unavailable': return s.pickerUnavailable;
+    case 'picker_timeout': return s.pickerTimeout;
+    default: return s.pickerFailed;
+  }
+}
+
 function redactConnectionError(message: string, url: string): string {
   let redacted = message.replaceAll(url, '•••');
   try {
@@ -72,6 +86,7 @@ function Explorer() {
   const owners = useRef(new Map<string, string>());
   const deleting = useRef(false);
   const [editing, setEditing] = useState(false);
+  const [pickerUncertain, setPickerUncertain] = useState(false);
   const [saving, setSaving] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -124,12 +139,17 @@ function Explorer() {
     };
   }, [updateSchema, graph, admit]);
 
-  async function refreshCatalog() {
+  async function refreshCatalog(mode: 'together' | 'list-first' = 'together') {
     if (!api) return;
     try {
-      const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
-      setConnections(conns);
-      updateSchema(sch);
+      if (mode === 'list-first') {
+        setConnections(await api.listConnections());
+        updateSchema(await api.schema());
+      } else {
+        const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
+        setConnections(conns);
+        updateSchema(sch);
+      }
       setCatalogError(null);
     } catch (e) {
       setCatalogError(errorMessage(e));
@@ -140,10 +160,17 @@ function Explorer() {
     if (saving) return;
     setSaving(true);
     try {
-      await refreshCatalog();
+      await refreshCatalog(pickerUncertain ? 'list-first' : 'together');
     } finally {
       setSaving(false);
     }
+  }
+
+  async function finishAdd(added: ConnectionInfo) {
+    setConnections((current) => [...current, added]);
+    setConnectionError(null);
+    await refreshCatalog();
+    setEditing(false);
   }
 
   async function addConnection(body: AddConnectionRequest) {
@@ -151,13 +178,30 @@ function Explorer() {
     setSaving(true);
     setConnectionError(null);
     try {
-      const added = await api.addConnection(body);
-      setConnections((current) => [...current, added]);
-      await refreshCatalog();
-      setEditing(false);
+      await finishAdd(await api.addConnection(body));
     } catch (e) {
       const message = e instanceof ApiError && (['unsupported_url', 'connect_failed', 'cannot_open_readonly'].includes(e.code)) ? e.message : errorMessage(e);
       setConnectionError(redactConnectionError(message, body.url));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function pickSqlite(name?: string) {
+    if (!api || saving) return;
+    setSaving(true);
+    try {
+      const added = await api.pickSqlite(name);
+      if (added) await finishAdd(added);
+    } catch (e) {
+      if (e instanceof ApiError && (e.code === 'network_error' || e.code === 'bad_response')) {
+        setEditing(true);
+        setPickerUncertain(true);
+        setConnectionError(strings.connections.pickerUnconfirmed);
+        await refreshCatalog('list-first');
+      } else {
+        setConnectionError(pickerError(e));
+      }
     } finally {
       setSaving(false);
     }
@@ -248,7 +292,7 @@ function Explorer() {
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
       <title>{strings.appName}</title>
       <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
-      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready' || editing}
+      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editing} pickerUncertain={pickerUncertain}
         catalogError={catalogError} onRetry={() => void retryCatalog()}
         onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">
@@ -260,7 +304,7 @@ function Explorer() {
         ) : null}
         {load.status === 'ready' && (editing || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
-            onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
+            onPick={(name) => void pickSqlite(name)} onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
         ) : <GraphCanvas store={graph} schema={schema} explorer={explorer} />}
       </main>
       <DetailsPanel

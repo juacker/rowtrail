@@ -22,6 +22,48 @@ enum Target {
 }
 
 impl ConnectionSpec {
+    /// The absolute local file URI returned by a desktop chooser.
+    pub fn from_file_uri(uri: &str) -> Result<Self, SourceError> {
+        let rest = uri.strip_prefix("file:").ok_or(SourceError::InvalidUrl)?;
+        let path = if let Some(authority_path) = rest.strip_prefix("//") {
+            let (authority, _) = authority_path
+                .split_once('/')
+                .ok_or(SourceError::InvalidUrl)?;
+            if !authority.is_empty() && !authority.eq_ignore_ascii_case("localhost") {
+                return Err(SourceError::InvalidUrl);
+            }
+            &authority_path[authority.len()..]
+        } else {
+            rest
+        };
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path.ends_with('/')
+            || path.match_indices('%').any(|(i, _)| {
+                !path
+                    .as_bytes()
+                    .get(i + 1..i + 3)
+                    .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+            })
+        {
+            return Err(SourceError::InvalidUrl);
+        }
+        Self::sqlite_path(path)
+    }
+
+    fn sqlite_path(rest: &str) -> Result<Self, SourceError> {
+        if rest.contains(['?', '#']) {
+            return Err(SourceError::InvalidUrl);
+        }
+        let path = percent_decode_str(rest)
+            .decode_utf8()
+            .map_err(|_| SourceError::InvalidUrl)?;
+        if path.contains('\0') || PathBuf::from(path.as_ref()).file_name().is_none() {
+            return Err(SourceError::InvalidUrl);
+        }
+        Ok(Self(Target::File(path.as_ref().into())))
+    }
+
     pub fn engine(&self) -> Engine {
         match self.0 {
             Target::File(_) => Engine::Sqlite,
@@ -52,18 +94,7 @@ impl FromStr for ConnectionSpec {
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let (scheme, rest) = input.split_once("://").ok_or(SourceError::InvalidUrl)?;
         let engine = match scheme.to_ascii_lowercase().as_str() {
-            "sqlite" => {
-                if rest.contains(['?', '#']) {
-                    return Err(SourceError::InvalidUrl);
-                }
-                let path = percent_decode_str(rest)
-                    .decode_utf8()
-                    .map_err(|_| SourceError::InvalidUrl)?;
-                if path.contains('\0') || PathBuf::from(path.as_ref()).file_name().is_none() {
-                    return Err(SourceError::InvalidUrl);
-                }
-                return Ok(Self(Target::File(path.as_ref().into())));
-            }
+            "sqlite" => return Self::sqlite_path(rest),
             "mysql" | "mariadb" => Engine::Mysql,
             "postgres" | "postgresql" => Engine::Postgres,
             "mssql" | "sqlserver" => Engine::Mssql,

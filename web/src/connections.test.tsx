@@ -709,3 +709,204 @@ it('plots no relation rows of a connection unknown to the schema while DELETE is
   await act(() => explorer.loadMore(booksGroup));
   expect((store.graph.getNodeAttributes(booksGroup) as GroupNode).group.rows).toHaveLength(50);
 });
+
+const pickerLabel = 'Open SQLite file…';
+const pickerPath = '/api/connections/pick-sqlite';
+const pickerHint = 'If the file chooser doesn’t open, enter a SQLite connection URL below.';
+
+it('opens the first SQLite connection from the keyboard with an empty URL', async () => {
+  let added = false;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) {
+      added = true;
+      return Response.json(info, { status: 201 });
+    }
+    return Response.json(path === '/api/schema' ? schema : added ? [info] : []);
+  });
+  const picker = await screen.findByRole('button', { name: pickerLabel });
+  await user.tab();
+  expect(document.activeElement).toBe(picker);
+  await user.keyboard('{Enter}');
+  await screen.findByRole('button', { name: 'Books' });
+  expect(screen.queryByLabelText('Connection URL')).toBeNull();
+  expect(fetch.mock.calls.slice(-3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema']);
+});
+
+it('preserves the first form and its manual fallback after native cancellation', async () => {
+  const { user, fetch } = open((path) => path === pickerPath ? new Response(null, { status: 204 })
+    : Response.json(path === '/api/schema' ? schema : []));
+  const picker = await screen.findByRole('button', { name: pickerLabel, description: pickerHint });
+  const hint = screen.getByText(pickerHint);
+  expect(isInaccessible(hint)).toBe(false);
+  const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  await user.type(url, 'sqlite://draft.db');
+  await user.click(picker);
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe(pickerPath);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(url.value).toBe('sqlite://draft.db');
+  expect(screen.getByText(pickerHint)).toBe(hint);
+  expect(document.activeElement).toBe(picker);
+});
+
+it('keeps the add form draft, error and keyboard focus after native cancellation', async () => {
+  const { user, fetch } = open((path, init) => {
+    if (path === pickerPath) return new Response(null, { status: 204 });
+    if (init.method === 'POST') return Response.json({ error: { code: 'connect_failed', message: 'Connection refused' } }, { status: 502 });
+    return Response.json(path === '/api/schema' ? schema : [info]);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  const name = screen.getByLabelText<HTMLInputElement>('Connection name (optional)');
+  const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  expect(isInaccessible(screen.getByText(pickerHint))).toBe(false);
+  await user.type(name, ' Movies ');
+  await user.type(url, 'sqlite://old.db{Enter}');
+  await screen.findByText('Connection refused');
+  await user.type(url, 'sqlite://draft.db');
+  const picker = screen.getByRole('button', { name: pickerLabel });
+  await user.click(picker);
+  expect(fetch.mock.calls.at(-1)).toMatchObject([pickerPath, { body: '{"name":"Movies"}' }]);
+  expect(document.activeElement).toBe(picker);
+  expect(screen.getByRole('alert').textContent).toBe('Connection refused');
+  expect(name.value).toBe(' Movies ');
+  expect(url.value).toBe('sqlite://draft.db');
+});
+
+it.each([
+  [502, 'cannot_open_readonly', /read-only.*file and its folder are readable.*-wal and -shm.*SQLite can create them/],
+  [400, 'unsupported_url', /Choose a local SQLite file with a UTF-8 path/],
+  [409, 'picker_busy', /already open/],
+  [503, 'picker_unavailable', /Enter a SQLite connection URL/],
+  [504, 'picker_timeout', /timed out/],
+] as const)('shows safe guidance for picker HTTP %s', async (status, code, guidance) => {
+  const { user } = open((path) => path === pickerPath
+    ? Response.json({ error: { code, message: '/private/location/books.db' } }, { status })
+    : Response.json(path === '/api/schema' ? schema : []));
+  await user.click(await screen.findByRole('button', { name: pickerLabel }));
+  expect((await screen.findByRole('alert')).textContent).toMatch(guidance);
+  expect(document.body.textContent).not.toContain('/private/location');
+});
+
+it.each(['interrupted', 'null', 'malformed'])('keeps the first draft open through read-only retries after a %s picker response', async (response) => {
+  let added = false;
+  let schemaReads = 0;
+  let finishRetry!: (value: Response) => void;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) {
+      added = true;
+      if (response === 'null') return Response.json(null, { status: 201 });
+      if (response === 'malformed') return Response.json({ ...info, entity_count: 'many' }, { status: 201 });
+      return new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('Disconnected')); } }), { status: 201 });
+    }
+    if (path === '/api/schema') {
+      if (!added) return Response.json(schema);
+      if (++schemaReads < 3) return new Response(null, { status: 503 });
+      return new Promise<Response>((resolve) => { finishRetry = resolve; });
+    }
+    return Response.json(added ? [info] : []);
+  });
+  await screen.findByRole('heading', { name: 'Connect your first database' });
+  const name = screen.getByLabelText<HTMLInputElement>('Connection name (optional)');
+  const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  await user.type(name, 'Books');
+  await user.type(url, 'sqlite://draft.db');
+  const picker = screen.getByRole('button', { name: pickerLabel });
+  await user.click(picker);
+  const recovered = await screen.findByRole('button', { name: 'Books' });
+  const form = within(screen.getByRole('main'));
+  expect(form.getByRole('alert').textContent).toContain('Could not confirm whether the database opened');
+  expect(form.getByLabelText('Connection name (optional)')).toBe(name);
+  expect(form.getByLabelText('Connection URL')).toBe(url);
+  expect(name.value).toBe('Books');
+  expect(url.value).toBe('sqlite://draft.db');
+  expect(document.activeElement).toBe(picker);
+  const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
+  const retry = panel.getByRole<HTMLButtonElement>('button', { name: 'Retry refresh' });
+  expect(retry.disabled).toBe(false);
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Add connection' }).disabled).toBe(true);
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Remove Books' }).disabled).toBe(true);
+  await user.click(retry);
+  expect(document.activeElement).toBe(retry);
+  await user.click(retry);
+  expect(retry.disabled).toBe(true);
+  expect(form.getByRole<HTMLButtonElement>('button', { name: pickerLabel }).disabled).toBe(true);
+  expect(form.getByRole<HTMLButtonElement>('button', { name: 'Add connection' }).disabled).toBe(true);
+  finishRetry(Response.json(schema));
+  await waitFor(() => expect(panel.queryByRole('alert')).toBeNull());
+  expect(document.activeElement).toBe(panel.getByRole('button', { name: 'Refresh connections' }));
+  expect(form.getByRole('alert').textContent).toContain('Could not confirm');
+  expect(form.getByLabelText<HTMLInputElement>('Connection name (optional)').value).toBe('Books');
+  expect(form.getByLabelText<HTMLInputElement>('Connection URL').value).toBe('sqlite://draft.db');
+  await user.click(form.getByRole('button', { name: 'Cancel' }));
+  expect(form.queryByLabelText('Connection URL')).toBeNull();
+  expect(form.queryByRole('alert')).toBeNull();
+  expect(document.activeElement).toBe(recovered);
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Refresh connections' }).disabled).toBe(false);
+  expect(fetch.mock.calls.slice(3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema',
+    '/api/connections', '/api/schema', '/api/connections', '/api/schema']);
+  expect(fetch.mock.calls.filter(([, init]) => init.method !== 'GET')).toHaveLength(1);
+});
+
+it.each(['list failure', 'stale list'])('refreshes an uncertain picker after an initial %s without registering again', async (initial) => {
+  let picking = false;
+  let registered = false;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) {
+      picking = true;
+      return Response.json(null, { status: 201 });
+    }
+    if (path === '/api/schema') {
+      if (registered && initial === 'list failure') return new Response(null, { status: 503 });
+      return Response.json(schema);
+    }
+    if (picking && !registered && initial === 'list failure') return new Response(null, { status: 503 });
+    return Response.json(registered ? [info] : []);
+  });
+  const url = await screen.findByLabelText<HTMLInputElement>('Connection URL');
+  await user.type(url, 'sqlite://draft.db');
+  await user.click(screen.getByRole('button', { name: pickerLabel }));
+  const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
+  if (initial === 'stale list') {
+    await user.click(panel.getByRole('button', { name: 'Refresh connections' }));
+    expect(panel.queryByRole('alert')).toBeNull();
+  }
+  registered = true;
+  await user.click(panel.getByRole('button', { name: initial === 'list failure' ? 'Retry refresh' : 'Refresh connections' }));
+  expect(panel.getByRole('button', { name: 'Books' })).toBeTruthy();
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Remove Books' }).disabled).toBe(true);
+  expect(document.activeElement).toBe(panel.getByRole('button', { name: initial === 'list failure' ? 'Retry refresh' : 'Refresh connections' }));
+  expect(within(screen.getByRole('main')).getByRole('alert').textContent).toContain('Could not confirm');
+  expect(url.value).toBe('sqlite://draft.db');
+  expect(fetch.mock.calls.filter(([, init]) => init.method !== 'GET')).toHaveLength(1);
+});
+
+it('refreshes a late registration after dismissing the add form for the rest of the session', async () => {
+  const late = { ...info, id: 'c2', name: 'Movies' };
+  let registered = false;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) return Response.json(null, { status: 201 });
+    if (path === '/api/schema') return Response.json(schema);
+    return Response.json(registered ? [info, late] : [info]);
+  });
+  const add = await screen.findByRole('button', { name: 'Add connection' });
+  const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
+  const refresh = { name: 'Refresh connections' };
+  expect(panel.queryByRole('button', refresh)).toBeNull();
+  await user.click(add);
+  await user.click(screen.getByRole('button', { name: pickerLabel }));
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(document.activeElement).toBe(add);
+  expect(screen.queryByLabelText('Connection URL')).toBeNull();
+  expect(panel.queryByRole('button', { name: 'Movies' })).toBeNull();
+  registered = true;
+  const before = fetch.mock.calls.length;
+  await user.click(panel.getByRole('button', refresh));
+  expect(panel.getByRole('button', { name: 'Movies' })).toBeTruthy();
+  expect(document.activeElement).toBe(panel.getByRole('button', refresh));
+  expect(fetch.mock.calls.slice(before).map(([path, init]) => [path, init.method])).toEqual([
+    ['/api/connections', 'GET'], ['/api/schema', 'GET'],
+  ]);
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  changeHash('#token=new-session');
+  await ready();
+  expect(screen.queryByRole('button', refresh)).toBeNull();
+});

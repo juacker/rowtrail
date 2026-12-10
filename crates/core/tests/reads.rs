@@ -47,6 +47,34 @@ async fn urls_and_failures_keep_credentials_private() {
 }
 
 #[test]
+fn chooser_uris_require_a_local_absolute_utf8_path_and_decode_once() {
+    for prefix in ["file:///", "file:/", "file://localhost/"] {
+        let uri = format!("{prefix}private/a%20%23%3F%25%2520%C3%A1.db");
+        let spec = ConnectionSpec::from_file_uri(&uri).unwrap();
+        assert_eq!(spec.database(), "a #?%%20á.db");
+        assert!(!format!("{spec:?}").contains("private"));
+    }
+    for uri in [
+        "file:relative",
+        "file://host/a",
+        "file:////host/a",
+        "https://host/a",
+        "file:///",
+        "file:///dir/",
+        "file:///a?rw",
+        "file:///a#b",
+        "file:///a%FF",
+        "file:///a%00",
+        "file:///a%2",
+    ] {
+        assert_eq!(
+            ConnectionSpec::from_file_uri(uri).unwrap_err(),
+            SourceError::InvalidUrl
+        );
+    }
+}
+
+#[test]
 fn derived_tables_and_nested_joins_are_accepted() {
     for sql in [
         "SELECT * FROM (SELECT a FROM t) AS s",
