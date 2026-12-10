@@ -47,7 +47,15 @@ python3 dev/make_sample.py --verify &&
 
 On Plasma 6, Sway, Xfce and unrecognized Linux desktops, paste the complete session link from the terminal into your browser. Do the same if your default browser uses a D-Bus-activatable Flatpak desktop entry. On supported desktops Rowtrail tries to open the default HTTP browser automatically. If the page does not load, use the printed link. Keep it private because it grants access to your running session.
 
-Search for `juan.perez@example.com`, open the matching account and follow **Users** to see the linked user. Press **Ctrl+C** in the terminal to stop Rowtrail.
+Search for `juan.perez@example.com` to find Juan Pérez’s account and three support tickets.
+
+![Search results for juan.perez@example.com grouped under Accounts and Support tickets](docs/images/search.png)
+
+Open the matching account and follow **Users** to see the linked user.
+
+![Juan Pérez’s account connected to the jperez@example.com user on the canvas, with account details in the side panel](docs/images/relationships.png)
+
+Press **Ctrl+C** in the terminal to stop Rowtrail.
 
 ## Open your own SQLite database
 
