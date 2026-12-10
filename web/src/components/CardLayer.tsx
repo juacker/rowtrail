@@ -48,12 +48,13 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
   const handoff = useRef<FocusHandoff | null>(null);
   // Each full card's extent from its node, kept once it leaves the screen: a card keeps its size on screen at any zoom.
   const boxes = useRef(new Map<string, CardBox>());
-  function measure(anchor: Element) {
+  function measure(anchor: Element, node: CanvasNode) {
     const card = anchor.firstElementChild, title = card?.querySelector('.row-title');
     if (!(anchor instanceof HTMLElement) || !anchor.dataset.cardId || !card || !title) return;
     const at = anchor.getBoundingClientRect(), box = card.getBoundingClientRect();
     boxes.current.set(anchor.dataset.cardId, { left: box.left - at.left, right: box.right - at.left, top: box.top - at.top,
-      bottom: box.bottom - at.top, title: title.getBoundingClientRect().bottom - at.top });
+      bottom: box.bottom - at.top, title: title.getBoundingClientRect().bottom - at.top,
+      groupRows: node.kind === 'group' ? node.group.rows.length : undefined });
   }
   /** Brings a focused control into view once the camera move under way settles, unless newer input moves the camera. */
   const keepInView = useRef<((target: HTMLElement) => void) | null>(null);
@@ -293,7 +294,10 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
     view.deferFraming(() => keyboardFocus() !== null);
     const measureMounted = () => {
       if (committed.current?.tier === 'card' && !committed.current.compact) {
-        for (const anchor of layer.children) measure(anchor);
+        committed.current.cards.forEach((card, i) => {
+          const anchor = layer.children[i];
+          if (anchor) measure(anchor, card.node);
+        });
       }
       return boxes.current;
     };
@@ -327,11 +331,12 @@ export function CardLayer({ view, store, schema, explorer }: Props) {
       // A newly visible neighbor does not change the extents of the cards already on screen.
       snapshot.cards.forEach((card, i) => {
         const anchor = host.current?.children[i];
-        if (anchor && !sameCard(card, prior.get(card.id), true)) measure(anchor);
+        if (anchor && !sameCard(card, prior.get(card.id), true)) measure(anchor, card.node);
       });
+      view.cardsMeasured();
     }
     handoff.current?.rendered();
-  }, [snapshot]);
+  }, [snapshot, view]);
   function opening(action: (current: () => boolean, follows: () => boolean) => unknown, byPointer: boolean) {
     if (handoff.current) handoff.current.run(action, byPointer);
     else void action(() => true, () => true);

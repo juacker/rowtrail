@@ -16,7 +16,7 @@ interface Target { x: number; y: number; ratio: number }
  * A card's on-screen extent in pixels from its node: `left` and `top` are negative when it reaches past the node, and
  * `title` is where its title ends.
  */
-export interface CardBox { left: number; right: number; top: number; bottom: number; title: number }
+export interface CardBox { left: number; right: number; top: number; bottom: number; title: number; groupRows?: number }
 
 /** Pan as little as possible, keeping each successive (higher priority) span visible. */
 function revealShift(spans: [number, number][], min: number, max: number) {
@@ -59,7 +59,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   renderer.on('clickNode', ({ node }) => store.select(node));
   renderer.on('enterNode', ({ node }) => store.hover(node));
   renderer.on('leaveNode', () => store.hover(null));
-  let active: { state: Target; until: number; keyboard: boolean; interruptOnDrag: boolean; done: () => void } | null = null;
+  let active: { state: Target; until: number; keyboard: boolean; interruptOnDrag: boolean; correction: boolean; done: () => void } | null = null;
   const camera = renderer.getCamera();
   // Replacing an animation with an empty target cancels its scheduled writes without moving the camera.
   const interrupt = () => { if (active) void camera.animate({}, { duration: 1 }); };
@@ -67,16 +67,22 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   // hovering, or a control clicked or tapped, which may change the canvas size. A keyboard action, Tab moving focus or a
   // key activating a control, hands the camera back; other keys leave it. A pinch or a settled wheel zoom leaves no
   // animation to tell by.
+  // A group paged offscreen may first remount during Fit. Its committed box can refine that command only.
+  let pagedFit: { nodes: string[]; stale: Map<string, number>; boxes: ReadonlyMap<string, CardBox> } | null = null;
+  const endFit = () => {
+    if (pagedFit || active?.correction) interrupt();
+    pagedFit = null;
+  };
   let pointer = false;
   const point = () => { pointer = true; };
-  const press = () => { pointer = true; if (active?.keyboard) interrupt(); };
-  const key = (event: KeyboardEvent) => { if (event.key === 'Tab') pointer = false; };
+  const press = () => { endFit(); pointer = true; if (active?.keyboard) interrupt(); };
+  const key = (event: KeyboardEvent) => { endFit(); if (event.key === 'Tab') pointer = false; };
   // A control activated from the keyboard is clicked with no pointer detail.
-  const activate = (event: MouseEvent) => { pointer = event.detail > 0; };
+  const activate = (event: MouseEvent) => { endFit(); pointer = event.detail > 0; };
   let onCameraInput = () => {};
   const mouse = renderer.getMouseCaptor(), touch = renderer.getTouchCaptor();
   // Sigma drags only with the primary button, and tracks that drag itself.
-  const pan = () => { point(); cardTarget = null; onCameraInput(); if (active?.interruptOnDrag) interrupt(); };
+  const pan = () => { endFit(); point(); cardTarget = null; onCameraInput(); if (active?.interruptOnDrag) interrupt(); };
   mouse.on('mousedown', press);
   mouse.on('mousemovebody', () => { if (mouse.isMouseDown) pan(); });
   mouse.on('wheel', point);
@@ -103,7 +109,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     moving.set(key, { from: { x, y }, target, start: performance.now() });
     if (!tick) tick = requestAnimationFrame(advance);
   }
-  const forget = ({ key }: { key: string }) => { moving.delete(key); };
+  const forget = ({ key }: { key: string }) => { endFit(); moving.delete(key); };
   const reset = () => { moving.clear(); compact = null; };
   graph.on('nodeAdded', move);
   graph.on('nodeDropped', forget);
@@ -115,6 +121,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   let compact: { width: number; height: number; left: Map<string, number> } | null = null;
   const compactLayout = () => compact;
   const unsubscribe = store.subscribe((event) => {
+    if (event.type === 'focus' || event.type === 'selection') endFit();
     if (event.type !== 'focus') {
       // Sigma already consumes Graphology mutations. Only external display state needs a refresh.
       if (event.type !== 'content' || store.hovered !== null) renderer.scheduleRefresh();
@@ -129,7 +136,8 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     }
     const wasCompact = compact !== null;
     compact = null;
-    const cards = event.command && !event.showCard ? frameCards(event.nodes, !!event.keepCards, !!event.neighborhood) : null;
+    const boxes = event.command && !event.showCard && event.nodes.length <= cardBudget ? cardBoxes() : null;
+    const cards = boxes && frameCards(event.nodes, !!event.keepCards, !!event.neighborhood, boxes);
     let ratio = cards?.ratio ?? (event.preserveZoom ? camera.ratio : event.nodes.length === 1 ? focusRatio(camera.ratio)
       : Math.max(1, (right - left) * 1.15, (top - bottom) * 1.15));
     // On-screen spacing shrinks in proportion as the ratio grows. A command from the keyboard keeps full cards, so the
@@ -139,6 +147,14 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     const target = { ...(cards ?? { x: (left + right) / 2, y: (bottom + top) / 2 }), ratio };
     cardTarget = event.showCard ? target : null;
     animate(target, motion.matches ? 1 : duration, event.keepCards === true, !!(event.command || event.keepCards || event.showCard));
+    if (boxes && cards && !event.neighborhood && !event.keepCards) {
+      const stale = new Map<string, number>();
+      for (const id of event.nodes) {
+        const node = graph.getNodeAttributes(id), measured = boxes.get(id)?.groupRows;
+        if (node.kind === 'group' && measured !== undefined && measured !== node.group.rows.length) stale.set(id, node.group.rows.length);
+      }
+      if (stale.size) pagedFit = { nodes: event.nodes, stale, boxes };
+    }
   });
 
   // Where each card shows, as the card layer measures it; cards it has not shown are taken to be as large as any it has.
@@ -149,9 +165,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
    * whole and the cards' tops at the top. Null when even the titles have no room there, or the cards were never measured.
    * Cards keep their size on screen as the camera zooms, so only the distances between their nodes scale.
    */
-  function frameCards(ids: string[], keyboard: boolean, neighborhood: boolean): Target | null {
-    if (ids.length > cardBudget) return null;
-    const boxes = cardBoxes();
+  function frameCards(ids: string[], keyboard: boolean, neighborhood: boolean, boxes: ReadonlyMap<string, CardBox>): Target | null {
     const measured = ids.map(id => boxes.get(id));
     const known = measured.filter(box => box !== undefined);
     if (!known.length) return null;
@@ -219,6 +233,18 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     // Centred in the free area, which the controls shift down.
     return target(low, e => (e.t + e.b) / 2 - (inset - revealMargin) / 2);
   }
+  function cardsMeasured() {
+    const fit = pagedFit;
+    if (!fit) return;
+    const waiting = fit.stale.size;
+    for (const [id, count] of fit.stale) {
+      if (fit.boxes.get(id)?.groupRows === count) fit.stale.delete(id);
+    }
+    if (fit.stale.size === waiting) return;
+    if (!fit.stale.size) pagedFit = null;
+    const target = frameCards(fit.nodes, false, false, fit.boxes);
+    if (target) animate(target, Math.max(1, (active?.until ?? 0) - Date.now()), false, true, true);
+  }
   /** The largest ratio that shows full cards. */
   function cardLimit() {
     // Sigma refreshes its projection and normalisation only when it renders a non-empty graph, and
@@ -246,7 +272,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   // does not.
   const release = () => { cardTarget = null; };
   // The captors emit these before animating the zoom.
-  const zoom = () => { onCameraInput(); compact = null; release(); };
+  const zoom = () => { endFit(); onCameraInput(); compact = null; release(); };
   mouse.on('wheel', zoom).on('doubleClick', zoom);
   touch.on('doubletap', zoom);
   touch.on('touchmove', () => { if (touch.touchMode > 1) compact = null; });
@@ -255,10 +281,10 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     return renderer.graphToViewport({ x: minimumSpacing, y: 0 }, { cameraState }).x - renderer.graphToViewport({ x: 0, y: 0 }, { cameraState }).x;
   }
   // Sigma calls an animation's callback when it ends or a newer one replaces it, which ends its ownership.
-  function animate(state: Target, ms: number, keyboard: boolean, interruptOnDrag: boolean) {
+  function animate(state: Target, ms: number, keyboard: boolean, interruptOnDrag: boolean, correction = false) {
     const done = () => { if (active?.done === done) active = null; };
     renderer.getCamera().animate(state, { duration: ms, easing: 'cubicOut' }, done);
-    active = { state, until: Date.now() + ms, keyboard, interruptOnDrag, done };
+    active = { state, until: Date.now() + ms, keyboard, interruptOnDrag, correction, done };
   }
   /** Whether the keyboard has the camera: not after pointer input, nor during a camera move the app did not start. */
   function keyboard() {
@@ -276,7 +302,7 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     const running = active;
     if (!keyboard()) return false;
     if (factor !== 1) camera.setState({ ratio: camera.ratio * factor });
-    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard, running.interruptOnDrag);
+    if (running) animate({ ...running.state, ratio: running.state.ratio * ending }, Math.max(1, running.until - Date.now()), running.keyboard, running.interruptOnDrag, running.correction);
     return true;
   }
   if (store.selected) store.focus(store.selected, { showCard: store.selectedAsCard });
@@ -332,5 +358,5 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     renderer.kill();
     store.hover(null);
   }
-  return { renderer, moving, dispose, probeOnly, compactLayout, reveal, deferFraming, cameraInput, measureCards, spacing, keyboard, destination, rescale };
+  return { renderer, moving, dispose, probeOnly, compactLayout, reveal, deferFraming, cameraInput, measureCards, cardsMeasured, spacing, keyboard, destination, rescale };
 }

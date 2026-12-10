@@ -264,6 +264,7 @@ export async function checkCanvasControls(page, url) {
   }
   for (const input of ['pan', 'search']) await checkLateAddresses(page, url, input);
   await checkFitMount(page, url);
+  for (const interrupt of [false, true]) await checkPagedFit(page, url, interrupt);
   await checkDragDuringFit(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/, false);
@@ -438,6 +439,18 @@ async function checkLateAddresses(page, url, input, initiallySelected = true, tr
   });
 }
 
+async function trackCardMeasurements(tab) {
+  await tab.evaluate(() => {
+    const rect = globalThis.Element.prototype.getBoundingClientRect;
+    const reads = [];
+    globalThis.Element.prototype.getBoundingClientRect = function () {
+      if (this.matches('.row-anchor')) reads.push(this.dataset.cardId);
+      return rect.call(this);
+    };
+    globalThis.finishReads = () => { globalThis.Element.prototype.getBoundingClientRect = rect; return reads; };
+  });
+}
+
 // Follow the same Fit from its first measurements through the render that mounts the offscreen neighbor.
 async function checkFitMount(page, url) {
   await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
@@ -450,15 +463,7 @@ async function checkFitMount(page, url) {
     for (let i = 0; i < 10 && await maria.count(); i++) await drag(tab, from, { x: direction * 80, y: 0 });
     await account.waitFor();
     assert.equal(await maria.count(), 0, 'Fit needs to start with the neighbor offscreen');
-    await tab.evaluate(() => {
-      const rect = globalThis.Element.prototype.getBoundingClientRect;
-      const reads = [];
-      globalThis.Element.prototype.getBoundingClientRect = function () {
-        if (this.matches('.row-anchor')) reads.push(this.dataset.cardId);
-        return rect.call(this);
-      };
-      globalThis.finishReads = () => { globalThis.Element.prototype.getBoundingClientRect = rect; return reads; };
-    });
+    await trackCardMeasurements(tab);
     await tab.getByRole('button', { name: 'Fit', exact: true }).click();
     await maria.waitFor();
     await idle(tab);
@@ -466,6 +471,81 @@ async function checkFitMount(page, url) {
     const ids = await tab.locator('.row-anchor').evaluateAll(nodes => nodes.map(node => node.dataset.cardId));
     assert.equal(ids.length, 2);
     assert.deepEqual(reads.sort(), ids.sort(), 'Fit must measure each card once through neighbor mount and layout');
+  });
+}
+
+// The group grows from an empty loading card to a full page while it is outside the card layer.
+async function checkPagedFit(page, url, interrupt) {
+  await inOwnPage(page, { width: 1440, height: 900 }, async tab => {
+    await tab.goto(url);
+    const search = tab.getByRole('searchbox');
+    await search.fill('María García');
+    await search.press('Enter');
+    await tab.getByTestId('search-results').getByRole('region', { name: /^users/i }).getByRole('button').first().click();
+    const maria = tab.getByRole('article', { name: 'María García', exact: true });
+    const group = tab.getByRole('article', { name: '300 orders', exact: true });
+    await tab.evaluate(() => {
+      const read = globalThis.Response.prototype.text;
+      globalThis.Response.prototype.text = async function () {
+        const body = await read.call(this);
+        if (JSON.parse(body).rows?.[0]?.entity.endsWith('orders')) {
+          globalThis.Response.prototype.text = read;
+          await new Promise(resolve => { globalThis.releaseOrders = resolve; });
+        }
+        return body;
+      };
+    });
+    await maria.getByRole('button', { name: /^Orders/ }).press('Enter');
+    await tab.waitForFunction(() => !!globalThis.releaseOrders);
+    await group.getByRole('button', { name: 'Loading…' }).waitFor();
+    await idle(tab);
+    const canvas = tab.getByTestId('graph-canvas');
+    await canvas.focus();
+    const b = await canvas.boundingBox();
+    const from = { x: b.x + b.width / 2, y: b.y + b.height - 8 };
+    const direction = Math.sign((await group.boundingBox()).x - (await maria.boundingBox()).x);
+    for (let i = 0; i < 10 && await group.count(); i++) await drag(tab, from, { x: direction * 90, y: 0 });
+    await group.waitFor({ state: 'detached' });
+    await tab.evaluate(() => globalThis.releaseOrders());
+    await idle(tab);
+    assert.equal(await group.count(), 0);
+    if (interrupt) {
+      await tab.clock.install();
+      await tab.clock.pauseAt(new Date(Date.now() + 1000));
+    }
+    await trackCardMeasurements(tab);
+    await tab.keyboard.press('f');
+    if (interrupt) {
+      // Stop after layout has mounted and measured the populated group, while the corrected Fit is moving.
+      for (let i = 0; i < 18 && !await group.locator('.group-row').count(); i++) await tab.clock.runFor(16);
+      assert.equal(await group.locator('.group-row').count(), 25);
+      assert.ok(await tab.evaluate(() => globalThis.graphView.camera().isAnimated()));
+      await tab.mouse.move(b.x + 8, b.y + b.height - 8);
+      await tab.mouse.down();
+      const state = () => tab.evaluate(() => globalThis.graphView.camera().getState());
+      const before = await state();
+      await tab.mouse.move(b.x + 68, b.y + b.height - 48);
+      const moved = await state();
+      assert.notDeepEqual(moved, before);
+      await tab.clock.runFor(500);
+      assert.deepEqual(await state(), moved, 'A corrected Fit moved the camera after a drag');
+      await tab.mouse.up();
+      await tab.clock.resume();
+    } else {
+      await idle(tab);
+      assert.equal(await group.locator('.group-row').count(), 25);
+      const buttons = await group.locator('.group-foot button, .row-actions button').evaluateAll(nodes => nodes.map(node => {
+        const b = node.getBoundingClientRect();
+        const x = b.x + b.width / 2, y = b.y + b.height / 2;
+        return { x, y, hit: node.contains(globalThis.document.elementFromPoint(x, y)) };
+      }));
+      const reads = await tab.evaluate(() => globalThis.finishReads());
+      assert.equal(new Set(reads).size, reads.length, 'Correcting Fit must reuse the committed measurements');
+      assert.equal(buttons.length, 4);
+      assert.ok(buttons.every(button => button.hit), 'The first Fit must put the pager and all actions within pointer reach');
+      await tab.mouse.click(buttons[0].x, buttons[0].y);
+      await group.getByText('Showing 50 of 300', { exact: true }).waitFor();
+    }
   });
 }
 
