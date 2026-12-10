@@ -12,6 +12,8 @@ cargo test --workspace --locked
 cargo deny --locked check   # dependency advisories and licenses (cargo-deny)
 ```
 
+On Linux, the picker lifecycle test requires `dbus-run-session` on `PATH`. It starts a private session bus and runs without a desktop.
+
 CI uses the Node.js version in [`web/.nvmrc`](web/.nvmrc). From `web/`, `nvm install` selects the same version.
 Run the web checks from that directory:
 

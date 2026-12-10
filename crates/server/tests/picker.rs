@@ -39,12 +39,20 @@ impl Chooser {
     }
 }
 
-struct Requests(mpsc::UnboundedSender<String>);
+struct Close {
+    path: String,
+    reply: oneshot::Sender<()>,
+}
+
+struct Requests(mpsc::UnboundedSender<Close>);
 
 #[interface(name = "org.freedesktop.portal.Request")]
 impl Requests {
-    fn close(&self, #[zbus(header)] header: Header<'_>) {
-        self.0.send(header.path().unwrap().to_string()).unwrap();
+    async fn close(&self, #[zbus(header)] header: Header<'_>) {
+        let (reply, result) = oneshot::channel();
+        let path = header.path().unwrap().to_string();
+        self.0.send(Close { path, reply }).unwrap();
+        result.await.unwrap();
     }
 }
 
@@ -82,6 +90,21 @@ async fn handle(opened: &mut mpsc::UnboundedReceiver<Open>, mismatch: bool) -> S
     path
 }
 
+async fn acknowledge_close(
+    closed: &mut mpsc::UnboundedReceiver<Close>,
+    client: &TcpStream,
+    path: &str,
+) {
+    tokio::select! {
+        close = closed.recv() => {
+            let close = close.unwrap();
+            assert_eq!(close.path, path, "close the returned handle");
+            close.reply.send(()).unwrap();
+        }
+        _ = client.readable() => panic!("HTTP response before Close for {path}"),
+    }
+}
+
 async fn lifecycle() {
     let (opens, mut opened) = mpsc::unbounded_channel();
     let (closes, mut closed) = mpsc::unbounded_channel();
@@ -105,14 +128,8 @@ async fn lifecycle() {
 
     let client = pick(port).await;
     let path = handle(&mut opened, true).await;
+    acknowledge_close(&mut closed, &client, &path).await;
     assert_error(client, 503, "picker_unavailable").await;
-    assert_eq!(
-        closed
-            .try_recv()
-            .expect("missing Close on mismatched handle"),
-        path,
-        "close the returned handle"
-    );
 
     let client = pick(port).await;
     let path = handle(&mut opened, false).await;
@@ -121,8 +138,8 @@ async fn lifecycle() {
     time::pause();
     time::advance(Duration::from_secs(120)).await;
     time::resume();
+    acknowledge_close(&mut closed, &client, &path).await;
     assert_error(client, 504, "picker_timeout").await;
-    assert_eq!(closed.try_recv().expect("missing Close on timeout"), path);
 
     let client = pick(port).await;
     handle(&mut opened, false).await;
@@ -133,13 +150,16 @@ async fn lifecycle() {
     let client = pick(port).await;
     let path = handle(&mut opened, false).await;
     drop(client);
-    assert_eq!(
-        closed.recv().await.unwrap(),
-        path,
-        "close on HTTP disconnect"
-    );
+    let close = closed.recv().await.unwrap();
+    assert_eq!(close.path, path, "close on HTTP disconnect");
+    let competing = pick(port).await;
+    tokio::select! {
+        _ = opened.recv() => panic!("a competing picker opened before Close completed"),
+        () = assert_error(competing, 409, "picker_busy") => (),
+    }
+    close.reply.send(()).unwrap();
 
-    // Close has reached the portal, but its reply may still be in flight.
+    // The Close reply may still be in flight when the next HTTP request arrives.
     let (client, path) = loop {
         let client = pick(port).await;
         tokio::select! {
@@ -148,8 +168,8 @@ async fn lifecycle() {
         }
     };
     state.stop_picker();
+    acknowledge_close(&mut closed, &client, &path).await;
     assert_error(client, 503, "picker_unavailable").await;
-    assert_eq!(closed.try_recv().expect("missing Close on shutdown"), path);
 }
 
 #[tokio::test]
@@ -169,7 +189,10 @@ async fn picker_lifecycle() {
             .expect("picker lifecycle stalled");
     } else {
         let dir = tempfile::tempdir().unwrap();
-        let address = format!("unix:path={}/bus", dir.path().display());
+        let address = format!(
+            "unix:abstract=rowtrail-picker-{:016x}",
+            getrandom::u64().unwrap()
+        );
         let config = dir.path().join("bus.conf");
         // Omit service directories so losing the name cannot activate a host desktop portal.
         std::fs::write(
@@ -182,7 +205,8 @@ async fn picker_lifecycle() {
         )
         .unwrap();
         let status = Command::new("dbus-run-session")
-            .arg(format!("--config-file={}", config.display()))
+            .arg("--config-file")
+            .arg(config)
             .arg("--")
             .arg(env::current_exe().unwrap())
             .args(["--exact", "picker_lifecycle", "--nocapture"])
