@@ -28,6 +28,7 @@ export interface ApiClient {
   health(): Promise<HealthResponse>;
   listConnections(): Promise<ConnectionInfo[]>;
   addConnection(body: AddConnectionRequest): Promise<ConnectionInfo>;
+  pickSqlite(name?: string): Promise<ConnectionInfo | undefined>;
   deleteConnection(id: string): Promise<void>;
   refreshConnection(id: string): Promise<ConnectionInfo>;
   schema(): Promise<Schema>;
@@ -39,10 +40,30 @@ export interface ApiClient {
 
 type Method = 'GET' | 'POST' | 'DELETE';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPickedConnection(status: number, value: unknown): boolean {
+  if (status !== 201 || !isRecord(value) || !isRecord(value.readonly)) return false;
+  const { id, name, database, engine, entity_count, readonly } = value;
+  return typeof id === 'string' && typeof name === 'string' && typeof database === 'string' && engine === 'sqlite'
+    && typeof entity_count === 'number' && Number.isSafeInteger(entity_count) && entity_count >= 0
+    && typeof readonly.session_enforced === 'boolean'
+    && (readonly.user_can_write === null || typeof readonly.user_can_write === 'boolean')
+    && Array.isArray(readonly.notes) && readonly.notes.every((note: unknown) => typeof note === 'string');
+}
+
+interface RequestOptions {
+  auth?: boolean;
+  signal?: AbortSignal;
+  validate?: (status: number, body: unknown) => boolean;
+}
+
 export function createApiClient(opts: ApiClientOptions): ApiClient {
   const base = opts.baseUrl.replace(/\/+$/, '');
 
-  async function request<T>(method: Method, path: string, body?: unknown, { auth = true, signal }: { auth?: boolean; signal?: AbortSignal } = {}): Promise<T> {
+  async function request<T>(method: Method, path: string, body?: unknown, { auth = true, signal, validate }: RequestOptions = {}): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (auth) {
@@ -53,16 +74,16 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     if (body !== undefined) init.body = JSON.stringify(body);
 
     let res: Response;
+    let text: string;
     try {
       res = await opts.fetchFn(`${base}${path}`, init);
+      if (res.status === 204) return undefined as T;
+      text = await res.text();
     } catch (e) {
       throw new ApiError(0, CLIENT_ERROR_CODES.network, e instanceof Error ? e.message : String(e));
     }
 
-    if (res.status === 204) return undefined as T;
-
     let parsed: unknown;
-    const text = await res.text();
     try {
       parsed = text ? JSON.parse(text) : undefined;
     } catch {
@@ -77,6 +98,9 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     if (parsed === undefined) {
       throw new ApiError(res.status, CLIENT_ERROR_CODES.badResponse, 'Expected a JSON response body');
     }
+    if (validate && !validate(res.status, parsed)) {
+      throw new ApiError(res.status, CLIENT_ERROR_CODES.badResponse, 'Unexpected response from the server');
+    }
     return parsed as T;
   }
 
@@ -86,6 +110,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     health: () => request<HealthResponse>('GET', '/api/health', undefined, { auth: false }),
     listConnections: () => request<ConnectionInfo[]>('GET', '/api/connections'),
     addConnection: (body) => request<ConnectionInfo>('POST', '/api/connections', body),
+    pickSqlite: (name) => request<ConnectionInfo | undefined>('POST', '/api/connections/pick-sqlite', { name }, { validate: isPickedConnection }),
     deleteConnection: (id) => request<void>('DELETE', conn(id)),
     refreshConnection: (id) => request<ConnectionInfo>('POST', `${conn(id)}/refresh`),
     schema: () => request<Schema>('GET', '/api/schema'),

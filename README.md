@@ -59,7 +59,9 @@ Press **Ctrl+C** in the terminal to stop Rowtrail.
 
 ## Open your own SQLite database
 
-From the repository root, paste the absolute path to your existing database at the prompt. Python 3 encodes the filename for the SQLite connection URL, including literal `%`, `#` and `?` characters.
+On a Linux desktop, open the connection form, enter an optional name and select **Open SQLite file…**. Choose your database and select **Open** to connect immediately. The dialog appears on the desktop running Rowtrail. If the desktop file chooser is unavailable, enter a SQLite connection URL in the form.
+
+To connect at startup from the repository root, paste the absolute path to your existing database at the prompt. Python 3 encodes the filename for the SQLite connection URL, including literal `%`, `#` and `?` characters.
 
 ```sh
 printf 'SQLite file (absolute path): '

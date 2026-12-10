@@ -287,6 +287,9 @@ export class MockServer {
       if (method === 'GET' && path === '/api/health') return json(200, this.health());
       if (method === 'GET' && path === '/api/connections') return json(200, this.listConnections());
       if (method === 'POST' && path === '/api/connections') return json(201, this.addConnection(b as unknown as AddConnectionRequest));
+      if (method === 'POST' && path === '/api/connections/pick-sqlite') {
+        throw new HttpError(503, 'picker_unavailable', 'The offline demo has no desktop file chooser. Enter a SQLite connection URL.');
+      }
       if (conn?.[1] && method === 'DELETE' && !conn[2]) {
         this.deleteConnection(decodeURIComponent(conn[1]));
         return new Response(null, { status: 204 });

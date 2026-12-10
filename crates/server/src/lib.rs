@@ -1,6 +1,7 @@
 //! Rowtrail's local web server: the HTTP API of `docs/API.md`, local security and the embedded UI.
 mod api;
 mod assets;
+mod picker;
 mod security;
 
 pub use api::State;

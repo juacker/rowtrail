@@ -198,6 +198,7 @@ pub struct ReadonlyInfo {
 pub struct State {
     connections: RwLock<Vec<Arc<Connection>>>,
     next_id: AtomicU64,
+    picker: crate::picker::Picker,
 }
 
 impl State {
@@ -229,7 +230,19 @@ impl State {
 
     /// Open `url` read-only, read its schema and keep it as a new connection.
     pub async fn add(&self, url: &str, name: Option<String>) -> Result<ConnectionInfo, ApiError> {
-        let spec: ConnectionSpec = url.parse().map_err(connect_error)?;
+        self.add_spec(url.parse().map_err(connect_error)?, name)
+            .await
+    }
+
+    pub fn stop_picker(&self) {
+        self.picker.stop();
+    }
+
+    async fn add_spec(
+        &self,
+        spec: ConnectionSpec,
+        name: Option<String>,
+    ) -> Result<ConnectionInfo, ApiError> {
         let source = Source::connect(&spec).await.map_err(connect_error)?;
         let tables = source.introspect().await.map_err(connect_error)?;
         let id = format!("c{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
@@ -259,6 +272,7 @@ pub fn routes(state: Arc<State>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/connections", get(list).post(add))
+        .route("/api/connections/pick-sqlite", post(pick_sqlite))
         .route("/api/connections/{id}", delete(remove))
         .route("/api/connections/{id}/refresh", post(refresh))
         .route("/api/schema", get(schema))
@@ -304,6 +318,29 @@ async fn add(
 ) -> Result<(StatusCode, Json<ConnectionInfo>), ApiError> {
     let info = state.add(&body.url, body.name).await?;
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PickRequest {
+    name: Option<String>,
+}
+
+async fn pick_sqlite(
+    extract::State(state): Shared,
+    body: Result<Json<PickRequest>, extract::rejection::JsonRejection>,
+) -> Result<Response, ApiError> {
+    let Json(body) = body.map_err(|_| {
+        ApiError::bad_request("Expected an object with an optional connection name.")
+    })?;
+    match state.picker.pick().await? {
+        Some(spec) => Ok((
+            StatusCode::CREATED,
+            Json(state.add_spec(spec, body.name).await?),
+        )
+            .into_response()),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
 }
 
 async fn remove(
