@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/core", "crates/server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
 repository = "https://github.com/juacker/rowtrail"
 
 [workspace.dependencies]
-rowtrail-core = { path = "crates/core", version = "0.1.0" }
+rowtrail-core = { path = "crates/core", version = "0.1.2" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
