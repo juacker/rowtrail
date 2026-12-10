@@ -74,6 +74,19 @@ def verify_asset(asset, expected_digest):
     require(digest == expected_digest, f"Digest differs for {asset['name']}.")
 
 
+def stage_source(sha, *, remove=False):
+    # GitHub must know the child before a draft can target its SHA. Never replace a ref.
+    ref = f"refs/heads/release-staging/{int(os.environ['GITHUB_RUN_ID'])}"
+    remote = f"https://github.com/{REPO}.git"
+    git = ("git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+    existing = output(*git, "ls-remote", "--refs", remote, ref)
+    require(not existing or existing == f"{sha}\t{ref}", "Staging branch points to another commit.")
+    if remove and existing:
+        output(*git, "push", f"--force-with-lease={ref}:{sha}", remote, f":{ref}")
+    elif not remove and not existing:
+        output(*git, "push", f"--force-with-lease={ref}:", remote, f"{sha}:{ref}")
+
+
 def publish(tag, sha, draft, target):
     archive = Path("dist", ARCHIVE)
     checksum = archive.with_suffix(".gz.sha256")
@@ -84,6 +97,7 @@ def publish(tag, sha, draft, target):
     # Reruns keep the run ID. The checksum file binds its own bytes and the archive.
     draft_name = f"{tag} run {os.environ['GITHUB_RUN_ID']} {expected[checksum.name]}"
     if draft is None:
+        stage_source(sha)
         print(f"Creating draft named {draft_name}", flush=True)
         draft = api("releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
                     "-f", f"name={draft_name}", "-F", "draft=true", "-F", "generate_release_notes=true")
@@ -126,6 +140,7 @@ def publish(tag, sha, draft, target):
     if target is None:
         ref = api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
         require(ref["object"]["sha"] == sha, "Tag target differs.")
+    stage_source(sha, remove=True)
     released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", f"name={tag}", "-f", "make_latest=true")
     require(not released["draft"] and not released["prerelease"] and released["tag_name"] == tag
             and released["target_commitish"] == sha, "Published release target differs.")
@@ -140,17 +155,18 @@ def main():
     version = os.environ["VERSION"]
     sha = os.environ["GITHUB_SHA"]
     require(STABLE.fullmatch(version), "Expected a stable MAJOR.MINOR.PATCH version.")
-    with open("Cargo.toml", "rb") as manifest:
-        require(tomllib.load(manifest)["workspace"]["package"]["version"] == version,
-                "The version must match workspace.package.version on main.")
-    require(output("git", "rev-parse", "HEAD") == sha, "Checkout differs from dispatch SHA.")
     tag = "v" + version
     if sys.argv[1] == "check":
+        require(output("git", "rev-parse", "HEAD") == sha, "Checkout differs from dispatch SHA.")
         release_state(tag, resume=False)
-        runs = api(f"actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1")
-        require(any(r["head_sha"] == sha and r["conclusion"] == "success" for r in runs["workflow_runs"]),
-                f"A successful CI push run on main is required for {sha}.")
     elif sys.argv[1] == "publish":
+        require(output("git", "show", "-s", "--format=%P", "HEAD") == sha,
+                "Release commit must be a direct child of the dispatched commit.")
+        sha = os.environ["RELEASE_SHA"]
+        require(output("git", "rev-parse", "HEAD") == sha, "Checkout differs from tested release SHA.")
+        with open("Cargo.toml", "rb") as manifest:
+            require(tomllib.load(manifest)["workspace"]["package"]["version"] == version,
+                    "Release source version differs from the requested version.")
         draft, target = release_state(tag, resume=int(os.environ["GITHUB_RUN_ATTEMPT"]) > 1)
         publish(tag, sha, draft, target)
     else:

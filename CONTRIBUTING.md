@@ -68,13 +68,13 @@ Rowtrail must never modify a user's data. Changes that touch the read-only guara
 
 ## Release
 
-Merge the intended stable version (workspace manifest, dependent crates and lockfile) to `main` and wait for its push CI to pass. With an authenticated GitHub CLI, run `make release VERSION=0.1.1`. Follow **Release Rowtrail** in Actions for the build, GitHub publication and AUR results. The command dispatches on `juacker/rowtrail` main. The run pins that commit, checks the packaged executable's version and publishes `v0.1.1` after GitHub confirms the archive and checksum digests.
+Run `make release VERSION=0.1.2` with an authenticated GitHub CLI. Follow **Release Rowtrail** in Actions. The workflow pins the selected `main` commit and creates a direct child with the requested Cargo version. It runs the required CI jobs and Linux packaging against that child, including checking the archived executable’s version. The stable tag points to the tested child. Development on `main` continues at its existing version. After verifying the GitHub release assets, the workflow sends the original archive digest to AUR.
 
 All stable GitHub releases, including interrupted draft promotions, go through **Release Rowtrail** on `main`. Its repository-wide Actions concurrency group `release-rowtrail` covers the check, build and promotion. Each admitted run checks the existing stable tags, so an older version stops even if GitHub schedules it after a newer version. A successful promotion sets GitHub Latest automatically. Publishing from the Releases UI, `gh release`, a direct API call or an independent workflow bypasses the lock. Repository administrators and other write-capable publishers must follow the same entry point.
 
 ### Recover an interrupted publication
 
-Identify the original **Release Rowtrail** run and attempt. Verify its `headBranch` is `main`, its full `headSha` is the intended commit and its requested version matches that commit's workspace manifest. Use an account with push access so GitHub includes drafts. Set `RUN_ID`, `SHA` and `TAG` from that run.
+Identify the original **Release Rowtrail** run and attempt. Verify its `headBranch` is `main`, its full `headSha` is the intended main parent and the requested version matches the prepare job summary. Use an account with push access so GitHub includes drafts. Set `RUN_ID` and `TAG` from that run. Set `SHA` to the versioned child SHA recorded in its prepare job summary. The original source bundle and binary artifact names both include this child SHA.
 
 ```sh
 gh run view "$RUN_ID" -R juacker/rowtrail --json workflowName,headBranch,headSha,attempt,url
@@ -85,7 +85,7 @@ gh api --paginate --slurp "$repo/releases?per_page=100" > pages.json &&
 
 Continue only after both commands succeed. Stop on ambiguous matches, a different commit, a prerelease, an unavailable original artifact or a newer stable tag.
 
-- **No release or an interrupted draft.** In the original run choose **Re-run failed jobs**. This reuses the successful binary job's artifact and reacquires the same workflow lock. A retry accepts a draft only when its name identifies the same run and checksum, its target matches the original commit, and every uploaded asset matches the original artifact. It removes an incomplete `starter` by asset ID and uploads missing original files. An existing tag must point directly to the intended commit and its draft must already contain both verified files. A stray tag, a foreign draft or conflicting assets stop the run. There is no manual tag creation or draft promotion step.
+- **No release or an interrupted draft.** In the original run choose **Re-run failed jobs**. This reuses the successful binary job's artifact and reacquires the same workflow lock. A retry accepts a draft only when its name identifies the same run and checksum, its target matches the original commit, and every uploaded asset matches the original artifact. It removes an incomplete `starter` by asset ID and uploads missing original files. An existing tag must point directly to the intended commit and its draft must already contain both verified files. A stray tag, a foreign draft or conflicting assets stop the run. The publisher may leave `release-staging/RUN_ID` pointing at the child after an interruption. The retry verifies its identity and removes it once the stable tag exists.
 - **Release already public, including a lost successful publication response.** Verify the single release by ID, its tag, non-draft/non-prerelease state, original `target_commitish`, and `git/ref/tags/$TAG` with type `commit` and SHA `$SHA`. Download the original binary job artifact into a fresh directory. Require exactly the original archive and checksum as uploaded assets. Download each by its asset ID and compare the bytes with the corresponding original file. Stop on a missing or ambiguous artifact or any difference. Keep the public release intact.
 
   ```sh

@@ -1,6 +1,12 @@
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      release_sha:
+        description: Versioned child to load from this release run
+        type: string
+        required: false
   pull_request:
     branches: [main]
   push:
@@ -30,6 +36,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/release-source
+        if: inputs.release_sha != ''
+        with:
+          sha: ${{ inputs.release_sha }}
       - name: Install pinned toolchain
         # With no argument, installs the toolchain and components from rust-toolchain.toml.
         run: |
@@ -53,6 +63,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/release-source
+        if: inputs.release_sha != ''
+        with:
+          sha: ${{ inputs.release_sha }}
       - name: Install pinned toolchain
         run: |
           rustup toolchain install
@@ -76,6 +90,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/release-source
+        if: inputs.release_sha != ''
+        with:
+          sha: ${{ inputs.release_sha }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: web/.nvmrc
