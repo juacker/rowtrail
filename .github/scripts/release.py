@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
 from pathlib import Path
 
 
@@ -70,8 +71,10 @@ def publish(tag, sha):
     expected = {p.name: "sha256:" + sha256(p) for p in (archive, checksum)}
     require(checksum.read_bytes() == f"{expected[ARCHIVE][7:]}  {ARCHIVE}\n".encode(),
             "Checksum does not match the archive.")
+    draft_name = f"{tag} draft {uuid.uuid4()}"
+    print(f"Creating draft named {draft_name}", flush=True)
     draft = api("releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
-                "-f", f"name={tag}", "-F", "draft=true", "-F", "generate_release_notes=true")
+                "-f", f"name={draft_name}", "-F", "draft=true", "-F", "generate_release_notes=true")
     path = f"releases/{draft['id']}"
     upload_url = draft["upload_url"].split("{", 1)[0]
     require(upload_url == f"https://uploads.github.com/repos/{REPO}/{path}/assets",
@@ -90,7 +93,7 @@ def publish(tag, sha):
     # Creating the ref fails if another publisher took this tag during the build.
     ref = api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
     require(ref["object"]["sha"] == sha, "Tag target differs.")
-    released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
+    released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", f"name={tag}", "-f", "make_latest=true")
     require(not released["draft"] and not released["prerelease"] and released["tag_name"] == tag
             and released["target_commitish"] == sha, "Published release target differs.")
     verify_assets(released, expected)
