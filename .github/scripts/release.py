@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-import uuid
 from pathlib import Path
 
 
@@ -30,16 +29,23 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def available(tag):
+def release_state(tag, resume):
     refs = output("git", "ls-remote", "--refs", "--tags", f"https://github.com/{REPO}.git", "v*")
+    target = None
     for line in refs.splitlines():
-        existing = line.split("\t")[1].removeprefix("refs/tags/v")
-        if STABLE.fullmatch(existing):
+        sha, ref = line.split("\t")
+        existing = ref.removeprefix("refs/tags/v")
+        if resume and ref == f"refs/tags/{tag}":
+            target = sha
+        elif STABLE.fullmatch(existing):
             require(tuple(map(int, existing.split("."))) < tuple(map(int, tag[1:].split("."))),
                     f"Tag v{existing} already exists at or above {tag}.")
     pages = api("releases?per_page=100", "--paginate", "--slurp")
-    require(all(r["tag_name"] != tag for page in pages for r in page),
+    matches = [r for page in pages for r in page if r["tag_name"] == tag]
+    require(not matches or (resume and len(matches) == 1 and matches[0].get("draft")),
             f"Release {tag} already exists. Inspect it before retrying.")
+    require(target is None or matches, "Tag exists without the original draft.")
+    return (matches[0] if matches else None), target
 
 
 def sha256(path):
@@ -52,29 +58,39 @@ def verify_assets(release, expected):
     require(len(assets) == len(expected) and {a["name"] for a in assets} == expected.keys(),
             "Release assets differ.")
     for asset in assets:
-        require(asset["state"] == "uploaded", "Asset upload is incomplete.")
-        digest = asset.get("digest")
-        if digest is None:
-            # GitHub may expose the bytes before it reports their digest.
-            with tempfile.TemporaryFile() as downloaded:
-                subprocess.run(["gh", "api", f"repos/{REPO}/releases/assets/{asset['id']}",
-                                "-H", "Accept: application/octet-stream"], stdout=downloaded, check=True)
-                downloaded.seek(0)
-                digest = "sha256:" + hashlib.file_digest(downloaded, "sha256").hexdigest()
-        require(digest == expected[asset["name"]], f"Digest differs for {asset['name']}.")
+        verify_asset(asset, expected[asset["name"]])
 
 
-def publish(tag, sha):
+def verify_asset(asset, expected_digest):
+    require(asset["state"] == "uploaded", "Asset upload is incomplete.")
+    digest = asset.get("digest")
+    if digest is None:
+        # GitHub may expose the bytes before it reports their digest.
+        with tempfile.TemporaryFile() as downloaded:
+            subprocess.run(["gh", "api", f"repos/{REPO}/releases/assets/{asset['id']}",
+                            "-H", "Accept: application/octet-stream"], stdout=downloaded, check=True)
+            downloaded.seek(0)
+            digest = "sha256:" + hashlib.file_digest(downloaded, "sha256").hexdigest()
+    require(digest == expected_digest, f"Digest differs for {asset['name']}.")
+
+
+def publish(tag, sha, draft, target):
     archive = Path("dist", ARCHIVE)
     checksum = archive.with_suffix(".gz.sha256")
 
     expected = {p.name: "sha256:" + sha256(p) for p in (archive, checksum)}
     require(checksum.read_bytes() == f"{expected[ARCHIVE][7:]}  {ARCHIVE}\n".encode(),
             "Checksum does not match the archive.")
-    draft_name = f"{tag} draft {uuid.uuid4()}"
-    print(f"Creating draft named {draft_name}", flush=True)
-    draft = api("releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
-                "-f", f"name={draft_name}", "-F", "draft=true", "-F", "generate_release_notes=true")
+    # Reruns keep the run ID. The checksum file binds its own bytes and the archive.
+    draft_name = f"{tag} run {os.environ['GITHUB_RUN_ID']} {expected[checksum.name]}"
+    if draft is None:
+        print(f"Creating draft named {draft_name}", flush=True)
+        draft = api("releases", "-f", f"tag_name={tag}", "-f", f"target_commitish={sha}",
+                    "-f", f"name={draft_name}", "-F", "draft=true", "-F", "generate_release_notes=true")
+    require(draft["draft"] and not draft["prerelease"] and draft["name"] == draft_name
+            and draft["tag_name"] == tag and draft["target_commitish"] == sha,
+            "Draft differs from the original run, commit or artifact.")
+    require(target is None or target == sha, "Existing tag target differs.")
     path = f"releases/{draft['id']}"
     upload_url = draft["upload_url"].split("{", 1)[0]
     require(upload_url == f"https://uploads.github.com/repos/{REPO}/{path}/assets",
@@ -83,16 +99,33 @@ def publish(tag, sha):
         print(f"Draft `{draft['id']}` for `{tag}` at `{sha}`.\n", file=summary)
         for name, digest in expected.items():
             print(f"- `{name}` `{digest}`", file=summary)
+    uploaded = set()
+    starters = []
+    names = [a["name"] for a in draft["assets"]]
+    require(len(names) == len(set(names)) and set(names) <= expected.keys(), "Unexpected draft assets.")
+    for asset in draft["assets"]:
+        name = asset["name"]
+        if asset["state"] == "starter":
+            starters.append(asset["id"])
+        else:
+            verify_asset(asset, expected[name])
+            uploaded.add(name)
+    require(target is None or uploaded == expected.keys(), "Tagged draft is incomplete.")
+    for asset_id in starters:
+        output("gh", "api", "-X", "DELETE", f"repos/{REPO}/releases/assets/{asset_id}")
     for asset in (archive, checksum):
+        if asset.name in uploaded:
+            continue
         output("gh", "api", "-X", "POST", f"{upload_url}?name={asset.name}",
                "-H", "Content-Type: application/octet-stream", "--input", str(asset))
     staged = api(path)
     require(staged["draft"] and not staged["prerelease"] and staged["tag_name"] == tag
-            and staged["target_commitish"] == sha, "Draft target changed.")
+            and staged["name"] == draft_name and staged["target_commitish"] == sha, "Draft target changed.")
     verify_assets(staged, expected)
     # Creating the ref fails if another publisher took this tag during the build.
-    ref = api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
-    require(ref["object"]["sha"] == sha, "Tag target differs.")
+    if target is None:
+        ref = api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
+        require(ref["object"]["sha"] == sha, "Tag target differs.")
     released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", f"name={tag}", "-f", "make_latest=true")
     require(not released["draft"] and not released["prerelease"] and released["tag_name"] == tag
             and released["target_commitish"] == sha, "Published release target differs.")
@@ -112,13 +145,14 @@ def main():
                 "The version must match workspace.package.version on main.")
     require(output("git", "rev-parse", "HEAD") == sha, "Checkout differs from dispatch SHA.")
     tag = "v" + version
-    available(tag)
     if sys.argv[1] == "check":
+        release_state(tag, resume=False)
         runs = api(f"actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={sha}&per_page=1")
         require(any(r["head_sha"] == sha and r["conclusion"] == "success" for r in runs["workflow_runs"]),
                 f"A successful CI push run on main is required for {sha}.")
     elif sys.argv[1] == "publish":
-        publish(tag, sha)
+        draft, target = release_state(tag, resume=int(os.environ["GITHUB_RUN_ATTEMPT"]) > 1)
+        publish(tag, sha, draft, target)
     else:
         raise SystemExit("Expected check or publish.")
 
