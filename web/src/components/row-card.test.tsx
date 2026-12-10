@@ -66,9 +66,10 @@ it('labels a truncated binary copy as a preview', async () => {
   const user = userEvent.setup();
   const writeText = vi.spyOn(navigator.clipboard, 'writeText');
   const binary: Entity = { ...entity, columns: [{ name: 'blob', sql_type: 'bytea', nullable: true, is_pk: false, semantic: 'binary' }] };
-  render(<FieldList row={{ entity: 'one', label: 'Blob', key: { id: 1 }, row: { blob: { $bytes: 'QUJD', len: 100 } } }} entity={binary} />);
+  const preview = `${'A'.repeat(86)}==`;
+  render(<FieldList row={{ entity: 'one', label: 'Blob', key: { id: 1 }, row: { blob: { $bytes: preview, len: 100 } } }} entity={binary} />);
   await user.click(screen.getByRole('button', { name: 'Copy blob preview (first 64 bytes)' }));
-  expect(writeText).toHaveBeenCalledWith('QUJD');
+  expect(writeText).toHaveBeenCalledWith(preview);
   expect(await screen.findByText('Copied blob preview (first 64 bytes)')).toBeDefined();
 });
 
