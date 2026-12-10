@@ -206,3 +206,95 @@ it('ignores a related-row response arriving after its parent was removed', () =>
   expect([store.graph.order, store.graph.size]).toEqual([0, 0]);
   expect(listener).not.toHaveBeenCalled();
 });
+
+it('keeps connectors while a card is collapsed', () => {
+  const store = new GraphStore();
+  const parent = store.addRow(row(1));
+  const [child] = store.addRelated(parent, relation, 'incoming', [row(2)]);
+  store.toggleCollapsed(parent);
+  expect(store.graph.getNodeAttribute(parent, 'collapsed')).toBe(true);
+  expect(store.graph.areNeighbors(parent, child!)).toBe(true);
+  store.toggleCollapsed(parent);
+  expect([store.graph.getNodeAttribute(parent, 'collapsed'), store.graph.size]).toEqual([false, 1]);
+});
+
+it('selects a card and frames it with its connected cards', () => {
+  const store = new GraphStore();
+  const a = store.addRow(row(1));
+  const [b, c] = store.addRelated(a, relation, 'incoming', [row(2), row(3)]);
+  const [d] = store.addRelated(b!, relation, 'incoming', [row(4)]);
+  const focus = vi.fn<(event: { nodes: string[] }) => void>();
+  store.subscribe((event) => { if (event.type === 'focus') focus(event); });
+  store.focusNeighborhood(b!, { keepCards: true });
+  expect(store.selected).toBe(b);
+  expect(focus).toHaveBeenCalledOnce();
+  expect(focus.mock.lastCall![0]).toEqual({ type: 'focus', nodes: [b, expect.anything(), expect.anything()], keepCards: true, neighborhood: true, command: true });
+  expect(new Set(focus.mock.lastCall![0].nodes)).toEqual(new Set([a, b, d]));
+  expect(focus.mock.lastCall![0].nodes).not.toContain(c);
+  store.focusNeighborhood('missing');
+  expect([store.selected, focus.mock.calls.length]).toEqual([b, 1]);
+});
+
+it('goes back and forward through selected cards, skipping closed ones', () => {
+  const store = new GraphStore();
+  const [a, b, c] = [1, 2, 3].map(id => store.addRow(row(id)));
+  expect([store.canGo(true), store.canGo(false)]).toEqual([true, false]);
+  const focus = vi.fn();
+  store.subscribe((event) => { if (event.type === 'focus') focus(event); });
+  store.go(true);
+  expect(store.selected).toBe(b);
+  // A step shows its card in full, as opening a search hit does, and supersedes a camera move still to come.
+  expect(focus).toHaveBeenLastCalledWith({ type: 'focus', nodes: [b], showCard: true, command: true });
+  expect(store.selectedAsCard).toBe(true);
+  store.go(true);
+  expect([store.selected, store.canGo(true), store.canGo(false)]).toEqual([a, false, true]);
+  store.go(false);
+  store.go(false);
+  expect([store.selected, store.canGo(false)]).toEqual([c, false]);
+  // Selecting the current card again adds no step; a new selection drops the steps ahead.
+  store.go(true);
+  store.select(b!);
+  store.select(a!);
+  expect(store.canGo(false)).toBe(false);
+  store.go(true);
+  expect(store.selected).toBe(b);
+  store.remove(b!);
+  expect(store.selected).toBeNull();
+  // With no card selected, back skips the closed card and returns to the one before it; forward skips it too.
+  store.go(true);
+  expect(store.selected).toBe(a);
+  store.go(false);
+  expect([store.selected, store.canGo(false)]).toEqual([a, false]);
+  store.select(null);
+  store.go(true);
+  expect(store.selected).toBe(a);
+  store.clear();
+  expect([store.canGo(true), store.canGo(false)]).toEqual([false, false]);
+  // Cards reopened after a clear start a new history.
+  store.addRow(row(1));
+  store.addRow(row(3));
+  store.go(true);
+  expect([store.selected, store.canGo(true)]).toEqual([a, false]);
+});
+
+it('fits every card as a command, and nothing on an empty canvas', () => {
+  const store = new GraphStore();
+  const focus = vi.fn();
+  store.subscribe((event) => { if (event.type === 'focus') focus(event); });
+  store.fit();
+  expect(focus).not.toHaveBeenCalled();
+  const ids = [store.addRow(row(1)), store.addRow(row(2))];
+  focus.mockClear();
+  store.fit();
+  expect(focus).toHaveBeenCalledExactlyOnceWith({ type: 'focus', nodes: ids, command: true });
+});
+
+it('returns to the deselected card first and keeps at most 100 steps', () => {
+  const store = new GraphStore();
+  const ids = Array.from({ length: 120 }, (_, i) => store.addRow(row(i)));
+  store.select(null);
+  store.go(true);
+  expect(store.selected).toBe(ids[119]);
+  while (store.canGo(true)) store.go(true);
+  expect(store.selected).toBe(ids[20]);
+});

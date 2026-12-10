@@ -25,6 +25,8 @@ function summaryFields(row: RowRef, entity?: Entity) {
 
 export interface RowCardActions {
   select: () => void; toggle: () => void; close: () => void;
+  /** Frames the card with the cards it is connected to. */
+  focus: (byPointer: boolean) => void;
   details: () => void; retryRelations: () => void; /** `byPointer`: a pointer click, not a key or assistive technology, activated the relation. */
   open: (group: NeighborGroup, byPointer: boolean) => void;
 }
@@ -53,7 +55,8 @@ export function RowCard({ node, entity, index, full, selected, actions }: Props)
     </div>}
     {full && <div ref={focusTitleOnRemoval} className="row-actions">
       <button type="button" aria-expanded={expanded} onClick={actions.toggle}>{expanded ? s.collapse : s.expand}</button>
-      <button type="button" onClick={actions.close}>{s.close}</button>
+      <button type="button" aria-label={s.focusNeighborhood} title={s.focusNeighborhood} onClick={(event) => { actions.focus(event.detail > 0); }}>{s.focus}</button>
+      <button type="button" aria-keyshortcuts="Delete" onClick={actions.close}>{s.close}</button>
     </div>}
   </article>;
 }

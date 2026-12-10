@@ -229,6 +229,30 @@ it.each([
   handoff.dispose();
 });
 
+it.each([
+  ['a fit', (store: GraphStore) => { store.fit(); }],
+  ['a history step', (store: GraphStore) => { store.go(true); }],
+])('lets the newest camera move win: %s from a key in the opener card supersedes the action', async (_, command) => {
+  const { store, handoff, destination, mount, opener } = setup();
+  let current!: () => boolean, follows!: () => boolean;
+  let answer!: () => void;
+  handoff.run((check, follow) => {
+    current = check; follows = follow;
+    return new Promise<void>(resolve => { answer = () => { if (follows()) store.select(destination); resolve(); }; });
+  }, false);
+  opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true }));
+  command(store);
+  expect([current(), follows()]).toEqual([false, false]);
+  const selected = store.selected;
+  answer();
+  await tick();
+  mount(destination);
+  handoff.rendered();
+  expect([store.selected, document.activeElement]).toEqual([selected, opener]);
+  expect(handoff.holding()).toBeUndefined();
+  handoff.dispose();
+});
+
 it('lets go when the user moves focus out of the opener card', async () => {
   const { handoff, outside, stays } = setup();
   let current!: () => boolean;

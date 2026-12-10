@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
 import { cardBudget } from '../src/graph/card-tier.ts';
 
+// Count the mounted card measurements synchronously inside a real Fit command.
+async function fitMeasurements(page, overBudget) {
+  const counts = await page.evaluate(() => {
+    const { store } = globalThis.cardFixture;
+    const anchors = [...globalThis.document.querySelectorAll('.row-anchor')];
+    let reads = 0;
+    const rect = globalThis.Element.prototype.getBoundingClientRect;
+    globalThis.Element.prototype.getBoundingClientRect = function () {
+      if (this.matches('.row-anchor')) reads++;
+      return rect.call(this);
+    };
+    try { store.fit(); } finally { globalThis.Element.prototype.getBoundingClientRect = rect; }
+    return { reads, mounted: anchors.length, nodes: store.graph.order };
+  });
+  assert.ok(counts.mounted > 0);
+  assert.equal(counts.nodes > cardBudget, overBudget);
+  assert.equal(counts.reads, overBudget ? 0 : counts.mounted);
+  console.log(`Fit measured ${counts.reads} of ${counts.mounted} mounted cards for ${counts.nodes} graph nodes`);
+}
+
 export async function checkNarrowCard(page, url) {
   await page.goto(`${url}?graph-stress&tiers=narrow`);
   await page.addStyleTag({ content: '.graph-canvas { width: 320px; height: 320px; flex: none }' });
@@ -40,6 +60,10 @@ export async function checkNarrowCard(page, url) {
   const graph = page.getByTestId('graph-canvas');
   assert.ok(await graph.evaluate(el => el === globalThis.document.activeElement));
 
+  await setCamera(0.5);
+  await close.waitFor();
+  await fitMeasurements(page, false);
+  await page.waitForFunction(() => !globalThis.cardFixture.renderer.getCamera().isAnimated());
   await setCamera(0.5);
   await close.focus();
   await setCamera(0.5, 2);
@@ -117,5 +141,6 @@ export async function checkCardTiers(page, url) {
   await selected.getByRole('button', { name: 'Expand' }).click();
   await selected.getByRole('button', { name: 'Close' }).click();
   assert.equal(await page.getByTestId('row-details').count(), 0);
+  await fitMeasurements(page, true);
   console.log(`Card/chip/dot transitions, camera alignment, ${cardBudget}-element budget and keyboard selection passed`);
 }

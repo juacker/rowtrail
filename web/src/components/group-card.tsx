@@ -4,7 +4,7 @@ import { strings } from '../i18n/strings';
 import type { SchemaIndex } from './card-relations';
 import { focusTitleOnRemoval } from './card-focus';
 
-export interface GroupCardActions { select: () => void; toggle: () => void; close: () => void; more: () => void; open: (index: number, byPointer: boolean) => void }
+export interface GroupCardActions { select: () => void; toggle: () => void; close: () => void; focus: (byPointer: boolean) => void; more: () => void; open: (index: number, byPointer: boolean) => void }
 
 interface Props { node: GroupNode; index: SchemaIndex; open: boolean[]; full: boolean; selected: boolean; actions: GroupCardActions }
 
@@ -51,7 +51,8 @@ export function GroupCard({ node, index, open, full, selected, actions }: Props)
     </div>}
     {full && <div ref={focusTitleOnRemoval} className="row-actions">
       <button type="button" aria-expanded={expanded} onClick={actions.toggle}>{expanded ? s.collapse : s.expand}</button>
-      <button type="button" onClick={actions.close}>{s.close}</button>
+      <button type="button" aria-label={s.focusNeighborhood} title={s.focusNeighborhood} onClick={(event) => { actions.focus(event.detail > 0); }}>{s.focus}</button>
+      <button type="button" aria-keyshortcuts="Delete" onClick={actions.close}>{s.close}</button>
     </div>}
   </article>;
 }
