@@ -65,3 +65,42 @@ need maintainer approval.
 
 Rowtrail must never modify a user's data. Changes that touch the read-only guarantees described in
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) need maintainer approval.
+
+## Release
+
+Merge the intended stable version (workspace manifest, dependent crates and lockfile) to `main` and wait for its push CI to pass. With an authenticated GitHub CLI, run `make release VERSION=0.1.1`. Follow **Release Rowtrail** in Actions for the build, GitHub publication and AUR results. The command dispatches on `juacker/rowtrail` main. The run pins that commit, checks the packaged executable's version and publishes `v0.1.1` after GitHub confirms the archive and checksum digests.
+
+All stable GitHub releases, including interrupted draft promotions, go through **Release Rowtrail** on `main`. Its repository-wide Actions concurrency group `release-rowtrail` covers the check, build and promotion. Each admitted run checks the existing stable tags, so an older version stops even if GitHub schedules it after a newer version. A successful promotion sets GitHub Latest automatically. Publishing from the Releases UI, `gh release`, a direct API call or an independent workflow bypasses the lock. Repository administrators and other write-capable publishers must follow the same entry point.
+
+### Recover an interrupted publication
+
+Identify the original **Release Rowtrail** run and attempt. Verify its `headBranch` is `main`, its full `headSha` is the intended commit and its requested version matches that commit's workspace manifest. Use an account with push access so GitHub includes drafts. Set `RUN_ID`, `SHA` and `TAG` from that run.
+
+```sh
+gh run view "$RUN_ID" -R juacker/rowtrail --json workflowName,headBranch,headSha,attempt,url
+repo=repos/juacker/rowtrail
+gh api --paginate --slurp "$repo/releases?per_page=100" > pages.json &&
+  jq --arg tag "$TAG" '[.[][] | select(.tag_name == $tag) | {id,name,tag_name,target_commitish,draft,prerelease,assets}]' pages.json
+```
+
+Continue only after both commands succeed. Stop on ambiguous matches, a different commit, a prerelease, an unavailable original artifact or a newer stable tag.
+
+- **No release or an interrupted draft.** In the original run choose **Re-run failed jobs**. This reuses the successful binary job's artifact and reacquires the same workflow lock. A retry accepts a draft only when its name identifies the same run and checksum, its target matches the original commit, and every uploaded asset matches the original artifact. It removes an incomplete `starter` by asset ID and uploads missing original files. An existing tag must point directly to the intended commit and its draft must already contain both verified files. A stray tag, a foreign draft or conflicting assets stop the run. There is no manual tag creation or draft promotion step.
+- **Release already public, including a lost successful publication response.** Verify the single release by ID, its tag, non-draft/non-prerelease state, original `target_commitish`, and `git/ref/tags/$TAG` with type `commit` and SHA `$SHA`. Download the original binary job artifact into a fresh directory. Require exactly the original archive and checksum as uploaded assets. Download each by its asset ID and compare the bytes with the corresponding original file. Stop on a missing or ambiguous artifact or any difference. Keep the public release intact.
+
+  ```sh
+  gh run download "$RUN_ID" -R juacker/rowtrail -n "rowtrail-linux-x86_64-$SHA" -D dist
+  gh api "$repo/releases/$ID"
+  gh api "$repo/git/ref/tags/$TAG"
+  # For each expected FILE and its ASSET_ID on this release
+  gh api "$repo/releases/assets/$ASSET_ID" -H 'Accept: application/octet-stream' > recovered-asset &&
+    cmp "dist/$FILE" recovered-asset
+  ```
+
+### Retry AUR only
+
+After verifying a public release, or if only AUR failed, start a fresh AUR preparation from `main`. Set `ARCHIVE_DIGEST` to the original archive's `sha256:…` value from the release run summary or the verified original artifact. The run downloads and checks those bytes again. The AUR publish job serializes pushes and refuses a package version below the current AUR version. This workflow only updates AUR. See the [AUR maintenance notes](packaging/aur/README.md).
+
+```sh
+gh workflow run aur.yml -R juacker/rowtrail --ref main -f "tag=$TAG" -f "archive_digest=$ARCHIVE_DIGEST"
+```

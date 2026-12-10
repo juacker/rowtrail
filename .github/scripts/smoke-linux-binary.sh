@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+manifest=$(realpath Cargo.toml)
 package=$(realpath "$1")
 ui=$(realpath "$2")
 archive=rowtrail-linux-x86_64.tar.gz
@@ -22,7 +23,8 @@ test -s notices/rolldown.txt
 grep -Fq 'The Apache Software Foundation' notices/sqlparser-*/NOTICE*
 test -s notices/rust-dependencies.txt
 test -s notices/rust-standard-library.html
-./rowtrail --version
+expected_version=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "$manifest")
+test "$(./rowtrail --version)" = "rowtrail $expected_version"
 getconf GNU_LIBC_VERSION
 LC_ALL=C readelf --file-header rowtrail | grep -F 'Advanced Micro Devices X86-64'
 glibc_required=$(LC_ALL=C readelf --wide --version-info rowtrail |

@@ -9,6 +9,28 @@ on:
       - '.github/workflows/aur.yml'
       - 'packaging/aur/**'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable tag (leave empty for latest)
+        type: string
+      archive_digest:
+        description: Archive sha256 digest from the release run (required with tag)
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      archive_digest:
+        required: true
+        type: string
+    secrets:
+      AUR_USERNAME:
+        required: true
+      AUR_EMAIL:
+        required: true
+      AUR_SSH_PRIVATE_KEY:
+        required: true
 
 permissions:
   contents: read
@@ -23,18 +45,36 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.sha || 'refs/heads/main' }}
+          ref: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && github.sha || 'refs/heads/main' }}
           persist-credentials: false
-      - name: Prepare the latest stable package
+      - name: Build and verify the stable Arch package
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          EXPECTED_DIGEST: ${{ inputs.archive_digest }}
+          RELEASE_EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
-          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          if [[ -n $REQUESTED_TAG || -n $EXPECTED_DIGEST ]]; then
+            [[ -n $REQUESTED_TAG && $EXPECTED_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || {
+              echo 'Supply both the stable tag and the archive digest from its release run.' >&2
+              exit 1
+            }
+          fi
+          REQUESTED_TAG=${REQUESTED_TAG:-$RELEASE_EVENT_TAG}
+          if [[ -n $REQUESTED_TAG ]]; then
+            [[ $REQUESTED_TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$REQUESTED_TAG")
+            jq -e --arg tag "$REQUESTED_TAG" '.tag_name == $tag' <<< "$release" >/dev/null
+          else
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          fi
+          jq -e '(.draft or .prerelease) | not' <<< "$release" >/dev/null
           tag=$(jq -er .tag_name <<< "$release")
           [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           archive=rowtrail-linux-x86_64.tar.gz
-          digest=$(jq -er --arg name "$archive" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+          digest=$(jq -er --arg name "$archive" --arg expected "$EXPECTED_DIGEST" '.assets[] | select(.name == $name and .state == "uploaded") | .digest // $expected' <<< "$release")
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ -z $EXPECTED_DIGEST || $EXPECTED_DIGEST == "$digest" ]] || { echo "Archive differs from the release run." >&2; exit 1; }
           gh release download "$tag" -p "$archive" -p "$archive.sha256"
           printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
           test "$(cat "$archive.sha256")" = "${digest#sha256:}  $archive"
@@ -47,8 +87,15 @@ jobs:
             sed -i -e "s/^pkgver=.*/pkgver=${tag#v}/" -e 's/^pkgrel=.*/pkgrel=1/' \
               -e "s/^sha256sums=.*/sha256sums=('${digest#sha256:}')/" package/PKGBUILD
           fi
-          docker run --rm --network none --user nobody --volume "$PWD/package/PKGBUILD:/tmp/PKGBUILD:ro" --workdir /tmp \
-            "$ARCH_IMAGE" makepkg --printsrcinfo > package/.SRCINFO
+          docker run --rm --network none --user nobody \
+            --volume "$PWD/package/PKGBUILD:/tmp/PKGBUILD:ro" \
+            --volume "$PWD/$archive:/tmp/rowtrail-${tag#v}-linux-x86_64.tar.gz:ro" \
+            --workdir /tmp "$ARCH_IMAGE" bash -euo pipefail -c '
+              makepkg --noconfirm >&2
+              pkg=$(makepkg --packagelist)
+              bsdtar -xOf "$pkg" usr/bin/rowtrail | cmp - src/rowtrail
+              makepkg --printsrcinfo
+            ' > package/.SRCINFO
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
