@@ -173,22 +173,24 @@ button:disabled { opacity: 0.5; cursor: default; }
   -webkit-user-select: none; user-select: none;
 }
 .card-layer [data-scroll] { -webkit-user-select: text; user-select: text; }
+.card-layer :is(.card-body, [data-scroll]) { scrollbar-width: thin; }
 /* A card hangs from its title, which sits on the node, so growing it never moves the title or its neighbours.
    The offsets keep a 208px card centred on the node horizontally; wider cards grow to the right. */
 .row-card {
+  --card-available-height: calc(100cqh - var(--tools-bottom, 0px) - 16px);
   display: flex; flex-direction: column; align-items: flex-start;
   transform-origin: 0 0;
   transform: translate(calc(-104px * var(--card-inverse)), calc(-18px * var(--card-inverse))) scale(var(--card-inverse));
 }
 .group-card, .card-layer[data-history] .row-card[data-selected=true] {
-  max-height: calc(100cqh - var(--tools-bottom, 0px) - 16px);
+  max-height: var(--card-available-height);
 }
 .row-card > .card-body { width: 100%; min-height: 0; overflow: auto; }
 .group-card > .card-body { display: flex; flex-direction: column; }
 .group-card .card-body > :not(.group-rows), .row-card > :not(.card-body) { flex-shrink: 0; }
 .row-card > .row-actions { align-self: stretch; }
 .row-card[data-details=true], .group-card { width: 288px; }
-.card-layer[data-compact] .row-card { max-width: var(--compact-width); max-height: min(var(--compact-height), calc(100cqh - var(--tools-bottom, 0px) - 16px)); }
+.card-layer[data-compact] .row-card { max-width: var(--compact-width); max-height: min(var(--compact-height), var(--card-available-height)); }
 .card-layer[data-compact] :is(.row-card, .row-chip:has(.row-actions)) {
   transform-origin: 0 0;
   transform: translate(calc(var(--compact-left) * var(--card-inverse)), calc(-18px * var(--card-inverse))) scale(var(--card-inverse));
@@ -218,7 +220,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .field-list > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 5fr) 22px; align-items: start; gap: 4px; padding: 3px 0; border-bottom: 1px solid var(--border); }
 .field-list dt { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow: hidden; text-overflow: ellipsis; padding-top: 1px; }
 .row-card .field-list dd { margin: 0; white-space: normal; overflow-wrap: anywhere; min-width: 0; }
-.field-list pre { margin: 0; max-height: 160px; overflow: auto; font-size: 11px; white-space: pre-wrap; }
+.field-list pre { margin: 0; max-height: clamp(1lh, var(--card-available-height), 160px); overflow: auto; font-size: 11px; white-space: pre-wrap; }
 .field-list a { color: var(--accent); }
 .value-null { color: var(--muted); font-style: italic; }
 .value-mono, .value-note { font-family: ui-monospace, monospace; }
