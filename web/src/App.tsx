@@ -291,7 +291,7 @@ function Explorer() {
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
       <title>{strings.appName}</title>
       <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
-      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready' || (editing && connections.length > 0)}
+      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editing}
         catalogError={catalogError} onRetry={() => void retryCatalog()}
         onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">

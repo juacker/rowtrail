@@ -6,25 +6,28 @@ interface Props {
   connections: ConnectionInfo[];
   schema: Schema;
   busy: boolean;
+  editing: boolean;
   catalogError: string | null;
   onRetry: () => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
 }
 
-export function LeftPanel({ connections, schema, busy, catalogError, onRetry, onAdd, onRemove }: Props) {
+export function LeftPanel({ connections, schema, busy, editing, catalogError, onRetry, onAdd, onRemove }: Props) {
   const s = strings.connections;
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef<number | 'add' | 'retry' | null>(null);
+  const returnFocus = useRef<number | 'add' | null>(null);
+  const restoreRetryFocus = useRef(false);
   useLayoutEffect(() => {
     if (busy) return;
-    if (returnFocus.current === 'retry') {
+    if (restoreRetryFocus.current) {
       (retryButton.current ?? heading.current)?.focus();
-      returnFocus.current = null;
+      restoreRetryFocus.current = false;
     }
+    if (editing) return;
     if (connections.length === 0) {
       // The first-run form has no Add button to return to when it closes.
       returnFocus.current = 0;
@@ -35,11 +38,11 @@ export function LeftPanel({ connections, schema, busy, catalogError, onRetry, on
     const next = target === 'add' ? null : panel.current?.querySelectorAll<HTMLButtonElement>('.conn-toggle')[target];
     (next ?? addButton.current)?.focus();
     returnFocus.current = null;
-  }, [busy, connections]);
+  }, [busy, editing, connections]);
   return (
     <aside ref={panel} className="panel panel-left" aria-label={s.title}>
       <h2 ref={heading} tabIndex={-1} className="panel-title">{s.title}</h2>
-      {connections.length > 0 && <button ref={addButton} className="link" disabled={busy} onClick={() => {
+      {connections.length > 0 && <button ref={addButton} className="link" disabled={busy || editing} onClick={() => {
         returnFocus.current = 'add';
         onAdd();
       }}>{s.add}</button>}
@@ -48,13 +51,13 @@ export function LeftPanel({ connections, schema, busy, catalogError, onRetry, on
         <strong>{s.refreshFailed}</strong>
         <p>{catalogError}</p>
         <button ref={retryButton} type="button" disabled={busy} onClick={() => {
-          returnFocus.current = 'retry';
+          restoreRetryFocus.current = true;
           onRetry();
         }}>{s.retry}</button>
       </div>}
       <ul className="conn-list">
         {connections.map((connection, index) => (
-          <ConnectionRow key={connection.id} connection={connection} schema={schema} busy={busy} onRemove={(id) => {
+          <ConnectionRow key={connection.id} connection={connection} schema={schema} busy={busy || editing} onRemove={(id) => {
             returnFocus.current = index;
             onRemove(id);
           }} />
