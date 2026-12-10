@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -45,6 +46,23 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def verify_assets(release, expected):
+    assets = release["assets"]
+    require(len(assets) == len(expected) and {a["name"] for a in assets} == expected.keys(),
+            "Release assets differ.")
+    for asset in assets:
+        require(asset["state"] == "uploaded", "Asset upload is incomplete.")
+        digest = asset.get("digest")
+        if digest is None:
+            # GitHub may expose the bytes before it reports their digest.
+            with tempfile.TemporaryFile() as downloaded:
+                subprocess.run(["gh", "api", f"repos/{REPO}/releases/assets/{asset['id']}",
+                                "-H", "Accept: application/octet-stream"], stdout=downloaded, check=True)
+                downloaded.seek(0)
+                digest = "sha256:" + hashlib.file_digest(downloaded, "sha256").hexdigest()
+        require(digest == expected[asset["name"]], f"Digest differs for {asset['name']}.")
+
+
 def publish(tag, sha):
     archive = Path("dist", ARCHIVE)
     checksum = archive.with_suffix(".gz.sha256")
@@ -68,13 +86,15 @@ def publish(tag, sha):
     staged = api(path)
     require(staged["draft"] and not staged["prerelease"] and staged["tag_name"] == tag
             and staged["target_commitish"] == sha, "Draft target changed.")
-    assets = {a["name"]: a["digest"] for a in staged["assets"] if a["state"] == "uploaded"}
-    require(assets == expected and len(staged["assets"]) == 2, "Draft asset digests differ.")
+    verify_assets(staged, expected)
     # Creating the ref fails if another publisher took this tag during the build.
     ref = api("git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
     require(ref["object"]["sha"] == sha, "Tag target differs.")
     released = api(path, "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=true")
-    require(not released["draft"] and released["tag_name"] == tag, "Release did not publish.")
+    require(not released["draft"] and not released["prerelease"] and released["tag_name"] == tag
+            and released["target_commitish"] == sha, "Published release target differs.")
+    verify_assets(released, expected)
+    require(api(f"git/ref/tags/{tag}")["object"]["sha"] == sha, "Published tag target differs.")
     with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
         print(f"archive_digest={expected[ARCHIVE]}", file=outputs)
     print(released["html_url"])

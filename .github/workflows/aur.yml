@@ -24,6 +24,13 @@ on:
       archive_digest:
         required: true
         type: string
+    secrets:
+      AUR_USERNAME:
+        required: true
+      AUR_EMAIL:
+        required: true
+      AUR_SSH_PRIVATE_KEY:
+        required: true
 
 permissions:
   contents: read
@@ -65,7 +72,7 @@ jobs:
           tag=$(jq -er .tag_name <<< "$release")
           [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           archive=rowtrail-linux-x86_64.tar.gz
-          digest=$(jq -er --arg name "$archive" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+          digest=$(jq -er --arg name "$archive" --arg expected "$EXPECTED_DIGEST" '.assets[] | select(.name == $name and .state == "uploaded") | .digest // $expected' <<< "$release")
           [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
           [[ -z $EXPECTED_DIGEST || $EXPECTED_DIGEST == "$digest" ]] || { echo "Archive differs from the release run." >&2; exit 1; }
           gh release download "$tag" -p "$archive" -p "$archive.sha256"

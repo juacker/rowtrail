@@ -72,4 +72,19 @@ Merge the intended stable version (workspace manifest, dependent crates and lock
 
 An existing release, draft or equal/newer stable tag stops a new release. If only AUR failed, rerun the failed jobs in Actions. To retry separately, copy the `sha256:…` archive digest from the original **Release Rowtrail** run summary into `ARCHIVE_DIGEST`, then run `gh workflow run aur.yml -R juacker/rowtrail --ref main -f tag=v0.1.1 -f "archive_digest=$ARCHIVE_DIGEST"`. This checks the published bytes against the original build. See the [AUR maintenance notes](packaging/aur/README.md).
 
-If GitHub publication stopped at a draft, use its ID, tag, commit and two digests from the run summary. Inspect `gh api repos/juacker/rowtrail/releases/$DRAFT_ID` and `gh api repos/juacker/rowtrail/git/ref/tags/$TAG`. To publish the existing draft in Releases, confirm its target and the tag both point to the run commit, both uploaded assets have the recorded digests, and the version is still newer than the public releases. If the tag or either asset is missing or differs, leave the draft for investigation. After publishing, use the AUR-only retry above.
+### Recover an interrupted draft
+
+Use the run ID and the summary’s draft ID, tag, commit SHA and two asset digests. Stop on any conflict or if the original artifact is unavailable. If GitHub has yet to display an asset digest, download that asset by ID and compare its SHA-256 with the run summary.
+
+1. Inspect `gh api "repos/juacker/rowtrail/releases/$DRAFT_ID"`. Confirm it is still a draft for the recorded tag and SHA. Check that the version is newer than every existing stable tag other than its own.
+2. If an asset is missing, download the original artifact into a fresh directory and compare both digests with the summary. Set `FILE` to each missing filename and upload it by draft ID.
+
+   ```sh
+   gh run download "$RUN_ID" -R juacker/rowtrail -n "rowtrail-linux-x86_64-$SHA" -D dist
+   sha256sum dist/*
+   gh api -X POST "https://uploads.github.com/repos/juacker/rowtrail/releases/$DRAFT_ID/assets?name=$FILE" \
+     -H 'Content-Type: application/octet-stream' --input "dist/$FILE"
+   ```
+
+3. Verify both uploaded digests on the draft. Inspect `gh api "repos/juacker/rowtrail/git/ref/tags/$TAG"`. Only if that ref is absent, create it with `gh api repos/juacker/rowtrail/git/refs -f "ref=refs/tags/$TAG" -f "sha=$SHA"`.
+4. Confirm the tag points at the recorded SHA and the draft still has both expected digests. Publish the draft in Releases, then use the AUR-only retry above. With a main-only `aur` environment, the separate tag-triggered AUR run will be denied deployment.
