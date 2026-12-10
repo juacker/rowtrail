@@ -30,7 +30,7 @@ Chromium 158.0.8127.107 opened the printed session link, cleared the URL fragmen
 
 ![The Black Friday card and Product categories group showing 31 of 31](second-page.png)
 
-A separate Orders group grew from 25 to 50 of 300 and opened order `100048`. The desktop run (1440×900) and three emulated phone contexts (390×844) completed the canvas checks with zero page or console errors. On one phone run, the toolbar covered a link chip’s midpoint. The passing rerun displayed that row as a card, so pointer access to the chip remains unverified. Physical touch and native browser launch, handler selection and portal behavior remain unverified. Windows and macOS were outside the run.
+A separate Orders group grew from 25 to 50 of 300 and opened order `100048`. The desktop run (1440×900) and three emulated phone contexts (390×844) completed the canvas checks with zero page or console errors. On one phone run, the toolbar covered a link chip’s midpoint. The passing rerun displayed that row as a card, so pointer access to the chip remains unverified. Earlier tests on identical canvas sources found that Fit clipped the group pager and the Collapse, Focus and Close controls at 1440×600 and 1440×700. Physical touch and native browser launch, handler selection and portal behavior remain unverified. Windows and macOS were outside the run.
 
 ## Read-only checks
 
@@ -45,7 +45,7 @@ Production UI displayed the read-only file error and WAL guidance without the pa
 
 ## Synthetic GPU run
 
-The performance run used the same tag’s development mock graph. To build and serve the fixture from the checkout:
+The performance run used the same tag’s development mock graph. These commands serve the fixture. The timed camera sequence is described below.
 
 ```sh
 cd web
@@ -58,7 +58,7 @@ At `/?graph-stress`, headless Chromium 158.0.8127.107 rendered 10,000 rows as do
 
 ![Canvas at the dot zoom level](dots.png)
 
-For timing, the run extended the `/?graph-stress&tiers` fixture to 10,000 rows. The viewport was 5100×3650 and the canvas 4480×3598. Six alternating three-second pan-and-zoom trials started at 68 and 245 CSS pixels of grid spacing for the dot and card tiers. In a separate pass along each trial’s camera path, all nine samples confirmed exactly 0 or 150 mounted cards intersecting the canvas. The table pools intervals between successive Sigma `afterRender` callbacks across three trials per tier.
+For timing, the run extended the `/?graph-stress&tiers` fixture from 1,500 to 10,000 rows. The viewport was 5100×3650 and the canvas 4480×3598. Six alternating three-second pan-and-zoom trials started at 68 and 245 CSS pixels of grid spacing for the dot and card tiers. Each linear pan changed the camera coordinates by +0.005 × the starting camera ratio on x and −0.004 × that ratio on y, while reducing the ratio by 1%. In a separate pass along each trial’s camera path, all nine samples confirmed exactly 0 or 150 mounted cards intersecting the canvas. The table pools intervals between successive Sigma `afterRender` callbacks across three trials per tier.
 
 | Visible cards | Intervals over 16.7 ms | Share | Median | 95th percentile |
 | ---: | ---: | ---: | ---: | ---: |
