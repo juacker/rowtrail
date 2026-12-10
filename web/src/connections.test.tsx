@@ -840,7 +840,7 @@ it.each(['interrupted', 'null', 'malformed'])('keeps the first draft open throug
   expect(form.queryByLabelText('Connection URL')).toBeNull();
   expect(form.queryByRole('alert')).toBeNull();
   expect(document.activeElement).toBe(recovered);
-  expect(panel.queryByRole('button', { name: 'Refresh connections' })).toBeNull();
+  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Refresh connections' }).disabled).toBe(false);
   expect(fetch.mock.calls.slice(3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema',
     '/api/connections', '/api/schema', '/api/connections', '/api/schema']);
   expect(fetch.mock.calls.filter(([, init]) => init.method !== 'GET')).toHaveLength(1);
@@ -877,4 +877,36 @@ it.each(['list failure', 'stale list'])('refreshes an uncertain picker after an 
   expect(within(screen.getByRole('main')).getByRole('alert').textContent).toContain('Could not confirm');
   expect(url.value).toBe('sqlite://draft.db');
   expect(fetch.mock.calls.filter(([, init]) => init.method !== 'GET')).toHaveLength(1);
+});
+
+it('refreshes a late registration after dismissing the add form for the rest of the session', async () => {
+  const late = { ...info, id: 'c2', name: 'Movies' };
+  let registered = false;
+  const { user, fetch } = open((path) => {
+    if (path === pickerPath) return Response.json(null, { status: 201 });
+    if (path === '/api/schema') return Response.json(schema);
+    return Response.json(registered ? [info, late] : [info]);
+  });
+  const add = await screen.findByRole('button', { name: 'Add connection' });
+  const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
+  const refresh = { name: 'Refresh connections' };
+  expect(panel.queryByRole('button', refresh)).toBeNull();
+  await user.click(add);
+  await user.click(screen.getByRole('button', { name: pickerLabel }));
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(document.activeElement).toBe(add);
+  expect(screen.queryByLabelText('Connection URL')).toBeNull();
+  expect(panel.queryByRole('button', { name: 'Movies' })).toBeNull();
+  registered = true;
+  const before = fetch.mock.calls.length;
+  await user.click(panel.getByRole('button', refresh));
+  expect(panel.getByRole('button', { name: 'Movies' })).toBeTruthy();
+  expect(document.activeElement).toBe(panel.getByRole('button', refresh));
+  expect(fetch.mock.calls.slice(before).map(([path, init]) => [path, init.method])).toEqual([
+    ['/api/connections', 'GET'], ['/api/schema', 'GET'],
+  ]);
+  expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  changeHash('#token=new-session');
+  await ready();
+  expect(screen.queryByRole('button', refresh)).toBeNull();
 });

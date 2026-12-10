@@ -85,7 +85,8 @@ function Explorer() {
   const [schema, setSchema] = useState<Schema>({ entities: [], relations: [] });
   const owners = useRef(new Map<string, string>());
   const deleting = useRef(false);
-  const [editor, setEditor] = useState<'closed' | 'open' | 'uncertain'>('closed');
+  const [editing, setEditing] = useState(false);
+  const [pickerUncertain, setPickerUncertain] = useState(false);
   const [saving, setSaving] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -159,7 +160,7 @@ function Explorer() {
     if (saving) return;
     setSaving(true);
     try {
-      await refreshCatalog(editor === 'uncertain' ? 'list-first' : 'together');
+      await refreshCatalog(pickerUncertain ? 'list-first' : 'together');
     } finally {
       setSaving(false);
     }
@@ -169,7 +170,7 @@ function Explorer() {
     setConnections((current) => [...current, added]);
     setConnectionError(null);
     await refreshCatalog();
-    setEditor('closed');
+    setEditing(false);
   }
 
   async function addConnection(body: AddConnectionRequest) {
@@ -194,7 +195,8 @@ function Explorer() {
       if (added) await finishAdd(added);
     } catch (e) {
       if (e instanceof ApiError && (e.code === 'network_error' || e.code === 'bad_response')) {
-        setEditor('uncertain');
+        setEditing(true);
+        setPickerUncertain(true);
         setConnectionError(strings.connections.pickerUnconfirmed);
         await refreshCatalog('list-first');
       } else {
@@ -290,9 +292,9 @@ function Explorer() {
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
       <title>{strings.appName}</title>
       <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
-      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editor !== 'closed'} pickerUncertain={editor === 'uncertain'}
+      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editing} pickerUncertain={pickerUncertain}
         catalogError={catalogError} onRetry={() => void retryCatalog()}
-        onAdd={() => { setEditor('open'); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
+        onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">
         {load.status === 'error' ? (
           <div className="banner banner-error" role="alert">
@@ -300,9 +302,9 @@ function Explorer() {
             <div>{load.message}</div>
           </div>
         ) : null}
-        {load.status === 'ready' && (editor !== 'closed' || connections.length === 0) ? (
+        {load.status === 'ready' && (editing || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
-            onPick={(name) => void pickSqlite(name)} onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditor('closed'); setConnectionError(null); }} />
+            onPick={(name) => void pickSqlite(name)} onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
         ) : <GraphCanvas store={graph} schema={schema} explorer={explorer} />}
       </main>
       <DetailsPanel
