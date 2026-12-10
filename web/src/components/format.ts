@@ -1,8 +1,19 @@
 import type { BinaryValue, Semantic } from '../api';
 import { strings } from '../i18n/strings';
 
+const BINARY_PREVIEW = 64;
+// Canonical padded base64 of at most 64 bytes (88 characters): the unused bits before padding are zero.
+const base64 = /^(?:[A-Za-z0-9+/]{4}){0,21}(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
+
+// Only the exact shape crates/core/src/row.rs emits: two fields, and the canonical padded base64
+// preview of the first min(len, 64) bytes. Any other object, such as a JSON document with more
+// fields, is JSON.
 function isBinary(v: unknown): v is BinaryValue {
-  return typeof v === 'object' && v !== null && '$bytes' in v && typeof v.$bytes === 'string' && 'len' in v && typeof v.len === 'number';
+  if (typeof v !== 'object' || v === null || Object.keys(v).length !== 2 || !('$bytes' in v && 'len' in v)) return false;
+  const { $bytes, len } = v;
+  if (typeof $bytes !== 'string' || typeof len !== 'number' || !Number.isSafeInteger(len) || !base64.test($bytes)) return false;
+  const decoded = $bytes.length / 4 * 3 - ($bytes.endsWith('==') ? 2 : $bytes.endsWith('=') ? 1 : 0);
+  return decoded === Math.min(len, BINARY_PREVIEW);
 }
 
 /** Renders a JSON-serialized cell value (docs/API.md) as plain display text. */
@@ -39,12 +50,18 @@ function formatDateTime(value: string, withTime: boolean): string | null {
   const m = dateTimePattern.exec(value);
   if (!m || (m[4] === undefined) === withTime) return null;
   const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = m.slice(1, 7).map(part => part === undefined ? 0 : Number(part));
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  date.setUTCFullYear(year);
+  // Date.UTC maps years 0-99 to 1900-1999; setUTCFullYear keeps the stored year.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second);
   if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) return null;
-  if (!withTime) return dateFormat.format(date);
+  // Intl numbers years by era, so ISO year 0 (1 BC) would print as 1; print the stored year instead.
+  const dateText = year === 0
+    ? dateFormat.formatToParts(date).map(part => part.type === 'year' ? '0' : part.value).join('')
+    : dateFormat.format(date);
+  if (!withTime) return dateText;
   const zone = m[8] === undefined ? '' : m[8] === 'Z' ? ' UTC' : ` ${m[8]}`;
-  return `${dateFormat.format(date)}, ${timeFormat.format(date)}${m[7] ?? ''}${zone}`;
+  return `${dateText}, ${timeFormat.format(date)}${m[7] ?? ''}${zone}`;
 }
 
 // Groups the integer digits of an exact decimal string without rounding or assuming a currency.
@@ -72,8 +89,8 @@ function httpUrl(value: string): string | undefined {
 export function formatValue(value: unknown, semantic?: Semantic): Formatted {
   if (value === null || value === undefined) return { text: strings.details.nullValue, copy: strings.details.nullValue, kind: 'null' };
   if (isBinary(value)) {
-    const note = value.len > 64 ? strings.details.binaryPreview(value.$bytes) : value.$bytes;
-    return { text: strings.details.bytes(value.len), copy: value.$bytes, note, kind: 'mono', ...(value.len > 64 && { preview: true }) };
+    const note = value.len > BINARY_PREVIEW ? strings.details.binaryPreview(value.$bytes) : value.$bytes;
+    return { text: strings.details.bytes(value.len), copy: value.$bytes, note, kind: 'mono', ...(value.len > BINARY_PREVIEW && { preview: true }) };
   }
   if (typeof value === 'object') return { text: JSON.stringify(value, null, 2), copy: JSON.stringify(value), kind: 'json' };
   const raw = typeof value === 'string' ? value
