@@ -114,15 +114,18 @@ mod linux {
         let chooser =
             Proxy::new(&bus, PORTAL, DESKTOP, "org.freedesktop.portal.FileChooser").await?;
         let options = HashMap::from([("handle_token", Variant::from(token.as_str()))]);
-        let actual: OwnedObjectPath = chooser
-            .call("OpenFile", &("", "Open SQLite database", options))
-            .await?;
-        if actual.as_str() != handle.path().as_str() {
-            *request = Some(Proxy::new(&bus, PORTAL, actual, REQUEST).await?);
-            return Err(zbus::Error::InvalidReply);
-        }
+        let interaction = async {
+            let actual: OwnedObjectPath = chooser
+                .call("OpenFile", &("", "Open SQLite database", options))
+                .await?;
+            if actual.as_str() != handle.path().as_str() {
+                *request = Some(Proxy::new(&bus, PORTAL, actual, REQUEST).await?);
+                return Err(zbus::Error::InvalidReply);
+            }
+            responses.next().await.ok_or(zbus::Error::InvalidReply)
+        };
         let response = tokio::select! {
-            msg = responses.next() => msg.ok_or(zbus::Error::InvalidReply)?,
+            response = interaction => response?,
             _ = owners.any(|owner| std::future::ready(owner.is_none())) => return Err(zbus::Error::InvalidReply),
         };
         let result = response.body().deserialize()?;

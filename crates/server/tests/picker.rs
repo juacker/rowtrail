@@ -142,6 +142,21 @@ async fn lifecycle() {
     assert_error(client, 504, "picker_timeout").await;
 
     let client = pick(port).await;
+    let pending = opened.recv().await.unwrap();
+    portal.release_name(PORTAL).await.unwrap();
+    time::timeout(
+        Duration::from_secs(3),
+        assert_error(client, 503, "picker_unavailable"),
+    )
+    .await
+    .expect("portal name loss must interrupt a pending OpenFile reply");
+    pending
+        .reply
+        .send(pending.expected.try_into().unwrap())
+        .unwrap();
+    portal.request_name(PORTAL).await.unwrap();
+
+    let client = pick(port).await;
     handle(&mut opened, false).await;
     portal.release_name(PORTAL).await.unwrap();
     assert_error(client, 503, "picker_unavailable").await;
