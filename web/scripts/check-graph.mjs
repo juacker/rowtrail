@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { checkCanvasControls } from './check-canvas-controls.mjs';
 import { checkCanvasUnmount } from './check-canvas-unmount.mjs';
 import { checkCardTiers, checkNarrowCard } from './check-card-tiers.mjs';
+import { checkLeftPanel } from './check-left-panel.mjs';
 import { checkRelations } from './check-relations.mjs';
 import { checkSearchCard } from './check-search-card.mjs';
 import { chromium } from 'playwright-core';
@@ -95,6 +96,7 @@ try {
   await checkSearchCard(browser, url);
   await checkCanvasControls(page, url);
   await checkCanvasUnmount(browser, url);
+  await checkLeftPanel(browser, url);
   assert.deepEqual(errors, []);
   disabledBrowser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--disable-webgl'] });
   const fallback = await disabledBrowser.newPage();

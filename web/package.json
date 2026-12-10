@@ -15,6 +15,7 @@
     "test": "vitest run",
     "shots": "node scripts/shots.mjs",
     "check:no-mock": "node scripts/check-no-mock.mjs",
+    "check:catalog": "npm run build && node scripts/check-catalog-refresh.mjs",
     "check:graph": "node --experimental-strip-types scripts/check-graph.mjs"
   },
   "dependencies": {

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, createApi, MOCK_MODE, type AddConnectionRequest, type ApiClient, type ConnectionInfo, type Schema, type SearchResponse } from './api';
 import { consumeTokenFragment } from './api/token';
 import { ConnectionForm } from './components/ConnectionForm';
 import { DetailsPanel } from './components/DetailsPanel';
 import { GraphCanvas } from './components/GraphCanvas';
 import { LeftPanel } from './components/LeftPanel';
+import { PanelToggle } from './components/PanelToggle';
 import { TopBar } from './components/TopBar';
 import { createExplorer, type Explorer as RowExplorer } from './graph/explore';
 import { selectionReader } from './graph/selection';
@@ -96,6 +97,9 @@ function Explorer() {
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [explorer, setExplorer] = useState<RowExplorer | null>(null);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const leftPanelId = useId();
+  const leftToggle = useRef<HTMLButtonElement>(null);
 
   const updateSchema = useCallback((next: Schema) => {
     const nextOwners = new Map(next.entities.map((entity) => [entity.id, entity.connection_id]));
@@ -289,10 +293,11 @@ function Explorer() {
   }), [graph, explorer]);
 
   return (
-    <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
+    <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'} data-left-panel={leftOpen ? 'open' : 'collapsed'}>
       <title>{strings.appName}</title>
-      <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
-      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editing} pickerUncertain={pickerUncertain}
+      <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)}
+        leading={<PanelToggle ref={leftToggle} panelId={leftPanelId} expanded={leftOpen} onToggle={() => { setLeftOpen((open) => !open); }} />} />
+      <LeftPanel id={leftPanelId} collapsed={!leftOpen} fallbackFocus={leftToggle} connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editing} pickerUncertain={pickerUncertain}
         catalogError={catalogError} onRetry={() => void retryCatalog()}
         onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">

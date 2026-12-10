@@ -29,6 +29,9 @@ html, body, #root { height: 100%; margin: 0; }
     'left canvas right';
   height: 100%;
 }
+@media (width > 900px) {
+  .app[data-left-panel=collapsed] { grid-template-columns: 1fr 340px; grid-template-areas: 'top top' 'notice notice' 'canvas right'; grid-template-rows: 52px auto 1fr; }
+}
 
 .topbar {
   grid-area: top;
@@ -39,7 +42,14 @@ html, body, #root { height: 100%; margin: 0; }
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
-.brand { font-weight: 700; letter-spacing: 0.02em; width: 248px; }
+/* The toggle and the brand together span the left panel, so the search starts above the canvas. */
+.brand { font-weight: 700; letter-spacing: 0.02em; width: 200px; }
+.panel-toggle {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0;
+  border: 1px solid var(--border); background: transparent; color: var(--muted);
+}
+.panel-toggle:hover, .panel-toggle[aria-expanded=true] { color: var(--text); }
+.panel-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .search { flex: 1; display: flex; gap: 8px; max-width: 720px; }
 .search-field { position: relative; flex: 1; display: flex; min-width: 0; }
 .search-field kbd {
@@ -143,6 +153,30 @@ button:disabled { opacity: 0.5; cursor: default; }
   .app { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'right' 'canvas' 'left'; grid-template-rows: auto auto minmax(10rem, 1fr) auto; }
   .panel-left { max-height: 30vh; }
 }
+@media (max-width: 900px) {
+  /* Results and details scroll within their track, keeping the canvas and its panel toggle in view. */
+  .app[data-left-panel=collapsed] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'top' 'notice' 'canvas' 'right';
+    grid-template-rows: auto auto minmax(var(--canvas-min-height, 10rem), 1fr) var(--details-height, clamp(2.5rem, 11vh, 5rem));
+  }
+  .app[data-left-panel=collapsed]:has(.catalog-notice) { --canvas-min-height: 6rem; }
+  .app[data-left-panel=collapsed] .panel-right { min-height: 0; padding-block: 4px; }
+}
+
+@media (541px <= width <= 900px) and (min-height: 600px) {
+  .app[data-left-panel=collapsed] { --details-height: fit-content(clamp(180px, 20vh, 256px)); }
+}
+
+/* The alert keeps the same live region as it moves from the panel to the notice track. */
+.app[data-left-panel=collapsed] .panel-left:not([hidden]) { display: contents; }
+.app[data-left-panel=collapsed] .catalog-notice {
+  grid-area: notice; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 4px 16px; padding: 4px 8px; overflow-wrap: anywhere;
+}
+.app[data-left-panel=collapsed] .catalog-notice > div { max-height: 2lh; overflow: auto; }
+.app[data-left-panel=collapsed] .catalog-notice p { margin: 0; }
+.app[data-left-panel=collapsed] .catalog-notice button { flex: none; }
 
 .flag-error { color: #ffd7d5; background: #3a1717; }
 .connection-editor { overflow: auto; padding: 1.5rem; width: min(100%, 42rem); margin-inline: auto; }
@@ -158,7 +192,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .url-examples small { margin-inline-start: .5rem; }
 .url-examples dd { margin: .25rem 0 0; color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 900px) {
-  .app:has(.connection-editor) { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'canvas' 'left' 'right'; grid-template-rows: auto minmax(20rem, 1fr) auto auto; }
+  .app:has(.connection-editor) { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'top' 'notice' 'canvas' 'left' 'right'; grid-template-rows: auto auto minmax(20rem, 1fr) auto auto; }
   .app:has(.connection-editor) .panel { max-height: 20vh; }
 }
 

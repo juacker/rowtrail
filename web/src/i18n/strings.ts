@@ -15,8 +15,11 @@ const en = {
 
   connections: {
     title: 'Connections',
+    panelToggle: 'Connections panel',
+    hidePanel: 'Hide the connections panel',
+    showPanel: 'Show the connections panel',
     empty: 'No connections yet.',
-    refreshFailed: 'Could not refresh the connections panel.',
+    refreshFailed: 'Refresh failed',
     retry: 'Retry refresh',
     refresh: 'Refresh connections',
     hiddenAddError: 'Could not add the connection. Details were hidden because they may include the URL.',

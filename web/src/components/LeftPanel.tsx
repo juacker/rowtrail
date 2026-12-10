@@ -1,8 +1,12 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ConnectionInfo, Schema } from '../api';
 import { strings } from '../i18n/strings';
 
 interface Props {
+  id: string;
+  collapsed: boolean;
+  /** Takes focus in place of a control of the collapsed panel, such as Add connection after its form closes. */
+  fallbackFocus: RefObject<HTMLElement | null>;
   connections: ConnectionInfo[];
   schema: Schema;
   busy: boolean;
@@ -14,10 +18,14 @@ interface Props {
   onRemove: (id: string) => void;
 }
 
-export function LeftPanel({ connections, schema, busy, editing, pickerUncertain, catalogError, onRetry, onAdd, onRemove }: Props) {
+export function LeftPanel({ id, collapsed, fallbackFocus, connections, schema, busy, editing, pickerUncertain, catalogError, onRetry, onAdd, onRemove }: Props) {
   const s = strings.connections;
-  const panel = useRef<HTMLElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const description = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (description.current) description.current.scrollTop = 0;
+  }, [catalogError]);
   const retryButton = useRef<HTMLButtonElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<number | 'add' | null>(null);
@@ -25,7 +33,10 @@ export function LeftPanel({ connections, schema, busy, editing, pickerUncertain,
   useLayoutEffect(() => {
     if (busy) return;
     if (restoreRetryFocus.current) {
-      (retryButton.current ?? heading.current)?.focus();
+      // Disabling or removing Retry can leave focus on the document. Preserve a new focus chosen during the request.
+      if (document.activeElement === document.body || document.activeElement === retryButton.current) {
+        (retryButton.current ?? (collapsed ? fallbackFocus.current : heading.current))?.focus();
+      }
       restoreRetryFocus.current = false;
     }
     if (editing) return;
@@ -37,26 +48,32 @@ export function LeftPanel({ connections, schema, busy, editing, pickerUncertain,
     const target = returnFocus.current;
     if (target === null) return;
     const next = target === 'add' ? null : panel.current?.querySelectorAll<HTMLButtonElement>('.conn-toggle')[target];
-    (next ?? addButton.current)?.focus();
+    if (document.activeElement === document.body) {
+      (collapsed ? fallbackFocus.current : next ?? addButton.current)?.focus();
+    }
     returnFocus.current = null;
-  }, [busy, editing, connections]);
+  }, [busy, editing, connections, collapsed, fallbackFocus]);
   return (
-    <aside ref={panel} className="panel panel-left" aria-label={s.title}>
-      <h2 ref={heading} tabIndex={-1} className="panel-title">{s.title}</h2>
-      {connections.length > 0 && <button ref={addButton} className="link" disabled={busy || editing} onClick={() => {
-        returnFocus.current = 'add';
-        onAdd();
-      }}>{s.add}</button>}
-      {connections.length === 0 ? <p className="muted">{s.empty}</p> : null}
-      {catalogError && <div className="banner banner-error" role="alert">
-        <strong>{s.refreshFailed}</strong>
-        <p>{catalogError}</p>
-      </div>}
-      {(catalogError || pickerUncertain) && <button ref={retryButton} type="button" disabled={busy} onClick={() => {
-        restoreRetryFocus.current = true;
-        onRetry();
-      }}>{catalogError ? s.retry : s.refresh}</button>}
-      <ul className="conn-list">
+    <div ref={panel} id={id} className="panel panel-left" role={collapsed ? undefined : 'complementary'}
+      aria-label={collapsed ? undefined : s.title} hidden={collapsed && !catalogError && !pickerUncertain}>
+      <div hidden={collapsed}>
+        <h2 ref={heading} tabIndex={-1} className="panel-title">{s.title}</h2>
+        {connections.length > 0 && <button ref={addButton} className="link" disabled={busy || editing} onClick={() => {
+          returnFocus.current = 'add';
+          onAdd();
+        }}>{s.add}</button>}
+        {connections.length === 0 ? <p className="muted">{s.empty}</p> : null}
+      </div>
+      {(catalogError || pickerUncertain) && (
+        <div className={catalogError ? 'catalog-notice banner banner-error' : 'catalog-notice'} role={catalogError ? 'alert' : undefined}>
+          {catalogError && <div ref={description} tabIndex={collapsed ? 0 : undefined}><strong>{s.refreshFailed}</strong><p>{catalogError}</p></div>}
+          <button ref={retryButton} type="button" disabled={busy} onClick={() => {
+            restoreRetryFocus.current = true;
+            onRetry();
+          }}>{catalogError ? s.retry : s.refresh}</button>
+        </div>
+      )}
+      <ul className="conn-list" hidden={collapsed}>
         {connections.map((connection, index) => (
           <ConnectionRow key={connection.id} connection={connection} schema={schema} busy={busy || editing} onRemove={(id) => {
             returnFocus.current = index;
@@ -64,7 +81,7 @@ export function LeftPanel({ connections, schema, busy, editing, pickerUncertain,
           }} />
         ))}
       </ul>
-    </aside>
+    </div>
   );
 }
 
