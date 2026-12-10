@@ -100,7 +100,7 @@ also return it, and a search reports it per column as `database could not be ope
 
 ### `POST /api/connections/pick-sqlite`
 
-Body `{ "name"?: string }`. Opens a single-file chooser on the Linux desktop running Rowtrail. Selecting Open connects to the original database using the same read-only settings and schema introspection as manual entry. Returns `201 ConnectionInfo` on success or `204` with no body when the user cancels. The file path stays between the desktop portal and Rowtrail. The connection metadata includes the database basename.
+Body `{ "name"?: string }`. Opens a single-file chooser on the Linux desktop running Rowtrail. Selecting Open connects to the original database using the same read-only settings and schema introspection as manual entry. Returns `201 ConnectionInfo` on success or `204` with no body on Cancel. Rowtrail also returns `204` for portal response 2 with an empty file list, which can mean either Escape or a backend failure. The file path stays between the desktop portal and Rowtrail. The connection metadata includes the database basename.
 
 A second request while a chooser is active returns `409 picker_busy`. An unavailable desktop chooser returns `503 picker_unavailable`. An expired dialog returns `504 picker_timeout`. The manual connection route remains available in each case.
 

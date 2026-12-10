@@ -27,6 +27,7 @@ const en = {
     intro: 'Open a SQLite database to explore its tables and rows.',
     add: 'Add connection',
     pickSqlite: 'Open SQLite file…',
+    pickerHint: 'If the file chooser doesn’t open, enter a SQLite connection URL below.',
     pickerBusy: 'A file chooser is already open on the server desktop. Finish that selection first.',
     pickerUnavailable: 'The file chooser is unavailable. Enter a SQLite connection URL for a file on the server.',
     pickerTimeout: 'The file chooser timed out. Open it again or enter a SQLite connection URL.',

@@ -14,6 +14,7 @@ interface Props {
 export function ConnectionForm({ first, busy, error, onSubmit, onPick, onCancel }: Props) {
   const s = strings.connections;
   const heading = useId();
+  const pickerHint = useId();
   const urlInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLButtonElement>(null);
@@ -46,10 +47,11 @@ export function ConnectionForm({ first, busy, error, onSubmit, onPick, onCancel 
         onSubmit(name ? { name, url } : { url });
       }}>
         <label>{s.name}<input ref={nameInput} name="name" disabled={busy} /></label>
-        <button ref={picker} type="button" className="pick-sqlite" disabled={busy} onClick={() => {
+        <button ref={picker} type="button" className="pick-sqlite" aria-describedby={pickerHint} disabled={busy} onClick={() => {
           restorePickerFocus.current = true;
           onPick(nameInput.current?.value.trim() || undefined);
         }}>{s.pickSqlite}</button>
+        <span className="muted" id={pickerHint}>{s.pickerHint}</span>
         <label>{s.url}<input ref={urlInput} type="text" required disabled={busy} spellCheck={false} autoComplete="off" /></label>
         {error && <div role="alert" className="banner-error banner">{error}</div>}
         <div className="form-actions">

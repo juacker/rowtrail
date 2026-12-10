@@ -712,6 +712,7 @@ it('plots no relation rows of a connection unknown to the schema while DELETE is
 
 const pickerLabel = 'Open SQLite file…';
 const pickerPath = '/api/connections/pick-sqlite';
+const pickerHint = 'If the file chooser doesn’t open, enter a SQLite connection URL below.';
 
 it('opens the first SQLite connection from the keyboard with an empty URL', async () => {
   let added = false;
@@ -731,6 +732,22 @@ it('opens the first SQLite connection from the keyboard with an empty URL', asyn
   expect(fetch.mock.calls.slice(-3).map(([path]) => path)).toEqual([pickerPath, '/api/connections', '/api/schema']);
 });
 
+it('preserves the first form and its manual fallback after native cancellation', async () => {
+  const { user, fetch } = open((path) => path === pickerPath ? new Response(null, { status: 204 })
+    : Response.json(path === '/api/schema' ? schema : []));
+  const picker = await screen.findByRole('button', { name: pickerLabel, description: pickerHint });
+  const hint = screen.getByText(pickerHint);
+  expect(isInaccessible(hint)).toBe(false);
+  const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  await user.type(url, 'sqlite://draft.db');
+  await user.click(picker);
+  expect(fetch.mock.calls.at(-1)?.[0]).toBe(pickerPath);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(url.value).toBe('sqlite://draft.db');
+  expect(screen.getByText(pickerHint)).toBe(hint);
+  expect(document.activeElement).toBe(picker);
+});
+
 it('keeps the add form draft, error and keyboard focus after native cancellation', async () => {
   const { user, fetch } = open((path, init) => {
     if (path === pickerPath) return new Response(null, { status: 204 });
@@ -740,6 +757,7 @@ it('keeps the add form draft, error and keyboard focus after native cancellation
   await user.click(await screen.findByRole('button', { name: 'Add connection' }));
   const name = screen.getByLabelText<HTMLInputElement>('Connection name (optional)');
   const url = screen.getByLabelText<HTMLInputElement>('Connection URL');
+  expect(isInaccessible(screen.getByText(pickerHint))).toBe(false);
   await user.type(name, ' Movies ');
   await user.type(url, 'sqlite://old.db{Enter}');
   await screen.findByText('Connection refused');

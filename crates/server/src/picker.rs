@@ -152,7 +152,7 @@ mod linux {
                 })
             }
             1 => Ok(None),
-            // GTK reports Escape as “other” with an explicit empty file list.
+            // GTK Escape and some backend failures both produce status 2 with an empty file list.
             2 if uris.is_some_and(|uris| uris.is_empty()) => Ok(None),
             _ => Err(unavailable()),
         }
@@ -170,7 +170,7 @@ mod linux {
         }
 
         #[test]
-        fn distinguish_cancel_escape_and_invalid_responses() {
+        fn distinguish_selected_files_no_selection_and_invalid_responses() {
             assert!(selection((1, HashMap::new())).unwrap().is_none());
             assert!(selection((2, files(vec![]))).unwrap().is_none());
             for response in [
