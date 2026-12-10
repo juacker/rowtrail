@@ -7,13 +7,14 @@ interface Props {
   schema: Schema;
   busy: boolean;
   editing: boolean;
+  pickerUncertain: boolean;
   catalogError: string | null;
   onRetry: () => void;
   onAdd: () => void;
   onRemove: (id: string) => void;
 }
 
-export function LeftPanel({ connections, schema, busy, editing, catalogError, onRetry, onAdd, onRemove }: Props) {
+export function LeftPanel({ connections, schema, busy, editing, pickerUncertain, catalogError, onRetry, onAdd, onRemove }: Props) {
   const s = strings.connections;
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -50,11 +51,11 @@ export function LeftPanel({ connections, schema, busy, editing, catalogError, on
       {catalogError && <div className="banner banner-error" role="alert">
         <strong>{s.refreshFailed}</strong>
         <p>{catalogError}</p>
-        <button ref={retryButton} type="button" disabled={busy} onClick={() => {
-          restoreRetryFocus.current = true;
-          onRetry();
-        }}>{s.retry}</button>
       </div>}
+      {(catalogError || pickerUncertain) && <button ref={retryButton} type="button" disabled={busy} onClick={() => {
+        restoreRetryFocus.current = true;
+        onRetry();
+      }}>{catalogError ? s.retry : s.refresh}</button>}
       <ul className="conn-list">
         {connections.map((connection, index) => (
           <ConnectionRow key={connection.id} connection={connection} schema={schema} busy={busy || editing} onRemove={(id) => {

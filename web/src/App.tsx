@@ -85,7 +85,7 @@ function Explorer() {
   const [schema, setSchema] = useState<Schema>({ entities: [], relations: [] });
   const owners = useRef(new Map<string, string>());
   const deleting = useRef(false);
-  const [editing, setEditing] = useState(false);
+  const [editor, setEditor] = useState<'closed' | 'open' | 'uncertain'>('closed');
   const [saving, setSaving] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -138,12 +138,17 @@ function Explorer() {
     };
   }, [updateSchema, graph, admit]);
 
-  async function refreshCatalog() {
+  async function refreshCatalog(mode: 'together' | 'list-first' = 'together') {
     if (!api) return;
     try {
-      const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
-      setConnections(conns);
-      updateSchema(sch);
+      if (mode === 'list-first') {
+        setConnections(await api.listConnections());
+        updateSchema(await api.schema());
+      } else {
+        const [conns, sch] = await Promise.all([api.listConnections(), api.schema()]);
+        setConnections(conns);
+        updateSchema(sch);
+      }
       setCatalogError(null);
     } catch (e) {
       setCatalogError(errorMessage(e));
@@ -154,7 +159,7 @@ function Explorer() {
     if (saving) return;
     setSaving(true);
     try {
-      await refreshCatalog();
+      await refreshCatalog(editor === 'uncertain' ? 'list-first' : 'together');
     } finally {
       setSaving(false);
     }
@@ -164,7 +169,7 @@ function Explorer() {
     setConnections((current) => [...current, added]);
     setConnectionError(null);
     await refreshCatalog();
-    setEditing(false);
+    setEditor('closed');
   }
 
   async function addConnection(body: AddConnectionRequest) {
@@ -189,15 +194,9 @@ function Explorer() {
       if (added) await finishAdd(added);
     } catch (e) {
       if (e instanceof ApiError && (e.code === 'network_error' || e.code === 'bad_response')) {
-        setEditing(true);
+        setEditor('uncertain');
         setConnectionError(strings.connections.pickerUnconfirmed);
-        try {
-          setConnections(await api.listConnections());
-          updateSchema(await api.schema());
-          setCatalogError(null);
-        } catch (refreshError) {
-          setCatalogError(errorMessage(refreshError));
-        }
+        await refreshCatalog('list-first');
       } else {
         setConnectionError(pickerError(e));
       }
@@ -291,9 +290,9 @@ function Explorer() {
     <div className="app" data-testid="app-shell" data-ready={load.status === 'ready'}>
       <title>{strings.appName}</title>
       <TopBar mock={MOCK_MODE} version={version} searching={searching} disabled={load.status !== 'ready'} onSearch={(q) => void runSearch(q)} />
-      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editing}
+      <LeftPanel connections={connections} schema={schema} busy={saving || load.status !== 'ready'} editing={editor !== 'closed'} pickerUncertain={editor === 'uncertain'}
         catalogError={catalogError} onRetry={() => void retryCatalog()}
-        onAdd={() => { setEditing(true); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
+        onAdd={() => { setEditor('open'); setConnectionError(null); }} onRemove={(id) => void removeConnection(id)} />
       <main className="canvas-area">
         {load.status === 'error' ? (
           <div className="banner banner-error" role="alert">
@@ -301,9 +300,9 @@ function Explorer() {
             <div>{load.message}</div>
           </div>
         ) : null}
-        {load.status === 'ready' && (editing || connections.length === 0) ? (
+        {load.status === 'ready' && (editor !== 'closed' || connections.length === 0) ? (
           <ConnectionForm first={connections.length === 0} busy={saving} error={connectionError}
-            onPick={(name) => void pickSqlite(name)} onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditing(false); setConnectionError(null); }} />
+            onPick={(name) => void pickSqlite(name)} onSubmit={(body) => void addConnection(body)} onCancel={() => { setEditor('closed'); setConnectionError(null); }} />
         ) : <GraphCanvas store={graph} schema={schema} explorer={explorer} />}
       </main>
       <DetailsPanel

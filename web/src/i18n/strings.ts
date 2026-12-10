@@ -18,6 +18,7 @@ const en = {
     empty: 'No connections yet.',
     refreshFailed: 'Could not refresh the connections panel.',
     retry: 'Retry refresh',
+    refresh: 'Refresh connections',
     hiddenAddError: 'Could not add the connection. Details were hidden because they may include the URL.',
     waitForRemoval: 'Wait for connection removal to finish, then search again to open this row.',
     waitToOpenRelation: 'Wait for connection removal to finish, then open this relation again.',
