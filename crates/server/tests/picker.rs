@@ -9,14 +9,21 @@ use tokio::{
     sync::{mpsc, oneshot},
     time,
 };
-use zbus::{OwnedObjectPath, OwnedVariant, connection::Builder, interface, message::Header};
+use zbus::{
+    Connection, OwnedObjectPath, OwnedVariant,
+    connection::Builder,
+    fdo::{RequestNameFlags, RequestNameReply},
+    interface,
+    message::Header,
+    object_server::ResponseDispatchNotifier,
+};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
 
 struct Open {
     expected: String,
-    reply: oneshot::Sender<OwnedObjectPath>,
+    reply: oneshot::Sender<ResponseDispatchNotifier<OwnedObjectPath>>,
 }
 
 struct Chooser(mpsc::UnboundedSender<Open>);
@@ -29,7 +36,7 @@ impl Chooser {
         _title: &str,
         mut options: HashMap<String, OwnedVariant>,
         #[zbus(header)] header: Header<'_>,
-    ) -> OwnedObjectPath {
+    ) -> ResponseDispatchNotifier<OwnedObjectPath> {
         let token = String::try_from(options.remove("handle_token").unwrap()).unwrap();
         let sender = header.sender().unwrap().as_str()[1..].replace('.', "_");
         let expected = format!("{DESKTOP}/request/{sender}/{token}");
@@ -40,6 +47,7 @@ impl Chooser {
 }
 
 struct Close {
+    destination: String,
     path: String,
     reply: oneshot::Sender<()>,
 }
@@ -51,7 +59,14 @@ impl Requests {
     async fn close(&self, #[zbus(header)] header: Header<'_>) {
         let (reply, result) = oneshot::channel();
         let path = header.path().unwrap().to_string();
-        self.0.send(Close { path, reply }).unwrap();
+        let destination = header.destination().unwrap().to_string();
+        self.0
+            .send(Close {
+                path,
+                destination,
+                reply,
+            })
+            .unwrap();
         result.await.unwrap();
     }
 }
@@ -80,14 +95,22 @@ async fn assert_error(mut socket: TcpStream, status: u16, code: &str) {
 }
 
 async fn handle(opened: &mut mpsc::UnboundedReceiver<Open>, mismatch: bool) -> String {
-    let open = opened.recv().await.unwrap();
-    let path = if mismatch {
-        format!("{}_actual", open.expected)
-    } else {
-        open.expected
-    };
-    open.reply.send(path.clone().try_into().unwrap()).unwrap();
-    path
+    opened.recv().await.unwrap().respond(mismatch).await
+}
+
+impl Open {
+    async fn respond(self, mismatch: bool) -> String {
+        let path = if mismatch {
+            format!("{}_actual", self.expected)
+        } else {
+            self.expected
+        };
+        let (response, dispatched) =
+            ResponseDispatchNotifier::new(path.clone().try_into().unwrap());
+        self.reply.send(response).unwrap();
+        dispatched.await;
+        path
+    }
 }
 
 async fn acknowledge_close(
@@ -99,23 +122,33 @@ async fn acknowledge_close(
         close = closed.recv() => {
             let close = close.unwrap();
             assert_eq!(close.path, path, "close the returned handle");
+            assert!(close.destination.starts_with(':'), "Close must target a unique name");
             close.reply.send(()).unwrap();
         }
         _ = client.readable() => panic!("HTTP response before Close for {path}"),
     }
 }
 
-async fn lifecycle() {
-    let (opens, mut opened) = mpsc::unbounded_channel();
-    let (closes, mut closed) = mpsc::unbounded_channel();
+async fn stand_in() -> (
+    Connection,
+    mpsc::UnboundedReceiver<Open>,
+    mpsc::UnboundedReceiver<Close>,
+) {
+    let (opens, opened) = mpsc::unbounded_channel();
+    let (closes, closed) = mpsc::unbounded_channel();
     let portal = Builder::session()
-        .name(PORTAL)
         .serve_at(DESKTOP, Chooser(opens))
         .serve_at_fallback(format!("{DESKTOP}/request"), Requests(closes))
         .build()
         .await
         .unwrap();
 
+    (portal, opened, closed)
+}
+
+async fn lifecycle() {
+    let (mut portal, mut opened, mut closed) = stand_in().await;
+    portal.request_name(PORTAL).await.unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let state = Arc::new(State::default());
@@ -141,24 +174,56 @@ async fn lifecycle() {
     acknowledge_close(&mut closed, &client, &path).await;
     assert_error(client, 504, "picker_timeout").await;
 
+    for before_reply in [true, false] {
+        let (successor, successor_opened, mut successor_closed) = stand_in().await;
+        assert_eq!(
+            successor
+                .request_name_with_flags(PORTAL, RequestNameFlags::empty())
+                .await
+                .unwrap(),
+            RequestNameReply::InQueue
+        );
+        let client = pick(port).await;
+        let open = opened.recv().await.unwrap();
+        let path = open.expected.clone();
+        let pending = if before_reply {
+            Some(open)
+        } else {
+            open.respond(false).await;
+            None
+        };
+        portal.release_name(PORTAL).await.unwrap();
+        time::timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                () = acknowledge_close(&mut closed, &client, &path) => (),
+                _ = successor_closed.recv() => panic!("Close reached the successor"),
+            }
+            assert_error(client, 503, "picker_unavailable").await;
+        })
+        .await
+        .expect("queued owner replacement must interrupt the picker");
+        if let Some(open) = pending {
+            open.respond(false).await;
+        }
+        (portal, opened, closed) = (successor, successor_opened, successor_closed);
+    }
+
     let client = pick(port).await;
     let pending = opened.recv().await.unwrap();
     portal.release_name(PORTAL).await.unwrap();
-    time::timeout(
-        Duration::from_secs(3),
-        assert_error(client, 503, "picker_unavailable"),
-    )
+    time::timeout(Duration::from_secs(3), async {
+        acknowledge_close(&mut closed, &client, &pending.expected).await;
+        assert_error(client, 503, "picker_unavailable").await;
+    })
     .await
     .expect("portal name loss must interrupt a pending OpenFile reply");
-    pending
-        .reply
-        .send(pending.expected.try_into().unwrap())
-        .unwrap();
+    pending.respond(false).await;
     portal.request_name(PORTAL).await.unwrap();
 
     let client = pick(port).await;
-    handle(&mut opened, false).await;
+    let path = handle(&mut opened, false).await;
     portal.release_name(PORTAL).await.unwrap();
+    acknowledge_close(&mut closed, &client, &path).await;
     assert_error(client, 503, "picker_unavailable").await;
     portal.request_name(PORTAL).await.unwrap();
 

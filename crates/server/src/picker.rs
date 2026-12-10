@@ -37,7 +37,10 @@ mod linux {
     use futures_util::StreamExt;
     use std::{collections::HashMap, env, time::Duration};
     use tokio::{sync::oneshot, time::timeout};
-    use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Type, Variant};
+    use zbus::{
+        Connection, OwnedObjectPath, OwnedVariant, Proxy, Type, Variant, fdo::DBusProxy,
+        names::WellKnownName,
+    };
 
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
     const DESKTOP: &str = "/org/freedesktop/portal/desktop";
@@ -106,27 +109,49 @@ mod linux {
                 .map_err(|_| zbus::Error::Failure("No random token available".into()))?
         );
         let path = format!("{DESKTOP}/request/{sender}/{token}");
-        let handle = Proxy::new(&bus, PORTAL, path, REQUEST).await?;
+        let dbus = DBusProxy::new(&bus).await?;
+        let name = WellKnownName::try_from(PORTAL)?;
+        let owner = match dbus.get_name_owner(name.clone().into()).await {
+            Ok(owner) => owner,
+            Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
+                dbus.start_service_by_name(name.clone(), 0).await?;
+                dbus.get_name_owner(name.clone().into()).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut lost = dbus
+            .receive_name_owner_changed_with_args(&[(0, PORTAL), (1, owner.as_str())])
+            .await?;
+        // Cover a handoff between resolving the owner and installing the match.
+        if dbus.get_name_owner(name.into()).await? != owner {
+            return Err(zbus::Error::InvalidReply);
+        }
+        let handle = Proxy::new(&bus, owner.clone(), path, REQUEST).await?;
         // Subscribe before OpenFile so an immediate response is queued for our request.
         let mut responses = handle.receive_signal("Response").await?;
-        let owners = handle.receive_owner_changed().await?;
         *request = Some(handle.clone());
-        let chooser =
-            Proxy::new(&bus, PORTAL, DESKTOP, "org.freedesktop.portal.FileChooser").await?;
+        let chooser = Proxy::new(
+            &bus,
+            owner.clone(),
+            DESKTOP,
+            "org.freedesktop.portal.FileChooser",
+        )
+        .await?;
         let options = HashMap::from([("handle_token", Variant::from(token.as_str()))]);
         let interaction = async {
             let actual: OwnedObjectPath = chooser
                 .call("OpenFile", &("", "Open SQLite database", options))
                 .await?;
             if actual.as_str() != handle.path().as_str() {
-                *request = Some(Proxy::new(&bus, PORTAL, actual, REQUEST).await?);
+                *request = Some(Proxy::new(&bus, owner, actual, REQUEST).await?);
                 return Err(zbus::Error::InvalidReply);
             }
             responses.next().await.ok_or(zbus::Error::InvalidReply)
         };
         let response = tokio::select! {
+            biased;
+            _ = lost.next() => return Err(zbus::Error::InvalidReply),
             response = interaction => response?,
-            _ = owners.any(|owner| std::future::ready(owner.is_none())) => return Err(zbus::Error::InvalidReply),
         };
         let result = response.body().deserialize()?;
         *request = None;
