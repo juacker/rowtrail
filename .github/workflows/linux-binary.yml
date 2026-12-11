@@ -54,7 +54,7 @@ jobs:
         run: |
           rustup toolchain install
           cargo build --release --locked -p rowtrail-server
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-about@0.9.3
       - name: Package Linux x86_64 archive with dependency notices
