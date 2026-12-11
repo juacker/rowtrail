@@ -10,6 +10,23 @@ const entity = { id: 'c1:main.books', connection_id: 'c1', schema: 'main', table
   columns: [], primary_key: ['id'], label_column: 'title', row_estimate: 1 };
 const row = { entity: entity.id, key: { id: 1 }, label: 'Book One', row: { id: 1, title: 'Book One' } };
 
+async function assertShortReasonVisible(description) {
+  const reason = description.locator('p');
+  assert.equal(await reason.textContent(), 'Offline (unavailable)');
+  const measured = await reason.evaluate(el => {
+    const scroller = el.parentElement;
+    const clip = scroller.getBoundingClientRect();
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    const text = range.getBoundingClientRect();
+    return { top: text.top - clip.top, bottom: text.bottom - clip.top, left: text.left - clip.left,
+      right: text.right - clip.left, width: scroller.clientWidth, height: scroller.clientHeight, scrollTop: scroller.scrollTop };
+  });
+  assert.ok(measured.scrollTop === 0 && measured.bottom > measured.top && measured.top >= 0 &&
+    measured.bottom <= measured.height && measured.left >= 0 && Math.round(measured.right) <= measured.width,
+  `Offline (unavailable) must be fully visible: ${JSON.stringify(measured)}`);
+}
+
 async function check(browser, url, message) {
   const page = await browser.newPage({ viewport: { width: 800, height: 900 } });
   const errors = [];
@@ -18,6 +35,8 @@ async function check(browser, url, message) {
   let removed = false;
   const longError = message !== 'Offline';
   const retryMessage = longError ? 'Still offline. '.repeat(24).trim() : 'Still offline';
+  const transitions = longError ? ['Offline', message, 'Offline'] : [];
+  const failures = [message, retryMessage, ...transitions];
   const delayedRemoval = Promise.withResolvers();
   const delayedRetry = Promise.withResolvers();
   await page.route('**/api/**', async route => {
@@ -34,7 +53,7 @@ async function check(browser, url, message) {
     if (path === '/api/schema' && adds) {
       refreshes++;
       if (refreshes === 2) await delayedRetry.promise;
-      if (refreshes <= 2) return route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: refreshes === 1 ? message : retryMessage } } });
+      if (refreshes <= failures.length) return route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: failures[refreshes - 1] } } });
     }
     const responses = {
       '/api/health': { ok: true, version: 'test' }, '/api/connections': adds && !removed ? [books, movies] : [books],
@@ -67,19 +86,7 @@ async function check(browser, url, message) {
     assert.ok(box.y >= searchBox.y + searchBox.height && box.y + box.height <= 280);
     await retry.click({ trial: true });
     const description = alert.getByText('Refresh failed').locator('..');
-    if (message === 'Offline') {
-      const reason = description.locator('p');
-      assert.equal(await reason.textContent(), 'Offline (unavailable)');
-      assert.ok(await reason.evaluate(el => {
-        const scroller = el.parentElement;
-        const clip = scroller.getBoundingClientRect();
-        const range = el.ownerDocument.createRange();
-        range.selectNodeContents(el);
-        const text = range.getBoundingClientRect();
-        return scroller.scrollTop === 0 && text.height > 0 && text.top >= clip.top &&
-          text.bottom <= clip.bottom && text.left >= clip.left && Math.round(text.right - clip.left) <= scroller.clientWidth;
-      }), 'The complete Offline (unavailable) reason must be visible initially');
-    }
+    if (!longError) await assertShortReasonVisible(description);
     if (longError && process.platform === 'linux') {
       assert.equal(await description.evaluate(el => el.offsetWidth - el.clientWidth), 15, 'Exercise classic Linux scrollbars');
     }
@@ -138,6 +145,25 @@ async function check(browser, url, message) {
       await toggle.click();
     }
     assert.ok(await alert.evaluate((el, original) => el === original, originalAlert));
+    for (const next of transitions) {
+      if (next === 'Offline') {
+        await description.press('End');
+        await page.waitForFunction(() => {
+          const el = globalThis.document.activeElement;
+          return el.scrollTop > 0 && el.scrollHeight - el.scrollTop <= el.clientHeight + 1;
+        });
+        await description.press('Tab');
+        assert.ok(await retry.evaluate(el => el === el.ownerDocument.activeElement));
+      }
+      await retry.press('Enter');
+      await alert.getByText(`${next} (unavailable)`, { exact: true }).waitFor();
+      if (next === 'Offline') await assertShortReasonVisible(description);
+      assert.equal(await description.evaluate(el => el.scrollTop), 0);
+      assert.equal(Math.round((await alert.boundingBox()).height), 49);
+      assert.equal(Math.round((await canvas.boundingBox()).height), 91);
+      assert.ok(await retry.evaluate(el => el === el.ownerDocument.activeElement));
+      assert.ok(await alert.evaluate((el, original) => el === original, originalAlert));
+    }
     await retry.click();
     await alert.waitFor({ state: 'detached' });
     assert.ok(await toggle.evaluate(el => el === globalThis.document.activeElement));
@@ -236,7 +262,7 @@ try {
   browser = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'], executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-background-networking', '--disable-features=AutofillServerCommunication'] });
   const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
   await checkPickerRecovery(browser, url);
-  for (const message of ['Offline', 'Schema unavailable. '.repeat(15).slice(0, 290)]) {
+  for (const message of ['Schema unavailable. '.repeat(15).slice(0, 290), 'Offline']) {
     await check(browser, url, message);
   }
 } finally { await browser?.close(); await server.close(); }
