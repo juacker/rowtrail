@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 # Keys come back as JSON numbers; they must parse to the exact double that was serialized.
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
