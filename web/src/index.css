@@ -178,6 +178,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 .app[data-left-panel=collapsed] .catalog-notice p { margin: 0; }
 .app[data-left-panel=collapsed] .catalog-notice button { flex: none; }
 
+@media (max-width: 540px) {
+  .app[data-left-panel=collapsed] .catalog-notice.banner-error { margin-inline: 8px; }
+}
+
 .flag-error { color: #ffd7d5; background: #3a1717; }
 .connection-editor { overflow: auto; padding: 1.5rem; width: min(100%, 42rem); margin-inline: auto; }
 .connection-editor h1 { font-size: 1.5rem; margin: 0 0 .5rem; }

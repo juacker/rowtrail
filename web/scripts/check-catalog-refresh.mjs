@@ -68,14 +68,20 @@ async function check(browser, url, message) {
     await retry.click({ trial: true });
     const description = alert.getByText('Refresh failed').locator('..');
     if (message === 'Offline') {
-      assert.ok(await description.evaluate(el => {
-        const reason = el.querySelector('p');
+      const reason = description.locator('p');
+      assert.equal(await reason.textContent(), 'Offline (unavailable)');
+      assert.ok(await reason.evaluate(el => {
+        const scroller = el.parentElement;
+        const clip = scroller.getBoundingClientRect();
         const range = el.ownerDocument.createRange();
-        range.selectNodeContents(reason);
+        range.selectNodeContents(el);
         const text = range.getBoundingClientRect();
-        const clip = el.getBoundingClientRect();
-        return el.scrollTop === 0 && text.height > 0 && text.top >= clip.top && text.bottom <= clip.bottom;
-      }), 'Short reason must be visible before scrolling');
+        return scroller.scrollTop === 0 && text.height > 0 && text.top >= clip.top &&
+          text.bottom <= clip.bottom && text.left >= clip.left && Math.round(text.right - clip.left) <= scroller.clientWidth;
+      }), 'The complete Offline (unavailable) reason must be visible initially');
+    }
+    if (longError && process.platform === 'linux') {
+      assert.equal(await description.evaluate(el => el.offsetWidth - el.clientWidth), 15, 'Exercise classic Linux scrollbars');
     }
     await description.focus();
     assert.ok(await description.evaluate(el => el === globalThis.document.activeElement));
@@ -175,6 +181,7 @@ async function checkPickerRecovery(browser, url) {
     const toggle = page.getByRole('button', { name: 'Connections panel' });
     await toggle.click();
     const draft = page.getByLabel('Connection URL');
+    const editor = page.locator('.connection-editor');
     await draft.fill('sqlite://draft.db');
     const picker = page.getByRole('button', { name: 'Open SQLite file…' });
     await picker.click();
@@ -188,12 +195,21 @@ async function checkPickerRecovery(browser, url) {
     assert.deepEqual(requests.slice(staleRead), ['GET /api/connections', 'GET /api/schema']);
     assert.ok(await refresh.evaluate(el => el === globalThis.document.activeElement));
     assert.equal(await draft.inputValue(), 'sqlite://draft.db');
-    await page.getByRole('button', { name: 'Cancel' }).click();
+    await draft.focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    const cancel = page.getByRole('button', { name: 'Cancel' });
+    assert.ok(await cancel.evaluate(el => el === el.ownerDocument.activeElement));
+    assert.ok(await editor.evaluate(el => el.scrollTop > 0));
+    await cancel.press('Enter');
     assert.ok(await toggle.evaluate(el => el === globalThis.document.activeElement));
     assert.ok(await refresh.evaluate(el => {
       const box = el.getBoundingClientRect();
       return el === el.ownerDocument.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
     }));
+    const header = await page.locator('.topbar').boundingBox();
+    const graph = await page.getByTestId('graph-canvas').boundingBox();
+    assert.equal(Math.round(graph.y - header.y - header.height), 52, 'Collapsed Refresh track height');
     const start = requests.length;
     registered = true;
     schemaOffline = true;
@@ -217,7 +233,7 @@ async function checkPickerRecovery(browser, url) {
 const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
 let browser;
 try {
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-background-networking', '--disable-features=AutofillServerCommunication'] });
+  browser = await chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'], executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-background-networking', '--disable-features=AutofillServerCommunication'] });
   const url = `http://127.0.0.1:${server.httpServer.address().port}/`;
   await checkPickerRecovery(browser, url);
   for (const message of ['Offline', 'Schema unavailable. '.repeat(15).slice(0, 290)]) {
