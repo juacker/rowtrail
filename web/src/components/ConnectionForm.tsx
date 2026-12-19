@@ -21,11 +21,13 @@ export function ConnectionForm({ first, busy, error, onSubmit, onPick, onCancel 
   const nextFocus = useRef<'name' | 'picker' | 'url' | null>('name');
   useEffect(() => {
     if (busy) return;
-    if (nextFocus.current === 'name') nameInput.current?.focus();
-    if (nextFocus.current === 'picker') picker.current?.focus();
-    if (nextFocus.current === 'url') urlInput.current?.focus();
+    const active = document.activeElement;
+    const focusInForm = active === document.body || urlInput.current?.form?.contains(active);
+    if (nextFocus.current === 'name' && (!first || focusInForm)) nameInput.current?.focus();
+    if (nextFocus.current === 'picker' && focusInForm) picker.current?.focus();
+    if (nextFocus.current === 'url' && focusInForm) urlInput.current?.focus();
     nextFocus.current = null;
-  }, [busy, error]);
+  }, [busy, error, first]);
   return (
     <section className="connection-editor" aria-labelledby={heading}>
       <h1 id={heading}>{first ? s.first : s.add}</h1>

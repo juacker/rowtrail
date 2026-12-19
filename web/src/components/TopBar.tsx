@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { strings } from '../i18n/strings';
 import { shortcutKey } from './keyboard';
 
@@ -8,11 +8,13 @@ interface Props {
   searching: boolean;
   disabled: boolean;
   onSearch: (q: string) => void;
+  /** Shown before the product name. */
+  leading?: ReactNode;
 }
 
 const shortcut = '/';
 
-export function TopBar({ mock, version, searching, disabled, onSearch }: Props) {
+export function TopBar({ mock, version, searching, disabled, onSearch, leading }: Props) {
   const [q, setQ] = useState('');
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -33,6 +35,7 @@ export function TopBar({ mock, version, searching, disabled, onSearch }: Props) 
   };
   return (
     <header className="topbar">
+      {leading}
       <div className="brand">{strings.appName}</div>
       <form className="search" role="search" onSubmit={submit}>
         <span className="search-field">

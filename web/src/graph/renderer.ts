@@ -264,6 +264,9 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   let cardFocused = () => false;
   // Opening a hit can change the panels, and with them the canvas size, after the camera was framed.
   const resized = new ResizeObserver(() => {
+    // Sigma redraws at a new size on a window resize only; showing or hiding a panel resizes the canvas alone.
+    const drawn = renderer.getDimensions();
+    if (drawn.width !== container.offsetWidth || drawn.height !== container.offsetHeight) renderer.scheduleRender();
     if (cardTarget === null || !store.selectedAsCard || (!pointer && cardFocused())) return;
     const limit = cardLimit();
     if (limit >= cardTarget.ratio) return;

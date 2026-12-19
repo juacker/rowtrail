@@ -213,10 +213,10 @@ it('focuses the URL field and shows a safe error when URL.canParse is unavailabl
   expect(document.activeElement).toBe(url);
 });
 
-it.each(['add', 'remove'])('retries the catalog refresh after a successful %s without repeating the action', async (action) => {
+it.each(['add', 'add while collapsed', 'remove'])('retries the catalog refresh after a successful %s without repeating the action', async (action) => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   const other = { ...info, id: 'c2', name: 'Movies' };
-  let connections = action === 'add' ? [info] : [info, other];
+  let connections = action !== 'remove' ? [info] : [info, other];
   let writes = 0;
   let refreshFailures = 0;
   let finishRetry: () => void = () => { throw new Error('Retry did not request the schema'); };
@@ -236,28 +236,38 @@ it.each(['add', 'remove'])('retries the catalog refresh after a successful %s wi
     return Response.json(connections);
   });
   await screen.findByText('Books');
-  if (action === 'add') {
+  const collapsed = action === 'add while collapsed';
+  const toggle = screen.getByRole('button', { name: 'Connections panel' });
+  if (action !== 'remove') {
     await user.click(screen.getByRole('button', { name: 'Add connection' }));
+    if (collapsed) await user.click(toggle);
     await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db');
     await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Add connection' }));
   } else {
     await user.click(screen.getByRole('button', { name: 'Remove Movies' }));
   }
-  const panel = within(screen.getByRole('complementary', { name: 'Connections' }));
-  expect((await panel.findByRole('alert')).textContent).toContain('Refresh failed 1');
-  expect(panel.queryByRole('button', { name: 'Movies' }) !== null).toBe(action === 'add');
+  const scope = collapsed ? screen : within(screen.getByRole('complementary', { name: 'Connections' }));
+  expect((await scope.findByRole('alert')).textContent).toContain('Refresh failed 1');
+  expect(scope.queryByRole('button', { name: 'Movies' }) !== null).toBe(action === 'add');
   expect(screen.getByRole<HTMLInputElement>('searchbox').disabled).toBe(false);
-  const retry = panel.getByRole('button', { name: 'Retry refresh' });
+  const retry = scope.getByRole<HTMLButtonElement>('button', { name: 'Retry refresh' });
   await user.click(retry);
-  await panel.findByText(/Refresh failed 2/);
+  await scope.findByText(/Refresh failed 2/);
   expect(document.activeElement).toBe(retry);
   const prior = fetch.mock.calls.length;
-  await user.click(panel.getByRole('button', { name: 'Retry refresh' }));
-  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Add connection' }).disabled).toBe(true);
-  expect(panel.getByRole<HTMLButtonElement>('button', { name: 'Remove Books' }).disabled).toBe(true);
+  await user.click(retry);
+  expect(retry.disabled).toBe(true);
+  if (!collapsed) {
+    expect(scope.getByRole<HTMLButtonElement>('button', { name: 'Add connection' }).disabled).toBe(true);
+    expect(scope.getByRole<HTMLButtonElement>('button', { name: 'Remove Books' }).disabled).toBe(true);
+  }
   finishRetry();
-  await waitFor(() => expect(panel.queryByRole('alert')).toBeNull());
-  expect(document.activeElement).toBe(panel.getByRole('heading', { name: 'Connections' }));
+  await waitFor(() => expect(scope.queryByRole('alert')).toBeNull());
+  expect(document.activeElement).toBe(collapsed ? toggle : scope.getByRole('heading', { name: 'Connections' }));
+  if (collapsed) {
+    await user.click(toggle);
+    expect(screen.getAllByRole('button', { name: 'Movies' })).toHaveLength(1);
+  }
   expect(fetch.mock.calls.slice(prior).map(([path]) => path)).toEqual(['/api/connections', '/api/schema']);
   expect(writes).toBe(1);
 });
@@ -274,6 +284,25 @@ it('focuses the new connection after submitting the first-run form', async () =>
   await user.type(await screen.findByLabelText('Connection URL'), 'sqlite://books.db{Enter}');
   const toggle = await screen.findByRole('button', { name: 'Books', expanded: true });
   expect(document.activeElement).toBe(toggle);
+});
+
+it.each([201, 502])('preserves search focus when a pending Add completes with HTTP %i', async (status) => {
+  let finishAdd!: (response: Response) => void;
+  const added = new Promise<Response>(resolve => { finishAdd = resolve; });
+  const { user } = open((path, init) => init.method === 'POST' ? added : Response.json(path === '/api/schema' ? schema : [info]));
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  const search = screen.getByRole<HTMLInputElement>('searchbox');
+  await user.type(search, 'Book');
+  await act(async () => {
+    finishAdd(Response.json(status === 201 ? { ...info, id: 'c2' } :
+      { error: { code: 'connect_failed', message: 'Connection refused' } }, { status }));
+    await added;
+  });
+  if (status === 201) expect(screen.queryByLabelText('Connection URL')).toBeNull();
+  else expect(screen.getByRole('alert').textContent).toBe('Connection refused');
+  await user.keyboard('s');
+  expect(search.value).toBe('Books');
 });
 
 it('moves keyboard focus into the add form and to a neighbour or Add after removal', async () => {
@@ -300,6 +329,46 @@ it('moves keyboard focus into the add form and to a neighbour or Add after remov
   }
 });
 
+it('hides and reopens the connections panel from the keyboard, keeping its state and the canvas', async () => {
+  const { user } = open((path) => Response.json(path === '/api/schema' ? schema : [info]));
+  await ready();
+  const panel = screen.getByRole('complementary', { name: 'Connections' });
+  await user.click(within(panel).getByRole('button', { name: 'Books', expanded: true }));
+  const canvas = screen.getByTestId('graph-canvas');
+  const toggle = screen.getByRole('button', { name: 'Connections panel', expanded: true });
+  expect(toggle.getAttribute('aria-controls')).toBe(panel.id);
+  toggle.focus();
+  await user.keyboard('{Enter}');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('complementary', { name: 'Connections' })).toBeNull();
+  expect(document.activeElement).toBe(toggle);
+  await user.keyboard(' ');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('complementary', { name: 'Connections' })).toBe(panel);
+  expect(within(panel).getByRole('button', { name: 'Books' }).getAttribute('aria-expanded')).toBe('false');
+  expect(screen.getByTestId('graph-canvas')).toBe(canvas);
+  expect(document.activeElement).toBe(toggle);
+});
+
+it.each(['cancel', 'add'])('moves focus to the panel toggle when the add form closes (%s) with the panel hidden', async (how) => {
+  let connections = [info];
+  const { user } = open((path, init) => {
+    if (init.method === 'POST') {
+      connections = [...connections, { ...info, id: 'c2', name: 'Movies' }];
+      return Response.json(connections[1], { status: 201 });
+    }
+    return Response.json(path === '/api/schema' ? schema : connections);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Add connection' }));
+  const toggle = screen.getByRole('button', { name: 'Connections panel' });
+  await user.click(toggle);
+  if (how === 'cancel') await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  else await user.type(screen.getByLabelText('Connection URL'), 'sqlite://movies.db{Enter}');
+  await waitFor(() => expect(screen.queryByLabelText('Connection URL')).toBeNull());
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+});
+
 it('clears a cancelled add error before opening the first-run form', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   let connections = [info];
@@ -319,6 +388,31 @@ it('clears a cancelled add error before opening the first-run form', async () =>
   await screen.findByRole('heading', { name: 'Connect your first database' });
   expect(screen.queryByRole('alert')).toBeNull();
   expect(document.activeElement).toBe(screen.getByLabelText('Connection name (optional)'));
+});
+
+it('keeps typing in Search when removing the last connection opens the first-run form', async () => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  let finishDelete!: () => void;
+  const pending = new Promise<void>(resolve => { finishDelete = resolve; });
+  let removed = false;
+  const { user } = open(async (path, init) => {
+    if (init.method === 'DELETE') {
+      await pending;
+      removed = true;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(path === '/api/schema' ? schema : removed ? [] : [info]);
+  });
+  await user.click(await screen.findByRole('button', { name: 'Remove Books' }));
+  await user.click(screen.getByRole('button', { name: 'Connections panel' }));
+  const search = screen.getByRole<HTMLInputElement>('searchbox');
+  await user.type(search, 'Book');
+  finishDelete();
+  await screen.findByRole('heading', { name: 'Connect your first database' });
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Connection URL').disabled).toBe(false));
+  expect(document.activeElement).toBe(search);
+  await user.keyboard('s');
+  expect(search.value).toBe('Books');
 });
 
 it('labels a missing row estimate and preserves a zero estimate', async () => {
