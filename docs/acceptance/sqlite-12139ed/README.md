@@ -4,10 +4,10 @@ The scripted browser run passed on `12139ed95b8c9e36c0c8360a2aac151a1c0489cf` fo
 
 ## Search and pagination
 
-To repeat the steps manually, start in a clean checkout of that revision with Node 22.23.5 and Rust 1.100.1. Build the production web assets before the debug executable. Run the tests in a foreground shell.
+To repeat the steps manually, start in a clean checkout of that revision with Node 22.23.5, Rust 1.100.1 and the `sqlite3` CLI. Build the production web assets before the debug executable. Run the tests in a foreground shell.
 
 ```sh
-(cd web && npm ci && npm run build)
+(cd web && npm ci && node node_modules/vite/bin/vite.js build && node scripts/check-no-mock.mjs)
 cargo build --locked
 cargo test --locked --workspace
 python3 dev/make_sample.py --scale 0.1 --out sample.db --verify
@@ -48,9 +48,15 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory dev-dist
 
 Headless Chromium 158.0.8127.107 used AMD Radeon 780M via ANGLE EGL and OpenGL ES 3.2 with software rasterization disabled. At 1440×900, `/?graph-stress` displayed 10,000 synthetic rows as dots with 9,999 edges.
 
+At fit zoom the fixture panned horizontally for three seconds. The final two seconds included 121 intervals between render callbacks and the window boundaries. Of these, 62 exceeded 16.7 ms before rounding (median 16.7 ms, p95 17.1 ms). This pan held zoom constant.
+
 ![Ten thousand rows at fit zoom](dots.png)
 
-For `/?graph-stress&tiers`, the script extended the graph from 1,500 to 10,000 rows at 5100×3650 (4480×3598 canvas). It alternated between 68 and 245 CSS pixels of grid spacing for six three-second linear camera moves centered initially at `(-21.028574, 24.928571)`. For starting ratio `r`, each move added `0.005r` to x, subtracted `0.004r` from y and ended at `0.99r`. Nine evenly spaced geometry samples per path in separate passes confirmed the mounted and intersecting card counts.
+Chromium ran with `--use-gl=angle --use-angle=gl-egl --enable-gpu --disable-software-rasterizer --ignore-gpu-blocklist`.
+
+For `/?graph-stress&tiers`, the script extended the graph from 1,500 to 10,000 rows at 5100×3650 (4480×3598 canvas). To extend the fixture, use `window.cardFixture.store.addRelated` with the same parent groups and row format as [populateStressGraph](../../../web/src/mock/graph-stress.ts), appending only IDs 1500 through 9999. Clear selection with `store.select(null)` and wait for layout to settle.
+
+The script alternated between 68 and 245 CSS pixels of grid spacing for six three-second linear camera moves centered initially at `(-21.028574, 24.928571)`. For starting ratio `r`, each move added `0.005r` to x, subtracted `0.004r` from y and ended at `0.99r`. Nine evenly spaced geometry samples per path in separate passes confirmed the mounted and intersecting card counts.
 
 | Cards intersecting canvas | Intervals over 16.7 ms | Share | Median | p95 |
 | ---: | ---: | ---: | ---: | ---: |
