@@ -84,6 +84,16 @@ function nodesPlottedOutside(page) {
   });
 }
 
+/** Controls of the named cards, as `card: control`, that a pointer cannot reach at their midpoint. */
+function controlsOutOfReach(page, names) {
+  return page.evaluate((names) => Array.from(globalThis.document.querySelectorAll('.card-layer article'))
+    .filter(el => names.includes(el.getAttribute('aria-label')))
+    .flatMap(el => Array.from(el.querySelectorAll('.row-title, .group-foot button, .row-actions button')).filter((control) => {
+      const box = control.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+      return !control.contains(globalThis.document.elementFromPoint(x, y));
+    }).map(control => `${el.getAttribute('aria-label')}: ${control.textContent}`)), names);
+}
+
 async function inOwnPage(page, viewport, fn, hasTouch = false) {
   const context = await page.context().browser().newContext({ viewport, hasTouch });
   try {
@@ -152,10 +162,11 @@ export async function checkCanvasControls(page, url) {
   await maria.getByRole('button', { name: 'Focus neighborhood' }).click();
   await idle(page);
   assert.equal((await cards(page)).selected, 'María García');
-  // The orders group card is too tall to show whole with the account two cells above it, so the cards are framed by
-  // their titles.
-  assert.equal(await roomAtCardSize(page, neighbourhood), false, 'The neighbourhood had room for whole cards');
-  assert.deepEqual(await titlesOutside(page, neighbourhood), [], 'Titles are clipped or covered after focusing the neighbourhood');
+  // The orders group card is too tall to show whole with the account two cells above it, so the cards take a compact
+  // layout, with smaller bodies, in which every card and control is within pointer reach.
+  assert.equal(await page.locator('.card-layer').getAttribute('data-compact'), 'true');
+  assert.deepEqual(await cardsOutside(page, neighbourhood), [], 'Cards are clipped or covered after focusing the neighbourhood');
+  assert.deepEqual(await controlsOutOfReach(page, neighbourhood), [], 'Controls are out of reach after focusing the neighbourhood');
 
   // From the keyboard, focus stays on a visible, usable control in the group card once the camera settles.
   await orders.getByRole('button', { name: 'Focus neighborhood' }).focus();
@@ -265,7 +276,11 @@ export async function checkCanvasControls(page, url) {
   for (const input of ['pan', 'search']) await checkLateAddresses(page, url, input);
   await checkFitMount(page, url);
   for (const scenario of ['keys', 'error', 'drag', 'Tab', 'Shift+Tab', 'neighborhood', 'keyboard neighborhood']) await checkPagedFit(page, url, scenario);
-  await checkPagedFit(page, url, 'keyboard neighborhood', 700);
+  // On shorter canvases the group shows whole only in a compact layout, whether it stayed mounted or was paged offscreen.
+  for (const height of [700, 600]) {
+    for (const scenario of ['neighborhood', 'keyboard neighborhood', 'F']) await checkPagedFit(page, url, scenario, height);
+  }
+  for (const scenario of ['neighborhood', 'keyboard neighborhood', 'F']) await checkPagedFit(page, url, scenario, 700, true);
   await checkDragDuringFit(page, url);
   // Orders opens a group card at once, so only rows opened in place can arrive after F.
   await checkFitDuringOpen(page, url, /^Addresses/, false);
@@ -475,8 +490,9 @@ async function checkFitMount(page, url) {
   });
 }
 
-// The loading group receives its rows or an error alert while it is outside the card layer.
-async function checkPagedFit(page, url, scenario, height = 900) {
+// The loading group receives its rows or an error alert while it is outside the card layer, or, when `mounted`, its rows
+// while it stays on the canvas.
+async function checkPagedFit(page, url, scenario, height = 900, mounted = false) {
   await inOwnPage(page, { width: 1440, height }, async tab => {
     await tab.goto(url);
     const search = tab.getByRole('searchbox');
@@ -485,7 +501,7 @@ async function checkPagedFit(page, url, scenario, height = 900) {
     await tab.getByTestId('search-results').getByRole('region', { name: /^users/i }).getByRole('button').first().click();
     const maria = tab.getByRole('article', { name: 'María García', exact: true });
     const group = tab.getByRole('article', { name: '300 orders', exact: true });
-    await tab.evaluate(fail => {
+    if (!mounted) await tab.evaluate(fail => {
       const read = globalThis.Response.prototype.text;
       globalThis.Response.prototype.text = async function () {
         const body = await read.call(this);
@@ -498,19 +514,25 @@ async function checkPagedFit(page, url, scenario, height = 900) {
       };
     }, scenario === 'error');
     await maria.getByRole('button', { name: /^Orders/ }).press('Enter');
-    await tab.waitForFunction(() => !!globalThis.releaseOrders);
-    await group.getByRole('button', { name: 'Loading…' }).waitFor();
-    await idle(tab);
     const canvas = tab.getByTestId('graph-canvas');
-    await canvas.focus();
     const b = await canvas.boundingBox();
-    const from = { x: b.x + b.width / 2, y: b.y + b.height - 8 };
-    const direction = Math.sign((await group.boundingBox()).x - (await maria.boundingBox()).x);
-    for (let i = 0; i < 10 && await group.count(); i++) await drag(tab, from, { x: direction * 90, y: 0 });
-    await group.waitFor({ state: 'detached' });
-    await tab.evaluate(() => globalThis.releaseOrders());
-    await idle(tab);
-    assert.equal(await group.count(), 0);
+    if (mounted) {
+      await group.locator('.group-row').first().waitFor();
+      await idle(tab);
+      await canvas.focus();
+    } else {
+      await tab.waitForFunction(() => !!globalThis.releaseOrders);
+      await group.getByRole('button', { name: 'Loading…' }).waitFor();
+      await idle(tab);
+      await canvas.focus();
+      const from = { x: b.x + b.width / 2, y: b.y + b.height - 8 };
+      const direction = Math.sign((await group.boundingBox()).x - (await maria.boundingBox()).x);
+      for (let i = 0; i < 10 && await group.count(); i++) await drag(tab, from, { x: direction * 90, y: 0 });
+      await group.waitFor({ state: 'detached' });
+      await tab.evaluate(() => globalThis.releaseOrders());
+      await idle(tab);
+      assert.equal(await group.count(), 0);
+    }
     const tabbing = scenario === 'Tab' || scenario === 'Shift+Tab';
     const paused = tabbing || scenario === 'keys' || scenario === 'drag';
     if (paused) {
@@ -567,13 +589,11 @@ async function checkPagedFit(page, url, scenario, height = 900) {
       const reads = await tab.evaluate(() => globalThis.finishReads());
       assert.equal(new Set(reads).size, reads.length, 'Correcting Fit must reuse the committed measurements');
       assert.equal(buttons.length, 4);
-      if (scenario === 'keyboard neighborhood') {
-        assert.deepEqual(await focusedInView(tab), { inside: true, hit: true, label: 'Focus neighborhood' });
-        if (height < 900) {
-          assert.deepEqual(await cardsOutside(tab), [], 'The compact keyboard neighborhood must show both cards');
-          assert.ok(buttons.slice(1).every(button => button.hit), 'The group actions must remain reachable');
-          return;
-        }
+      if (scenario === 'keyboard neighborhood') assert.deepEqual(await focusedInView(tab), { inside: true, hit: true, label: 'Focus neighborhood' });
+      if (height < 900) {
+        assert.equal(await tab.locator('.card-layer').getAttribute('data-compact'), 'true');
+        assert.deepEqual(await cardsOutside(tab), [], 'The compact layout must show both cards');
+        assert.deepEqual(await controlsOutOfReach(tab, ['María García', '300 orders']), [], 'Compact cards must keep every control within pointer reach');
       }
       assert.ok(buttons.every(button => button.hit), 'The first framing command must put the pager and all actions within pointer reach');
       if (failed) {
