@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "rowtrail-core"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
  "base64",
  "futures-util",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "rowtrail-server"
-version = "0.1.0"
+version = "0.1.3"
 dependencies = [
  "axum",
  "futures-util",
