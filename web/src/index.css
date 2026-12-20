@@ -234,7 +234,6 @@ button:disabled { opacity: 0.5; cursor: default; }
   transform: translate(calc(var(--compact-left) * var(--card-inverse)), calc(-18px * var(--card-inverse))) scale(var(--card-inverse));
   max-width: var(--compact-width);
 }
-.card-layer[data-compact] .group-card > .card-body { display: block; }
 .row-anchor:has([data-details=true], .group-card) { z-index: 1; }
 .row-anchor:has([data-selected=true]) { z-index: 2; }
 .row-chip { width: max-content; max-width: 76px; padding: 3px 6px; }

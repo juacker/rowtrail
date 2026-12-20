@@ -163,8 +163,9 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
   let cardBoxes: () => ReadonlyMap<string, CardBox> = () => new Map();
   /**
    * A camera that shows the cards in full between the canvas edges and below the overlaid controls: the closest one, no
-   * nearer than ratio 1, that shows them whole, or else the farthest one that still shows full cards, with every title
-   * whole and the cards' tops at the top. Null when even the titles have no room there, or the cards were never measured.
+   * nearer than ratio 1, that shows them whole, or else a compact layout of several cards with every control in view, or
+   * else the farthest one that still shows full cards, with every title whole and the cards' tops at the top. Null when
+   * the titles have no room there and no compact layout applies, or the cards were never measured.
    * Cards keep their size on screen as the camera zooms, so only the distances between their nodes scale.
    */
   function frameCards(ids: string[], keyboard: boolean, neighborhood: boolean, boxes: ReadonlyMap<string, CardBox>): Target | null {
@@ -203,9 +204,10 @@ export function mountGraph(container: HTMLElement, store: GraphStore, covered: (
     // A camera nearer than ratio 1 only where full cards need it.
     let low = 1 / limit, high = Math.max(1, low);
     if (!fits(low, true)) {
-      // On a short canvas a keyboard neighborhood can keep full controls with a smaller, scrollable card body.
+      // On a short canvas several cards keep full controls with a smaller, scrollable card body: whenever their titles
+      // fit, and for a neighborhood even when they do not. Fit then shows chips instead.
       // Choose a grid spacing that shows the anchors and keeps the cards from covering one another.
-      if (ids.length > 1 && (keyboard || (neighborhood && !fits(low, false)))) {
+      if (ids.length > 1 && (keyboard || neighborhood || fits(low, false))) {
         const cells = ids.map(id => {
           const { x, y } = graph.getNodeAttribute(id, 'target');
           return { x: x / minimumSpacing, y: y / minimumSpacing };
